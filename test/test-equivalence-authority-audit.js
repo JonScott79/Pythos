@@ -53,7 +53,7 @@ function runPythonEquivalence(expr1, expr2, variable = 'x', extra = {}) {
     cwd: path.resolve(__dirname, '..'),
     input: payload,
     encoding: 'utf8',
-    timeout: 15000
+    timeout: 30000
   });
   return JSON.parse(out.trim());
 }

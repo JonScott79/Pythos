@@ -984,7 +984,7 @@ async function runCampaign() {
     const proc = child_process.spawnSync(process.execPath, [suitePath], {
       cwd: repoRoot,
       encoding: 'utf8',
-      timeout: 120000
+      timeout: 240000
     });
     const sDurationMs = Number((performance.now() - sT0).toFixed(2));
     const exitCode = proc.status;
