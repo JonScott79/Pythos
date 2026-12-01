@@ -15,6 +15,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const { StringDecoder } = require('string_decoder');
+const SERVER_PKG_VERSION = require('./package.json').version || '1.9.0';
 
 // =====================================
 // Configuration & Environment
@@ -1059,7 +1060,7 @@ async function discoverAvailableGroqVisionModel(groqApiKey, excludeModel = '') {
         method: 'GET',
         headers: {
           'Authorization': `Bearer ${groqApiKey}`,
-          'User-Agent': 'Pythos-Vision/1.8.7'
+          'User-Agent': `Pythos-Vision/${SERVER_PKG_VERSION}`
         },
         timeout: 5000
       }, (res) => {
@@ -1178,7 +1179,7 @@ async function executeGroqVisionCall(provider, { messages, visionSystemPrompt, o
       headers: {
         'Authorization': `Bearer ${groqApiKey}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'Pythos-Vision/1.8.7',
+        'User-Agent': `Pythos-Vision/${SERVER_PKG_VERSION}`,
         'Content-Length': Buffer.byteLength(groqPayload)
       },
       timeout: timeoutMs
@@ -1315,7 +1316,7 @@ async function discoverAvailableGeminiModel(geminiApiKey, excludeModel = '') {
         port: 443,
         path: `/v1beta/models?key=${encodeURIComponent(geminiApiKey)}`,
         method: 'GET',
-        headers: { 'User-Agent': 'Pythos-Vision/1.8.7' },
+        headers: { 'User-Agent': `Pythos-Vision/${SERVER_PKG_VERSION}` },
         timeout: 5000
       }, (res) => {
         if (typeof res.setEncoding === 'function') res.setEncoding('utf8');
@@ -1443,7 +1444,7 @@ async function executeGeminiVisionCall(provider, { messages, visionSystemPrompt,
       headers: {
         'x-goog-api-key': geminiApiKey,
         'Content-Type': 'application/json',
-        'User-Agent': 'Pythos-Vision/1.8.7',
+        'User-Agent': `Pythos-Vision/${SERVER_PKG_VERSION}`,
         'Content-Length': Buffer.byteLength(geminiPayload)
       },
       timeout: timeoutMs
@@ -1708,7 +1709,7 @@ ${m.content.slice(PYTHOS_SYSTEM_PROMPT.length).trim()}`;
       headers: {
         'Authorization': `Bearer ${groqApiKey}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'Pythos-Backup/1.8.7',
+        'User-Agent': `Pythos-Backup/${SERVER_PKG_VERSION}`,
         'Content-Length': Buffer.byteLength(groqPayload)
       },
       timeout: timeoutMs
@@ -1855,7 +1856,7 @@ async function executeGeminiTextCall(provider, { messages, options, timeoutMs = 
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'Pythos-Backup/1.8.7',
+        'User-Agent': `Pythos-Backup/${SERVER_PKG_VERSION}`,
         'Content-Length': Buffer.byteLength(geminiPayload)
       },
       timeout: timeoutMs
