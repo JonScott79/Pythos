@@ -4607,7 +4607,7 @@ async function runPythonVerifierBatch(claimsBatch, abortSignal = null) {
   });
 }
 
-async function verifyResponseClaims(content, userQueryText, abortSignal) {
+async function verifyResponseClaims(content, userQueryText, abortSignal, options = {}) {
   const claims = extractClaims(content, userQueryText || '');
   const internalContradictions = auditInternalConsistency(claims);
   const verificationResults = [];
@@ -4729,13 +4729,74 @@ async function verifyResponseClaims(content, userQueryText, abortSignal) {
     enrichClaimsWithContract(claims, verificationResults, { userPrompt: promptStr });
   } catch (_) {}
 
+  // Stage-2 Structural, Solvability & Conceptual Verification Gate:
+  // Audits response topology, method preconditions, degrees-of-freedom, and premise-conflict disclosure
+  // against the deterministic ProblemModel (catches falsehoods hidden behind algebraically valid identities).
+  let structuralViolations = [];
+  try {
+    const { buildProblemModel } = require('./problemModeler');
+    const { verifyStructuralAndConceptualClaims } = require('./structuralVerifier');
+    const activeModel = (options && options.problemModel) || (promptStr ? buildProblemModel(promptStr) : null);
+    if (activeModel) {
+      const stage2 = verifyStructuralAndConceptualClaims(content, activeModel, options);
+      if (stage2 && !stage2.verified && Array.isArray(stage2.violations) && stage2.violations.length > 0) {
+        structuralViolations = stage2.violations;
+        for (const v of stage2.violations) {
+          const syntheticClaim = {
+            domain: activeModel.domain || 'geometry',
+            claim_type: v.claim_type || 'structural_consistency',
+            raw_match: v.raw_match || '',
+            data: {
+              code: v.code,
+              method: v.method || null,
+              unknownsInEquation: v.unknownsInEquation || null
+            }
+          };
+          const syntheticVerification = {
+            verified: false,
+            engine: 'structural_verifier',
+            status: v.code,
+            error_type: v.code,
+            details: v.details
+          };
+          const idx = claims.length;
+          claims.push(syntheticClaim);
+          verificationResults.push(syntheticVerification);
+          invalidClaims.push({
+            claim: syntheticClaim,
+            verification: syntheticVerification,
+            claimIndex: idx
+          });
+          verificationAudit.push({
+            stepIndex: idx,
+            claimType: syntheticClaim.claim_type,
+            rawClaim: v.raw_match || v.code,
+            expressionEvaluated: v.raw_match || v.code,
+            verdict: 'INVALID',
+            status: v.code,
+            verified: false,
+            verificationMethod: 'structural_verifier',
+            engine: 'structural_verifier',
+            checkedState: {
+              expected: 'consistent with deterministic ProblemModel topology, preconditions, and degrees of freedom',
+              proposed: v.code
+            },
+            rejectionRationale: v.details,
+            details: v.details
+          });
+        }
+      }
+    }
+  } catch (_) {}
+
   return {
     claims,
     internalContradictions,
     verificationResults,
     invalidClaims,
     unknownClaims,
-    verificationAudit
+    verificationAudit,
+    structuralViolations
   };
 }
 

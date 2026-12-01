@@ -16,6 +16,7 @@
 const calculusEngine = require('./engines/calculusEngine');
 const geometryEngine = require('./engines/geometryEngine');
 const rootSolver = require('./engines/rootSolver');
+const { extractGeneralTriangleParams } = require('./problemModeler');
 
 const SPECIALIST_TIMEOUT_MS = parseInt(process.env.SPECIALIST_TIMEOUT_MS, 10) || 6000;
 const MAX_TELEMETRY_LOG = 200;
@@ -393,6 +394,22 @@ function extractSpecialistTask(userText) {
     }
   }
 
+  // 7b. General Oblique / Standard Triangle (SAS, ASA, AAS, SSA Ambiguous, SSS with labels, Law of Sines/Cosines)
+  const generalTri = extractGeneralTriangleParams(rawClean);
+  if (generalTri) {
+    return {
+      domain: 'geometry',
+      operation: 'GENERAL_TRIANGLE',
+      a: generalTri.sides.a,
+      b: generalTri.sides.b,
+      c: generalTri.sides.c,
+      A: generalTri.angles.A,
+      B: generalTri.angles.B,
+      C: generalTri.angles.C,
+      unit: 'degrees'
+    };
+  }
+
   // 8. Polynomial & Trig-Polynomial Root Solving (degree >= 2 or trig substitution equations)
   const rootTask = extractRootSolvingTask(clean);
   if (rootTask) {
@@ -554,6 +571,17 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
     }
     if (task.operation === 'TRIANGLE_SIDES') {
       return geometryEngine.solveTriangleSides(task.a, task.b, task.c);
+    }
+    if (task.operation === 'GENERAL_TRIANGLE') {
+      return geometryEngine.solveGeneralTriangle({
+        a: task.a,
+        b: task.b,
+        c: task.c,
+        A: task.A,
+        B: task.B,
+        C: task.C,
+        unit: task.unit || 'degrees'
+      });
     }
   }
 

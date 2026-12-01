@@ -33,9 +33,65 @@ function constructSafeVerifiedResponse({
   preflightToolResult = null,
   activeProblemState = null,
   messages = [],
-  verificationResults = []
+  verificationResults = [],
+  tutorMode = false
 }) {
   if (!userPrompt || typeof userPrompt !== 'string') return null;
+
+  // 0. AUTHORITATIVE DETERMINISTIC PROBLEM MODEL FALLBACK (e.g., SAS/SSS/ASA/AAS/SSA Triangles & Premise Conflicts)
+  // If the LLM failed Stage-2 structural verification (e.g. endorsed Law of Sines on SAS or claimed A is not between b and c),
+  // construct a 100% mathematically certified response directly from the deterministic ProblemModel.
+  const activeModel = activeProblemState?.active?.problemModel || null;
+  if (activeModel && activeModel.domain === 'geometry' && activeModel.subtype === 'GENERAL_TRIANGLE') {
+    const { configuration, topology, solvability, premiseAudit, verifiedSolution } = activeModel;
+    const validFirst = (solvability?.validFirstSteps || [])[0] || null;
+    const lines = [];
+
+    if (premiseAudit && premiseAudit.hasPremiseConflict && Array.isArray(premiseAudit.conflicts) && premiseAudit.conflicts.length > 0) {
+      const c = premiseAudit.conflicts[0];
+      lines.push(`**Quick heads-up on the problem setup:** Although the problem mentions **${c.statedMethodLabel}**, the given measurements actually form a **${configuration}** triangle.`);
+      lines.push('');
+      lines.push(c.explanation);
+      if (Array.isArray(c.likelyTypoHints) && c.likelyTypoHints.length > 0) {
+        lines.push('');
+        lines.push(`*Possible source typo:* ${c.likelyTypoHints[0]}`);
+      }
+      lines.push('');
+    } else {
+      lines.push(`In $\\triangle ABC$, the given measurements form a **${configuration}** configuration.`);
+      lines.push('');
+    }
+
+    if (validFirst) {
+      lines.push(`### Verified First Step (${validFirst.method.replace(/_/g, ' ')})`);
+      lines.push(validFirst.reason);
+      if (validFirst.latex) {
+        lines.push('');
+        lines.push(`$$${validFirst.latex}$$`);
+      }
+    }
+
+    if (!tutorMode && verifiedSolution && Array.isArray(verifiedSolution.derivationSteps) && verifiedSolution.derivationSteps.length > 0) {
+      lines.push('');
+      lines.push('### Verified Solution');
+      for (const st of verifiedSolution.derivationSteps) {
+        lines.push(`- ${st}`);
+      }
+      if (verifiedSolution.exactResult) {
+        lines.push('');
+        lines.push(`**Result:** ${verifiedSolution.exactResult}`);
+      }
+    } else if (tutorMode && validFirst) {
+      lines.push('');
+      lines.push(`Try substituting the known values into $${validFirst.latex || validFirst.equation}$ to solve for $${validFirst.target}$ first, and let me know what you get!`);
+    }
+
+    return {
+      content: lines.join('\n'),
+      source: 'DETERMINISTIC_PROBLEM_MODEL',
+      title: `Verified ${configuration} Triangle Guidance`
+    };
+  }
 
   // 1. NESTED / COMPOSITE TRIGONOMETRIC PROBLEMS
   const exprToParse = `${userPrompt} ${activeProblemState?.active?.activeExpression || ''}`;

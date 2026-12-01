@@ -22,14 +22,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <title>Pythos Release History &amp; Changelog | v1.8.76</title>
+  <title>Pythos Release History &amp; Changelog | v1.9.0</title>
   <meta name="description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta name="author" content="Jon Scott / LANZAR">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://pythos.lanzar.me/changelog.html">
 
   <!-- OPEN GRAPH -->
-  <meta property="og:title" content="Pythos Release History &amp; Changelog | v1.8.76">
+  <meta property="og:title" content="Pythos Release History &amp; Changelog | v1.9.0">
   <meta property="og:description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta property="og:url" content="https://pythos.lanzar.me/changelog.html">
   <meta property="og:type" content="article">
@@ -41,7 +41,7 @@
 
   <!-- TWITTER CARD -->
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Pythos Release History &amp; Changelog | v1.8.76">
+  <meta name="twitter:title" content="Pythos Release History &amp; Changelog | v1.9.0">
   <meta name="twitter:description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta name="twitter:image" content="https://pythos.lanzar.me/assets/pythos_avatar.jpg">
 
@@ -556,6 +556,31 @@
       <h1>Pythos Changelog</h1>
       <p>Authoritative release notes, verification engine milestones, and mathematical system updates.</p>
     </header>
+
+                <!-- ==================== RELEASE 1.9.0 ==================== -->
+        <article class="release-card" id="pythos-1-9-0">
+            <header class="release-header">
+                <div>
+                    <h2 class="release-version">Pythos 1.9.0</h2>
+                    <div class="release-meta">
+                        <time datetime="2026-12-01"><i class="far fa-calendar-alt"></i> December 1, 2026</time>
+                        <span><i class="fas fa-project-diagram"></i> Deterministic ProblemModeler &amp; Method-Precondition Auditing</span>
+                        <span><i class="fas fa-shield-alt"></i> Stage-2 Structural Verifier &amp; Anti-Anchoring Challenge Self-Audit</span>
+                    </div>
+                </div>
+                <span class="release-badge badge-major">Major Architecture</span>
+            </header>
+            <div class="release-body">
+                <p><strong>Pythos 1.9.0</strong> introduces a core cognitive and structural ground-truth architecture that models mathematical topology, audits method preconditions before solving, verifies prose and solvability claims alongside algebraic equations, and eliminates defensive self-anchoring during student challenges:</p>
+                <ul>
+                    <li><strong>Deterministic ProblemModeler &amp; General Euclidean Triangle Solver:</strong> Converts problems (including pasted multi-line KaTeX blocks) into a persistent, immutable <code>ProblemModel</code> capturing knowns, unknowns, incidence topology, degrees of freedom, and complete deterministic solutions across SSS, SAS, ASA, AAS, SSA (0/1/2 ambiguous cases), AAA, and impossible configurations.</li>
+                    <li><strong>Cross-Domain Method-Precondition &amp; Premise-Conflict Registry:</strong> Audits whether a prompt's stated method satisfies mathematical preconditions before solving—catching Law of Sines vs. Law of Cosines mismatches on SAS triangles, Pythagorean theorem on non-right triangles, L'Hôpital's rule on non-indeterminate limits, Quadratic Formula on non-quadratic equations, constant-acceleration kinematics on time-varying <code>a(t)</code>, mechanical energy conservation with friction, and independence rules on dependent events.</li>
+                    <li><strong>Stage-2 Structural &amp; Solvability Verification Gate:</strong> Extends verification beyond isolated algebraic equations to reject geometric topology contradictions, nonexistent opposite-pair claims, inapplicable method endorsements, false rejections of valid methods, and underdetermined equations claimed to have only one unknown—backed by Tutor-Mode-aware deterministic fallback recovery.</li>
+                    <li><strong>Persistent Multi-Turn Ground Truth &amp; Anti-Anchoring Challenge Resolution:</strong> Retains <code>activeProblemModel</code> across every follow-up turn, classifies student method/error pushback via <code>METHOD_OR_ERROR_CHALLENGE</code>, deterministically audits both the student's proposed method and Pythos's own prior turn, and enforces transparent self-correction without defensiveness.</li>
+                    <li><strong>Self-Audited Practice Problem Generation:</strong> Adds verified Law of Sines and Law of Cosines practice templates validated through <code>ProblemModeler</code> so Pythos never generates mislabeled or precondition-violating exercises.</li>
+                </ul>
+            </div>
+        </article>
 
                 <!-- ==================== RELEASE 1.8.76 ==================== -->
         <article class="release-card" id="pythos-1-8-76">

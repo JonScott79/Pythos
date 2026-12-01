@@ -1965,12 +1965,118 @@ function buildTutorModeDirective({ tutorMode = false, userText = '', messages = 
   ].join('\n');
 }
 
+/**
+ * Deterministically audits a student's challenge or method proposal ("so shouldn't we use
+ * the law of cosines here?", "yes there were some problems in there") against the active
+ * ProblemModel AND audits Pythos's own prior assistant turn for structural/conceptual errors.
+ *
+ * Prevents LLM defensive self-anchoring onto a flawed prior turn.
+ */
+function auditStudentChallenge({ studentText = '', studentIntent = null, conversationHistory = [], problemModel = null } = {}) {
+  if (!problemModel || typeof problemModel !== 'object') {
+    return { triggered: false };
+  }
+
+  const { evaluateProposedMethod, extractMentionedMethods, getMethodLabel } = require('./methodPreconditionRegistry');
+  const { verifyStructuralAndConceptualClaims } = require('./structuralVerifier');
+
+  const isChallengeTurn = Boolean(
+    studentIntent?.intent === INTENTS.METHOD_OR_ERROR_CHALLENGE ||
+    studentIntent?.intent === INTENTS.CORRECTION ||
+    studentIntent?.isTutorChallenge
+  );
+  const proposedMethods = studentIntent?.mentionedMethods || extractMentionedMethods(studentText || '');
+  const proposedMethod = studentIntent?.proposedMethod || proposedMethods[0] || null;
+
+  if (!isChallengeTurn && !proposedMethod) {
+    return { triggered: false };
+  }
+
+  // 1. Audit student's proposed method against the immutable ProblemModel
+  const methodVerdict = proposedMethod
+    ? evaluateProposedMethod(proposedMethod, problemModel)
+    : null;
+
+  // 2. Audit Pythos's own immediately preceding assistant turn (ignoring LLM self-bias!)
+  const priorAssistantTurns = (Array.isArray(conversationHistory) ? conversationHistory : [])
+    .filter(m => m && m.role === 'assistant' && typeof m.content === 'string');
+  const lastAssistantText = priorAssistantTurns.length > 0
+    ? priorAssistantTurns[priorAssistantTurns.length - 1].content
+    : '';
+  const priorTurnAudit = lastAssistantText
+    ? verifyStructuralAndConceptualClaims(lastAssistantText, problemModel)
+    : { verified: true, violations: [] };
+
+  const priorHadErrors = Boolean(priorTurnAudit && !priorTurnAudit.verified && priorTurnAudit.violations.length > 0);
+  const studentProposedValidMethod = Boolean(
+    methodVerdict && (methodVerdict.status === 'VALID_AND_REQUIRED' || methodVerdict.status === 'VALID_ALTERNATIVE')
+  );
+  const studentProposedBlockedMethod = Boolean(methodVerdict && methodVerdict.status === 'INAPPLICABLE');
+
+  const validFirst = (problemModel.solvability?.validFirstSteps || [])[0] || null;
+
+  return {
+    triggered: true,
+    isChallengeTurn,
+    proposedMethod,
+    proposedMethodLabel: proposedMethod ? getMethodLabel(proposedMethod) : null,
+    methodVerdict,
+    studentProposedValidMethod,
+    studentProposedBlockedMethod,
+    priorHadErrors,
+    priorViolations: priorTurnAudit.violations || [],
+    requiredFirstStep: validFirst
+  };
+}
+
+/**
+ * Formats an authoritative Anti-Anchoring Challenge & Self-Audit directive for the LLM prompt.
+ */
+function formatChallengeResolutionContext(challengeAudit) {
+  if (!challengeAudit || !challengeAudit.triggered) return '';
+
+  const lines = [
+    '\n\n# DETERMINISTIC CHALLENGE & ANTI-ANCHORING SELF-AUDIT (HIGHEST PRIORITY)'
+  ];
+
+  if (challengeAudit.priorHadErrors) {
+    lines.push('- **SELF-AUDIT ALERT — YOUR PRIOR ASSISTANT TURN CONTAINED VERIFIED MATHEMATICAL/STRUCTURAL ERRORS**:');
+    for (const v of challengeAudit.priorViolations) {
+      lines.push(`  * [${v.code}] ${v.details}`);
+    }
+    lines.push('- **ANTI-ANCHORING RULE**: DO NOT defend, rationalize, or repeat your previous turn. Openly and warmly acknowledge the mistake ("Good catch—you are right!"), state the exact correction clearly, and pivot directly to the verified path.');
+  }
+
+  if (challengeAudit.studentProposedValidMethod && challengeAudit.methodVerdict) {
+    lines.push(`- **STUDENT METHOD AUDIT**: The student proposed **${challengeAudit.proposedMethodLabel}**, which is deterministically **${challengeAudit.methodVerdict.status}**!`);
+    lines.push(`- **Mathematical Justification**: ${challengeAudit.methodVerdict.reason}`);
+    if (challengeAudit.methodVerdict.step?.latex) {
+      lines.push(`- **Verified First Equation**: $${challengeAudit.methodVerdict.step.latex}$`);
+    }
+    lines.push('- **MANDATORY ACTION**: Explicitly validate the student ("Yes—you are completely right to use ' + challengeAudit.proposedMethodLabel + ' here!"), clearly state why it works in one unknown, and guide/execute that step cleanly.');
+  } else if (challengeAudit.studentProposedBlockedMethod && challengeAudit.methodVerdict) {
+    lines.push(`- **STUDENT METHOD AUDIT**: The student proposed **${challengeAudit.proposedMethodLabel}**, which is deterministically **INAPPLICABLE** as a first step (${challengeAudit.methodVerdict.reasonCode}).`);
+    lines.push(`- **Why It Fails**: ${challengeAudit.methodVerdict.reason}`);
+    if (challengeAudit.requiredFirstStep) {
+      lines.push(`- **Required Valid First Step**: ${challengeAudit.requiredFirstStep.method} (${challengeAudit.requiredFirstStep.reason})`);
+    }
+    lines.push('- **MANDATORY ACTION**: Politely explain why the proposed method cannot be applied directly yet (citing the exact missing precondition/unknown count) and steer cleanly to the valid first step.');
+  } else if (challengeAudit.priorHadErrors && challengeAudit.requiredFirstStep) {
+    lines.push(`- **REQUIRED CORRECTION**: Clearly identify the error from the earlier turn and pivot to **${challengeAudit.requiredFirstStep.method}** (${challengeAudit.requiredFirstStep.reason}).`);
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
+
 module.exports = {
   LEARNING_MODES,
   MASTERY_LEVELS,
   SHORTCUT_STATUS,
   resolveStudentAgencyMode,
   buildTutorModeDirective,
+  auditStudentChallenge,
+  formatChallengeResolutionContext,
   analyzeConceptMastery,
   persistConceptMastery,
   evaluateTransformationSequence,

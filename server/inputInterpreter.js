@@ -1085,10 +1085,81 @@ function interpretUserTurn(rawText, conversationHistory = [], activeProblemState
   return interpretedTurn;
 }
 
+/**
+ * Normalizes duplicated MathML/HTML copy-paste artifacts from rendered KaTeX output
+ * (e.g., "△\nA\nB\nC\n△ABC", "A\n=\n4\n0\n∘\nA=40\n∘", "b\n=\n7\nb=7 cm", "B\nB").
+ * Preserves legitimate math expressions and line structure when no KaTeX duplication is present.
+ */
+function normalizePastedKatexText(rawText) {
+  if (typeof rawText !== 'string' || !rawText) return '';
+  let text = rawText.replace(/\r\n/g, '\n');
+
+  // Normalize degree-ring symbol '∘' (U+2218) attached to a number into standard '°'
+  text = text.replace(/(\d+(?:\.\d+)?)\s*\n?\s*∘/g, '$1°');
+
+  // Collapse vertical single-token KaTeX MathML shadow runs immediately preceding their inline KaTeX HTML duplicate.
+  // Example: "△\nA\nB\nC\n△ABC" -> "△ABC", "A\n=\n4\n0°\nA=40°" -> "A=40°", "b\n=\n7\nb=7 cm" -> "b=7 cm"
+  const lines = text.split('\n');
+  if (lines.length >= 3) {
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      // Collect consecutive ultra-short token lines (1-3 chars of math symbols/digits/letters)
+      let j = i;
+      const run = [];
+      while (j < lines.length && run.length < 16) {
+        const t = lines[j].trim();
+        if (t.length >= 1 && t.length <= 3 && /^[△∠A-Za-z0-9=+\-*/^.,°∘()]+$/.test(t)) {
+          run.push(t);
+          j++;
+        } else {
+          break;
+        }
+      }
+
+      if (run.length >= 2 && j < lines.length) {
+        const joinedRun = run.join('').replace(/∘/g, '°');
+        const nextLine = lines[j].trim().replace(/∘/g, '°');
+        // Check if nextLine starts with the exact concatenated shadow run (e.g. "△ABC you know", "b=7 cm", "A=40°")
+        if (nextLine.startsWith(joinedRun) || nextLine.replace(/\s+/g, '').startsWith(joinedRun)) {
+          out.push(lines[j].trim());
+          i = j + 1;
+          continue;
+        }
+        // Check single repeated variable line (e.g. "B\nB" or "a\na.")
+        if (run.length === 2 && run[0] === run[1]) {
+          out.push(run[0]);
+          i = j;
+          continue;
+        }
+      } else if (run.length === 1 && i + 1 < lines.length) {
+        const cur = run[0];
+        const nextTrim = lines[i + 1].trim();
+        if (nextTrim === cur || (cur.length === 1 && /^[A-Za-z]$/.test(cur) && nextTrim.startsWith(cur + ' ') && out.length > 0 && /\b(?:angle|side|vertex)\s*$/i.test(out[out.length - 1]))) {
+          out.push(nextTrim);
+          i += 2;
+          continue;
+        }
+      }
+
+      out.push(lines[i]);
+      i++;
+    }
+    text = out.join('\n');
+  }
+
+  // Collapse duplicated inline symbol pairs produced by KaTeX copy-paste: "△ABC△ABC" -> "△ABC", "A=40°A=40°" -> "A=40°"
+  text = text.replace(/(△[A-Z]{3})\1/g, '$1');
+  text = text.replace(/\b([A-Za-z]\s*=\s*\d+(?:\.\d+)?(?:\s*(?:°|cm|mm|m|km|in|ft))?)\s*\1\b/g, '$1');
+
+  return text;
+}
+
 module.exports = {
   STEM_TYPO_MAP,
   canonicalizeStemTypos,
   normalizeUnicodeMath,
+  normalizePastedKatexText,
   detectMathNotationAmbiguities,
   transpileSpokenMath,
   doesContextSupportMultiRoot,

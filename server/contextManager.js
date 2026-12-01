@@ -26,6 +26,7 @@ const mathjsVerifier = require('./mathjsVerifier');
 const { isMethodFollowUpRequest, extractProblemStructure } = require('./alternativeMethod');
 const { toCanonicalMath, extractCanonicalVariables } = require('./mathCanonical');
 const { extractLinearDenominatorRestrictions } = require('./toolHandoffBuilder');
+const { buildProblemModel } = require('./problemModeler');
 
 /**
  * A problem statement is "multi-part" when it spans multiple lines or is long enough that
@@ -937,6 +938,43 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
   if (currentActive && preflightFacts && preflightFacts.length > 0) {
     currentActive.verifiedFacts = preflightFacts;
   }
+
+  // Attach persistent, immutable Deterministic ProblemModel to active state so ground truth
+  // (knowns, unknowns, topology, method preconditions, premise conflicts, verified solution)
+  // NEVER decays across multi-turn follow-ups or student challenge turns.
+  try {
+    let activeModel = null;
+    if (currentActive) {
+      const primarySource = currentActive.fullProblemText || currentActive.initialUserPrompt || currentActive.activeExpression || '';
+      activeModel = buildProblemModel(primarySource);
+    }
+    if (!activeModel && Array.isArray(messages) && messages.length > 0) {
+      for (let mi = messages.length - 1; mi >= 0; mi--) {
+        const m = messages[mi];
+        if (m && m.role === 'user' && typeof m.content === 'string') {
+          const cand = buildProblemModel(m.content);
+          if (cand) {
+            activeModel = cand;
+            if (!currentActive) {
+              currentActive = {
+                domain: cand.domain === 'geometry' ? 'GEOMETRY' : cand.domain.toUpperCase(),
+                subtype: cand.subtype,
+                activeExpression: null,
+                initialUserPrompt: m.content,
+                fullProblemText: m.content,
+                status: 'ACTIVE',
+                isCompleted: false
+              };
+            }
+            break;
+          }
+        }
+      }
+    }
+    if (currentActive && activeModel) {
+      currentActive.problemModel = activeModel;
+    }
+  } catch (_) {}
 
   return {
     active: currentActive,

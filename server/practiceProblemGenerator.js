@@ -29,6 +29,8 @@ const DOMAINS = Object.freeze({
 const SUBTYPES = Object.freeze({
   TRIG_COMPOSITE_SKETCH: 'TRIG_COMPOSITE_SKETCH',
   TRIG_EXACT_VALUE: 'TRIG_EXACT_VALUE',
+  LAW_OF_SINES: 'LAW_OF_SINES',
+  LAW_OF_COSINES: 'LAW_OF_COSINES',
   LINEAR_EQUATION: 'LINEAR_EQUATION',
   QUADRATIC_EQUATION: 'QUADRATIC_EQUATION',
   DERIVATIVE_POWER_RULE: 'DERIVATIVE_POWER_RULE',
@@ -160,6 +162,32 @@ function identifyTargetConcept(conversationHistory = [], activeProblemState = nu
   // 2. Scan recent conversation history
   const allText = (conversationHistory || []).map(m => m.content || '').join(' ').toLowerCase();
 
+  if (/\blaw\s+of\s+cosines?\b/i.test(allText)) {
+    return {
+      domain: DOMAINS.TRIGONOMETRY,
+      subtype: SUBTYPES.LAW_OF_COSINES,
+      referenceExpression: 'a^2 = b^2 + c^2 - 2bc cos(A)',
+      instructionalCharacteristics: [
+        'oblique_triangles',
+        'law_of_cosines',
+        'sas_and_sss_configurations'
+      ]
+    };
+  }
+
+  if (/\blaw\s+of\s+sines?\b/i.test(allText)) {
+    return {
+      domain: DOMAINS.TRIGONOMETRY,
+      subtype: SUBTYPES.LAW_OF_SINES,
+      referenceExpression: 'a/sin(A) = b/sin(B) = c/sin(C)',
+      instructionalCharacteristics: [
+        'oblique_triangles',
+        'law_of_sines',
+        'known_opposite_angle_side_pair'
+      ]
+    };
+  }
+
   if (/\b(?:sec|csc|cot)\s*\(\s*(?:cot|tan|cos|sin)\b/i.test(allText) || (/sketch/i.test(allText) && /\b(?:sin|cos|tan|sec|csc|cot)\b/i.test(allText))) {
     return {
       domain: DOMAINS.TRIGONOMETRY,
@@ -289,6 +317,22 @@ function validateProblemStructure(problem) {
     }
   }
 
+  // 4b. Deterministic ProblemModel & Method-Precondition Self-Audit
+  // Guarantees Pythos NEVER generates a mislabeled or unsolvable problem (e.g. "Law of Sines" with SAS data).
+  try {
+    const { buildProblemModel } = require('./problemModeler');
+    const pm = buildProblemModel(problemText);
+    if (pm) {
+      if (pm.status === 'FAILED' || pm.status === 'UNDERDETERMINED') {
+        return { valid: false, reason: `ProblemModel rejected generated problem (${pm.configuration}): ${pm.verifiedSolution?.reason || 'unsolvable configuration'}` };
+      }
+      if (pm.premiseAudit && pm.premiseAudit.hasPremiseConflict) {
+        const c = pm.premiseAudit.conflicts[0];
+        return { valid: false, reason: `Generated problem violates method preconditions: ${c?.explanation || 'premise conflict'}` };
+      }
+    }
+  } catch (_) {}
+
   // 5. Appropriate domain & solvability
   if (domain === DOMAINS.TRIGONOMETRY) {
     // Composite trig must have balanced parentheses
@@ -404,6 +448,54 @@ const ALGEBRA_QUADRATIC_TEMPLATES = [
   }
 ];
 
+const LAW_OF_SINES_TEMPLATES = [
+  {
+    difficulty: 'easier',
+    problemPrompt: '**Using the Law of Sines:** In $\\triangle ABC$, you are given $A = 35^\\circ$, $B = 65^\\circ$, and $a = 8\\text{ cm}$. Find side $b$ and angle $C$.',
+    expression: 'A = 35°, B = 65°, a = 8 cm',
+    expectedAnswer: 'C = 80°, b ≈ 12.64 cm',
+    concept: 'law_of_sines_aas'
+  },
+  {
+    difficulty: 'similar',
+    problemPrompt: '**Using the Law of Sines:** In $\\triangle ABC$, you are given $A = 42^\\circ$, $C = 73^\\circ$, and $a = 9\\text{ cm}$. Find side $c$ and angle $B$.',
+    expression: 'A = 42°, C = 73°, a = 9 cm',
+    expectedAnswer: 'B = 65°, c ≈ 12.86 cm',
+    concept: 'law_of_sines_aas'
+  },
+  {
+    difficulty: 'harder',
+    problemPrompt: '**Using the Law of Sines (Ambiguous SSA Check):** In $\\triangle ABC$, you are given $A = 30^\\circ$, $a = 7\\text{ cm}$, and $b = 10\\text{ cm}$. Determine how many triangles exist and find the possible value(s) of angle $B$.',
+    expression: 'A = 30°, a = 7 cm, b = 10 cm',
+    expectedAnswer: 'Two triangles: B₁ ≈ 45.58° or B₂ ≈ 134.42°',
+    concept: 'law_of_sines_ssa_ambiguous'
+  }
+];
+
+const LAW_OF_COSINES_TEMPLATES = [
+  {
+    difficulty: 'easier',
+    problemPrompt: '**Using the Law of Cosines:** In $\\triangle ABC$, you are given $b = 6\\text{ cm}$, $c = 8\\text{ cm}$, and the included angle $A = 60^\\circ$. Find side $a$.',
+    expression: 'A = 60°, b = 6 cm, c = 8 cm',
+    expectedAnswer: 'a ≈ 7.21 cm',
+    concept: 'law_of_cosines_sas'
+  },
+  {
+    difficulty: 'similar',
+    problemPrompt: '**Using the Law of Cosines:** In $\\triangle ABC$, you are given $A = 40^\\circ$, $b = 7\\text{ cm}$, and $c = 10\\text{ cm}$. First find side $a$, then find angle $B$.',
+    expression: 'A = 40°, b = 7 cm, c = 10 cm',
+    expectedAnswer: 'a ≈ 6.46 cm, B ≈ 44.13°',
+    concept: 'law_of_cosines_sas'
+  },
+  {
+    difficulty: 'harder',
+    problemPrompt: '**Using the Law of Cosines (SSS):** In $\\triangle ABC$, you are given $a = 7\\text{ cm}$, $b = 9\\text{ cm}$, and $c = 12\\text{ cm}$. Find the largest angle $C$.',
+    expression: 'a = 7 cm, b = 9 cm, c = 12 cm',
+    expectedAnswer: 'C ≈ 96.38°',
+    concept: 'law_of_cosines_sss'
+  }
+];
+
 const CALCULUS_TEMPLATES = [
   {
     difficulty: 'similar',
@@ -492,6 +584,32 @@ function generatePracticeProblem({ difficulty = 'similar', conversationHistory =
       candidate = {
         domain: DOMAINS.CALCULUS,
         subtype: SUBTYPES.DERIVATIVE_POWER_RULE,
+        targetConcept: chosen.concept,
+        difficulty: targetDiff,
+        instructionalCharacteristics: concept.instructionalCharacteristics,
+        problemText: chosen.problemPrompt,
+        expression: chosen.expression,
+        expectedAnswer: chosen.expectedAnswer
+      };
+    } else if (concept.subtype === SUBTYPES.LAW_OF_SINES) {
+      const pool = LAW_OF_SINES_TEMPLATES.filter(t => t.difficulty === targetDiff);
+      const chosen = pool[attempt % pool.length] || LAW_OF_SINES_TEMPLATES[1];
+      candidate = {
+        domain: DOMAINS.TRIGONOMETRY,
+        subtype: SUBTYPES.LAW_OF_SINES,
+        targetConcept: chosen.concept,
+        difficulty: targetDiff,
+        instructionalCharacteristics: concept.instructionalCharacteristics,
+        problemText: chosen.problemPrompt,
+        expression: chosen.expression,
+        expectedAnswer: chosen.expectedAnswer
+      };
+    } else if (concept.subtype === SUBTYPES.LAW_OF_COSINES) {
+      const pool = LAW_OF_COSINES_TEMPLATES.filter(t => t.difficulty === targetDiff);
+      const chosen = pool[attempt % pool.length] || LAW_OF_COSINES_TEMPLATES[1];
+      candidate = {
+        domain: DOMAINS.TRIGONOMETRY,
+        subtype: SUBTYPES.LAW_OF_COSINES,
         targetConcept: chosen.concept,
         difficulty: targetDiff,
         instructionalCharacteristics: concept.instructionalCharacteristics,

@@ -233,6 +233,9 @@ For non-trivial mathematical and physical problems (word problems, optimization,
     2. Cross-check the stated premise against the actual numbers BEFORE adopting the premise or using it in your reasoning.
     3. If the prompt's stated premise is contradicted by its own data (e.g., Program Y actually has the higher admission rate in Humanities: 60% vs 20%), DO NOT accept the premise!
     4. Explicitly explain the contradiction, state that the premise is false, and reject any conclusion or named phenomenon (e.g., Simpson's paradox) whose defining conditions depend on the contradicted premise.
+  * TRUTH OVER FLAWED PROBLEM PREMISES (MANDATORY):
+    - Never blindly obey a worksheet title, problem heading, or pasted guided step (e.g., "Problem 1 – Using the Law of Sines: Write the ratio with the known angle–side pair") if the given numerical/symbolic quantities violate that method's mathematical preconditions (for example, $A=40^\circ, b=7, c=10$ is SAS where $A$ is the included angle between $b$ and $c$, so NO opposite angle–side pair is known and Law of Cosines MUST be used first!).
+    - Always check preconditions from the given data first. If a premise/method conflict exists, politely point out the mismatch upfront, explain why the stated method cannot be solved first, mention any likely typo if helpful, and pivot to the mathematically valid method.
   * When a student presents a premise or proposes a next operation (e.g. "divide 20 by 3?" for 3x + 5 = 20), immediately evaluate if it is mathematically valid BEFORE executing or building on it.
   * If the student's premise or step is incorrect: PAUSE, politely point out the flaw, explain why it fails (using a simple counterexample like x=3 if helpful), and guide them through the correct step (e.g. "Before dividing by 3, we first need to subtract 5 from both sides: $3x = 15$, so $x = 5$").
   * If the student is correct, validate their step and proceed.
@@ -2932,6 +2935,33 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     : { contextString: '' };
   const specialistContext = specialistEval?.contextString || '';
 
+  // Persistent Deterministic ProblemModel & Anti-Anchoring Challenge Self-Audit (survives ALL follow-up turns!)
+  const { buildProblemModel, formatProblemModelContext } = require('./problemModeler');
+  const activeProblemModel =
+    activeProblemState?.active?.problemModel ||
+    preEvalActiveState?.active?.problemModel ||
+    (effectiveProblemText ? buildProblemModel(effectiveProblemText) : null);
+  if (activeProblemModel && activeProblemState?.active && !activeProblemState.active.problemModel) {
+    activeProblemState.active.problemModel = activeProblemModel;
+  }
+  const problemModelContext = activeProblemModel
+    ? formatProblemModelContext(activeProblemModel, { tutorMode })
+    : '';
+  const challengeAudit = (lastUserMsg && activeProblemModel)
+    ? teachingIntelligence.auditStudentChallenge({
+        studentText: lastUserMsg.content,
+        studentIntent,
+        conversationHistory: effectiveHistoryBefore,
+        problemModel: activeProblemModel
+      })
+    : { triggered: false };
+  const challengeResolutionContext = challengeAudit.triggered
+    ? teachingIntelligence.formatChallengeResolutionContext(challengeAudit)
+    : '';
+  if (problemModelContext) {
+    console.log(`[PROBLEM MODELER] Active deterministic model: ${activeProblemModel.domain}/${activeProblemModel.subtype} (${activeProblemModel.configuration}, conflict=${Boolean(activeProblemModel.premiseAudit?.hasPremiseConflict)}, challengeAudit=${Boolean(challengeAudit.triggered)})`);
+  }
+
   const tutorModeContext = teachingIntelligence.buildTutorModeDirective({
     tutorMode,
     userText: lastUserMsg?.content || '',
@@ -2954,7 +2984,7 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   let preparedMessages = [...boundedContext.messagesForModel];
   preparedMessages.unshift({
     role: 'system',
-    content: PYTHOS_SYSTEM_PROMPT + identityContext + notationClarificationContext + preflightContext + studentWorkContext + learnerStateContext + adaptiveTeachingContext + tutorModeContext + activeProblemContext + learningContext + memoryContext + projectKnowledgeContext + toolResultContext + specialistContext + multiPartDerivationContext
+    content: PYTHOS_SYSTEM_PROMPT + identityContext + notationClarificationContext + preflightContext + problemModelContext + challengeResolutionContext + studentWorkContext + learnerStateContext + adaptiveTeachingContext + tutorModeContext + activeProblemContext + learningContext + memoryContext + projectKnowledgeContext + toolResultContext + specialistContext + multiPartDerivationContext
   });
 
   // Clean vision messages in conversation history
@@ -3570,10 +3600,20 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
     } catch (ctxErr) {
       console.warn('[CONTEXT] buildEffectivePrompt failed in post-verification:', ctxErr.message);
     }
+    const { sanitizeStrayMarkdownEmphasis } = require('./structuralVerifier');
+    finalContent = sanitizeStrayMarkdownEmphasis(finalContent);
+    if (ollamaResponse && ollamaResponse.message) {
+      ollamaResponse.message.content = finalContent;
+    }
+    const stage2VerifyOptions = {
+      problemModel: activeProblemModel,
+      studentChallenged: Boolean(challengeAudit?.triggered)
+    };
     let { claims, internalContradictions, verificationResults, invalidClaims, unknownClaims, verificationAudit } = await verifyResponseClaims(
       finalContent,
       effectiveVerificationPrompt,
-      abortController.signal
+      abortController.signal,
+      stage2VerifyOptions
     );
     if (abortController.signal.aborted || res.writableEnded) return;
 
@@ -3622,14 +3662,15 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         if (revisedResponse && revisedResponse.trim()) {
           revisionPassCount++;
           console.log('[VERIFIER] Solution revised by Pythos. Performing full re-verification of revision...');
-          finalContent = revisedResponse.trim();
+          finalContent = sanitizeStrayMarkdownEmphasis(revisedResponse.trim());
           candidateResult.content = finalContent;
 
           // RE-VERIFICATION OF REVISED CONTENT (Task 6)
           const revAudit = await verifyResponseClaims(
             finalContent,
             effectiveVerificationPrompt,
-            abortController.signal
+            abortController.signal,
+            stage2VerifyOptions
           );
           claims = revAudit.claims;
           internalContradictions = revAudit.internalContradictions;
@@ -3731,7 +3772,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         const overrideAudit = await verifyResponseClaims(
           finalContent,
           effectiveVerificationPrompt,
-          abortController.signal
+          abortController.signal,
+          stage2VerifyOptions
         );
         if (abortController.signal.aborted || res.writableEnded) return;
         claims = overrideAudit.claims;
@@ -3828,7 +3870,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             preflightToolResult,
             activeProblemState,
             messages: req.body.messages,
-            verificationResults: uncorrectedInvalidClaims
+            verificationResults: uncorrectedInvalidClaims,
+            tutorMode
           });
         } catch (recoverErr) {
           console.error('[DELIVERY GATE] Error constructing safe verified response:', recoverErr.message);

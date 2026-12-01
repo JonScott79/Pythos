@@ -1,6 +1,7 @@
 const { isPracticeRequest, extractDifficultyPreference } = require('./practiceProblemGenerator');
 const { isVisualRequested } = require('./vizEngine/visualFidelity');
 const { interpretUserTurn, transpileSpokenMath } = require('./inputInterpreter');
+const { extractMentionedMethods } = require('./methodPreconditionRegistry');
 /*
     studentIntentClassifier.js
 
@@ -44,6 +45,7 @@ const INTENTS = Object.freeze({
   WHY_EXPLANATION_REQUEST: 'WHY_EXPLANATION_REQUEST',
   ALTERNATIVE_METHOD_REQUEST: 'ALTERNATIVE_METHOD_REQUEST',
   METHOD_COMPARISON_REQUEST: 'METHOD_COMPARISON_REQUEST',
+  METHOD_OR_ERROR_CHALLENGE: 'METHOD_OR_ERROR_CHALLENGE',
   UNKNOWN: 'UNKNOWN'
 });
 
@@ -221,6 +223,26 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
       signals,
       isDisambiguation: Boolean(isConversationalDisambiguation),
       isTutorChallenge: Boolean(isTutorChallengeOrRecheck || signals.includes('tutor_calculation_challenge'))
+    };
+  }
+
+  // Student Challenge / Method Dispute / Prior-Turn Error Pushback:
+  // e.g. "so shouldn't we use the law of cosines here?", "yes there were some problems in there lets work on them",
+  // "wait, can't we use law of cosines?", "isn't angle A between b and c?", "don't we have two unknowns?"
+  const mentionedMethods = extractMentionedMethods(clean);
+  const isMethodOrErrorChallenge =
+    (mentionedMethods.length > 0 && /\b(?:shouldn'?t\s+we|should\s+we|can'?t\s+we|why\s+(?:aren'?t|don'?t|not)\s+we|wouldn'?t\s+(?:we|it\s+be\s+better\s+to)|use\s+.+?\s+instead|need\s+(?:the\s+)?(?:law\s+of\s+(?:sines?|cosines?)|pythagorean|l['’`]?h[oô]pital|quadratic\s+formula))\b/i.test(lower)) ||
+    /\b(?:there\s+(?:were|are)\s+(?:some\s+)?(?:problems?|errors?|mistakes?|issues?)\s+(?:in\s+(?:there|that|your)|with\s+(?:that|your))|something\s+(?:is|looks?|feels?|seems?)\s+(?:wrong|off)\s+(?:with\s+that|in\s+there|here)|that\s+(?:doesn'?t|does\s+not)\s+(?:look|seem|sound|make\s+sense)|isn'?t\s+(?:angle\s+)?[A-C]\s+(?:between|the\s+included\s+angle)|don'?t\s+we\s+have\s+two\s+unknowns|we\s+(?:don'?t|do\s+not)\s+know\s+(?:side\s+)?[a-c]\s+yet|you\s+can'?t\s+use\s+(?:the\s+)?law\s+of\s+(?:sines?|cosines?))\b/i.test(lower);
+
+  if (isMethodOrErrorChallenge) {
+    signals.push('student_method_or_error_challenge');
+    return {
+      intent: INTENTS.METHOD_OR_ERROR_CHALLENGE,
+      confidence: 'high',
+      signals,
+      isTutorChallenge: true,
+      proposedMethod: mentionedMethods[0] || null,
+      mentionedMethods
     };
   }
 
