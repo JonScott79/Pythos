@@ -22,14 +22,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <title>Pythos Release History &amp; Changelog | v1.9.0</title>
+  <title>Pythos Release History &amp; Changelog | v1.9.1</title>
   <meta name="description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta name="author" content="Jon Scott / LANZAR">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://pythos.lanzar.me/changelog.html">
 
   <!-- OPEN GRAPH -->
-  <meta property="og:title" content="Pythos Release History &amp; Changelog | v1.9.0">
+  <meta property="og:title" content="Pythos Release History &amp; Changelog | v1.9.1">
   <meta property="og:description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta property="og:url" content="https://pythos.lanzar.me/changelog.html">
   <meta property="og:type" content="article">
@@ -41,7 +41,7 @@
 
   <!-- TWITTER CARD -->
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Pythos Release History &amp; Changelog | v1.9.0">
+  <meta name="twitter:title" content="Pythos Release History &amp; Changelog | v1.9.1">
   <meta name="twitter:description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta name="twitter:image" content="https://pythos.lanzar.me/assets/pythos_avatar.jpg">
 
@@ -50,7 +50,7 @@
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "headline": "Pythos 1.9.0 Release Notes and Changelog",
+    "headline": "Pythos 1.9.1 Release Notes and Changelog",
     "description": "Authoritative release history for Pythos: specialized problem routing, two-stage reasoning, and CAS ground-truth verification.",
     "datePublished": "2026-08-26",
     "dateModified": "2026-12-01",
@@ -532,7 +532,7 @@
         <a href="nonprofit.html" class="nav-link">Mission &amp; Roadmap</a>
         <a href="license.html" class="nav-link">License</a>
         <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" class="nav-link">Facebook</a>
-        <a href="changelog.html#pythos-1-9-0" class="nav-link active" aria-current="page">v1.9.0</a>
+        <a href="changelog.html#pythos-1-9-1" class="nav-link active" aria-current="page">v1.9.1</a>
       </div>
     </div>
 
@@ -556,6 +556,29 @@
       <h1>Pythos Changelog</h1>
       <p>Authoritative release notes, verification engine milestones, and mathematical system updates.</p>
     </header>
+
+                <!-- ==================== RELEASE 1.9.1 ==================== -->
+        <article class="release-card" id="pythos-1-9-1">
+            <header class="release-header">
+                <div>
+                    <h2 class="release-version">Pythos 1.9.1</h2>
+                    <div class="release-meta">
+                        <time datetime="2026-12-01"><i class="far fa-calendar-alt"></i> December 1, 2026</time>
+                        <span><i class="fas fa-sitemap"></i> AST-First Arithmetic Invariant Engine</span>
+                        <span><i class="fas fa-check-circle"></i> Compound Trig Formula Verification, BigNumber Underflow Oracle &amp; MathIR Unit Hygiene</span>
+                    </div>
+                </div>
+                <span class="release-badge badge-major">Release</span>
+            </header>
+            <div class="release-body">
+                <p><strong>Pythos 1.9.1</strong> replaces legacy string-regex checks in the arithmetic verifier with a unified AST-First Arithmetic Invariant Engine, eliminating false range and underflow rejections on compound STEM formulas:</p>
+                <ul>
+                    <li><strong>AST Root-Node Trigonometric Range Auditing:</strong> Enforces <code>|sin|, |cos| ≤ 1</code> and <code>|sec|, |csc| ≥ 1</code> strictly when the outermost AST root node is a bare trigonometric call, allowing compound formulas such as the Law of Cosines (<code>7² + 10² − 2·7·10·cos(40°) ≈ 41.7538</code>), projectile components, work/torque, and triangle areas to verify cleanly while still catching true bare trig range violations.</li>
+                    <li><strong>AST Node-Level Singularity &amp; BigNumber Underflow Oracle:</strong> Evaluates division denominators and real-domain logarithm argument subtrees directly on the AST (accepting <code>log(0.5)</code> and catching <code>log(3 − 5)</code> and <code>1 / (5 − 5)</code>) and uses 64-digit <code>BigNumber</code> verification to distinguish true IEEE 754 underflow (<code>10⁻⁴⁰⁰</code>) from exact zeros like <code>1 − cos(0) = 0</code>.</li>
+                    <li><strong>MathIR Angle-Unit &amp; KaTeX Copy-Paste Hygiene:</strong> Excludes angle unit keywords (<code>deg</code>, <code>rad</code>, <code>grad</code>) from free algebraic variables in <code>MathIR</code>, enforces Stage-2 options on recovered safe responses, and normalizes narrow no-break spaces (<code>U+202F</code>) in pasted KaTeX text.</li>
+                </ul>
+            </div>
+        </article>
 
                 <!-- ==================== RELEASE 1.9.0 ==================== -->
         <article class="release-card" id="pythos-1-9-0">
@@ -3013,7 +3036,7 @@ ight</code>, <code>left</code>, <code>rac</code>, <code>sqrt</code>) prior to E
 
   <footer>
     <div>🏛️ Pythos — Free AI Mathematics &amp; Physics Education Initiative. Developed by LANZAR.</div>
-    <div style="margin-top: 4px; opacity: 0.75;">Pythos &copy; 2026 LANZAR. All rights reserved. &bull; <a href="subjects/" style="color:var(--primary-color); text-decoration:none;">Subjects</a> &bull; <a href="validation/" style="color:var(--primary-color); text-decoration:none;">Validation</a> &bull; <a href="about/" style="color:var(--primary-color); text-decoration:none;">About</a> &bull; <a href="nonprofit.html" style="color:var(--primary-color); text-decoration:none;">Mission &amp; Roadmap</a> &bull; <a href="license.html" style="color:var(--primary-color); text-decoration:none;">License</a> &bull; <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color); text-decoration:none;">Facebook</a> &bull; <a href="changelog.html#pythos-1-9-0" style="color:var(--primary-color); text-decoration:none;">v1.9.0</a></div>
+    <div style="margin-top: 4px; opacity: 0.75;">Pythos &copy; 2026 LANZAR. All rights reserved. &bull; <a href="subjects/" style="color:var(--primary-color); text-decoration:none;">Subjects</a> &bull; <a href="validation/" style="color:var(--primary-color); text-decoration:none;">Validation</a> &bull; <a href="about/" style="color:var(--primary-color); text-decoration:none;">About</a> &bull; <a href="nonprofit.html" style="color:var(--primary-color); text-decoration:none;">Mission &amp; Roadmap</a> &bull; <a href="license.html" style="color:var(--primary-color); text-decoration:none;">License</a> &bull; <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color); text-decoration:none;">Facebook</a> &bull; <a href="changelog.html#pythos-1-9-1" style="color:var(--primary-color); text-decoration:none;">v1.9.1</a></div>
   </footer>
 
   <script>

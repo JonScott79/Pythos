@@ -70,7 +70,7 @@ const KNOWN_SYMBOLIC_PARAMETERS = new Set([
   'r_s', 'rs', 'L', 'G', 'M', 'c', 'g', 'm', 'k', 'n', 'C', 'R', 'T_H', 'T_C', 'v_0', 'b_crit'
 ]);
 
-const RESERVED_CONSTANTS = new Set(['pi', 'e', 'i', 'true', 'false']);
+const RESERVED_CONSTANTS = new Set(['pi', 'e', 'i', 'true', 'false', 'deg', 'rad', 'grad']);
 
 function toMathjsParseable(canonicalStr) {
   return String(canonicalStr || '')

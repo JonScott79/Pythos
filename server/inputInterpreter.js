@@ -1092,7 +1092,7 @@ function interpretUserTurn(rawText, conversationHistory = [], activeProblemState
  */
 function normalizePastedKatexText(rawText) {
   if (typeof rawText !== 'string' || !rawText) return '';
-  let text = rawText.replace(/\r\n/g, '\n');
+  let text = rawText.replace(/\r\n/g, '\n').replace(/[\u00a0\u202f\u2009]/g, ' ');
 
   // Normalize degree-ring symbol '∘' (U+2218) attached to a number into standard '°'
   text = text.replace(/(\d+(?:\.\d+)?)\s*\n?\s*∘/g, '$1°');
@@ -1126,16 +1126,16 @@ function normalizePastedKatexText(rawText) {
           i = j + 1;
           continue;
         }
-        // Check single repeated variable line (e.g. "B\nB" or "a\na.")
-        if (run.length === 2 && run[0] === run[1]) {
-          out.push(run[0]);
+        // Check single repeated variable line with optional trailing punctuation (e.g. "B\nB", "a\na.", "B\nB.")
+        if (run.length === 2 && (run[0] === run[1] || run[1] === `${run[0]}.` || run[1] === `${run[0]},`)) {
+          out.push(run[1]);
           i = j;
           continue;
         }
       } else if (run.length === 1 && i + 1 < lines.length) {
         const cur = run[0];
         const nextTrim = lines[i + 1].trim();
-        if (nextTrim === cur || (cur.length === 1 && /^[A-Za-z]$/.test(cur) && nextTrim.startsWith(cur + ' ') && out.length > 0 && /\b(?:angle|side|vertex)\s*$/i.test(out[out.length - 1]))) {
+        if (nextTrim === cur || nextTrim === `${cur}.` || (cur.length === 1 && /^[A-Za-z]$/.test(cur) && nextTrim.startsWith(cur + ' ') && out.length > 0 && /\b(?:angle|side|vertex)\s*$/i.test(out[out.length - 1]))) {
           out.push(nextTrim);
           i += 2;
           continue;

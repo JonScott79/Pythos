@@ -1,6 +1,6 @@
 {
   "name": "pythos",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "private": true,
   "description": "Pythos AI Mathematics & Physics Tutor workspace, verification engine, and browser regression suite.",
   "scripts": {

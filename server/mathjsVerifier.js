@@ -48,6 +48,155 @@ const exactMath = math.create(math.all, {
   precision: 64
 });
 
+// High-precision BigNumber instance for exact IEEE 754 underflow detection
+const bigMath = math.create(math.all, {
+  number: 'BigNumber',
+  precision: 64
+});
+
+/**
+ * AST-First Arithmetic Invariant Inspector.
+ * Parses `expression` with Math.js AST rather than fragile substring regexes:
+ * 1. Identifies whether the outermost AST root node (ignoring outer parentheses & unary +/-)
+ *    is a bare trig function call (sin/cos/sec/csc) — so range bounds |sin|,|cos| <= 1 and
+ *    |sec|,|csc| >= 1 are ONLY applied to bare trig calls, never compound STEM formulas
+ *    like Law of Cosines (7^2 + 10^2 - 2*7*10*cos(40 deg)) or F*d*cos(theta).
+ * 2. Audits every `/` denominator for exact zero, every `^` node for 0^0, and every
+ *    logarithm argument subtree for real-domain positivity (> 0).
+ */
+function inspectArithmeticAst(expression, domain = 'real') {
+  const result = {
+    parsed: false,
+    bareTrigRoot: null,
+    violation: null
+  };
+  if (!expression || typeof expression !== 'string') return result;
+
+  let ast;
+  try {
+    const parseable = expression.replace(/\bln\s*\(/gi, 'log(');
+    ast = math.parse(parseable);
+    result.parsed = true;
+  } catch (_) {
+    return result;
+  }
+
+  // 1. Unwrap outer parentheses and unary +/- to determine if root is a bare trig call
+  let effectiveRoot = ast;
+  while (effectiveRoot) {
+    if (effectiveRoot.isParenthesisNode && effectiveRoot.content) {
+      effectiveRoot = effectiveRoot.content;
+    } else if (
+      effectiveRoot.isOperatorNode &&
+      typeof effectiveRoot.isUnary === 'function' &&
+      effectiveRoot.isUnary() &&
+      (effectiveRoot.op === '+' || effectiveRoot.op === '-') &&
+      Array.isArray(effectiveRoot.args) &&
+      effectiveRoot.args.length === 1
+    ) {
+      effectiveRoot = effectiveRoot.args[0];
+    } else {
+      break;
+    }
+  }
+  if (effectiveRoot && effectiveRoot.isFunctionNode && effectiveRoot.fn && effectiveRoot.fn.name) {
+    const fnLower = String(effectiveRoot.fn.name).toLowerCase();
+    if (fnLower === 'sin' || fnLower === 'cos' || fnLower === 'sec' || fnLower === 'csc') {
+      result.bareTrigRoot = fnLower;
+    }
+  }
+
+  const evalSubtreeNumeric = (node) => {
+    try {
+      const val = node.compile().evaluate();
+      if (val && typeof val === 'object' && val.isComplex) {
+        return { ok: true, isComplex: true, value: NaN, raw: val };
+      }
+      const num = typeof val === 'number' ? val : (val && typeof val.valueOf === 'function' ? Number(val.valueOf()) : Number(val));
+      return { ok: true, isComplex: false, value: num, raw: val };
+    } catch (_) {
+      return { ok: false, isComplex: false, value: NaN, raw: null };
+    }
+  };
+
+  // 2. Traverse AST for node-level domain & singularity violations
+  const walk = (node) => {
+    if (!node || result.violation) return;
+
+    if (node.isOperatorNode && Array.isArray(node.args)) {
+      if (node.op === '/' && node.args.length === 2) {
+        const den = evalSubtreeNumeric(node.args[1]);
+        if (den.ok && !den.isComplex && Number.isFinite(den.value) && Math.abs(den.value) === 0) {
+          result.violation = {
+            verified: false,
+            engine: 'mathjs',
+            status: 'DIVISION_BY_ZERO',
+            error_type: 'MATHEMATICAL_UNDEFINED',
+            details: `Expression ${expression} contains division by zero (${node.args[1].toString()} = 0, mathematically undefined).`
+          };
+          return;
+        }
+      } else if (node.op === '^' && node.args.length === 2) {
+        const base = evalSubtreeNumeric(node.args[0]);
+        const exp = evalSubtreeNumeric(node.args[1]);
+        if (base.ok && exp.ok && !base.isComplex && !exp.isComplex && base.value === 0 && exp.value === 0) {
+          result.violation = {
+            verified: false,
+            engine: 'mathjs',
+            status: 'DIVISION_BY_ZERO',
+            error_type: 'MATHEMATICAL_UNDEFINED',
+            details: `Expression ${expression} contains indeterminate form 0^0 (mathematically undefined).`
+          };
+          return;
+        }
+      }
+      for (const child of node.args) walk(child);
+    } else if (node.isFunctionNode && Array.isArray(node.args)) {
+      const fnLower = node.fn && node.fn.name ? String(node.fn.name).toLowerCase() : '';
+      if (domain === 'real' && (fnLower === 'log' || fnLower === 'ln' || fnLower === 'log10' || fnLower === 'log2') && node.args.length >= 1) {
+        const argEval = evalSubtreeNumeric(node.args[0]);
+        if (argEval.ok && (argEval.isComplex || !Number.isFinite(argEval.value) || argEval.value <= 0)) {
+          result.violation = {
+            verified: false,
+            engine: 'mathjs',
+            status: 'DOMAIN_ERROR',
+            error_type: 'DOMAIN_VIOLATION',
+            details: `Logarithm is undefined for non-positive arguments (${node.args[0].toString()} <= 0) over the real numbers (domain violation).`
+          };
+          return;
+        }
+      }
+      for (const child of node.args) walk(child);
+    } else if (node.isParenthesisNode && node.content) {
+      walk(node.content);
+    }
+  };
+
+  walk(ast);
+  return result;
+}
+
+/**
+ * Exact BigNumber oracle for IEEE 754 floating-point underflow.
+ * Returns true ONLY when IEEE double evaluation collapsed to 0 while the exact
+ * high-precision BigNumber magnitude is strictly non-zero and subnormal (< 1e-300).
+ */
+function isGenuineFloatingPointUnderflow(expression) {
+  if (!expression || typeof expression !== 'string') return false;
+  try {
+    const parseable = expression.replace(/\bln\s*\(/gi, 'log(');
+    const bigVal = bigMath.evaluate(parseable);
+    if (!bigVal || (typeof bigVal === 'object' && bigVal.isComplex)) return false;
+    const bn = bigMath.bignumber(bigVal);
+    if (bn.isZero() || !bn.isFinite()) return false;
+    const absBn = bn.abs();
+    return absBn.gt(0) && absBn.lt(bigMath.bignumber('1e-300'));
+  } catch (_) {
+    // Fallback only for explicit extreme negative exponents like 10^(-400) or 2^(-1100) if BigNumber overflows/fails
+    return /\^\s*\(?\s*-\s*(?:[3-9]\d{2}|\d{4,})\s*\)?/.test(expression) || /\bexp\s*\(\s*-\s*(?:[7-9]\d{2}|\d{4,})\s*\)/i.test(expression);
+  }
+}
+
 const MathJSVerifier = {
 
   /**
@@ -113,28 +262,23 @@ const MathJSVerifier = {
       }
     }
 
-    // 2. Exact Fraction vs Approximate Decimal
+    // 2. Exact Fraction vs Approximate Decimal (AST-First Invariant Engine)
     if (expression) {
-      // Explicit mathematical undefined / division by zero pre-check
-      if (/\/\s*[+-]?(?:0+(?:\.0*)?|\.0+)(?![0-9.])/.test(expression) || /\b0\^0\b/.test(expression)) {
-        return {
-          verified: false,
-          engine: 'mathjs',
-          status: 'DIVISION_BY_ZERO',
-          error_type: 'MATHEMATICAL_UNDEFINED',
-          details: `Expression ${expression} contains division by zero or indeterminate form (mathematically undefined).`
-        };
+      const astAudit = inspectArithmeticAst(expression, domain);
+      if (astAudit.violation) {
+        return astAudit.violation;
       }
-
-      // Real domain check for logarithm of non-positive numbers
-      if (/\b(?:log|ln|log10|log2)\s*\(\s*[-0]/.test(expression)) {
-        return {
-          verified: false,
-          engine: 'mathjs',
-          status: 'DOMAIN_ERROR',
-          error_type: 'DOMAIN_VIOLATION',
-          details: `Logarithm is undefined for non-positive arguments over the real numbers (domain violation).`
-        };
+      // Fallback literal guards only if Math.js could not parse the expression into an AST
+      if (!astAudit.parsed) {
+        if (/\/\s*[+-]?(?:0+(?:\.0*)?|\.0+)(?![0-9.])/.test(expression) || /\b0\^0\b/.test(expression)) {
+          return {
+            verified: false,
+            engine: 'mathjs',
+            status: 'DIVISION_BY_ZERO',
+            error_type: 'MATHEMATICAL_UNDEFINED',
+            details: `Expression ${expression} contains division by zero or indeterminate form (mathematically undefined).`
+          };
+        }
       }
       try {
         // Try exact fraction evaluation first
@@ -197,9 +341,11 @@ const MathJSVerifier = {
             }
           }
 
-          // Catch floating-point underflow: if expression was non-zero but evaluated to 0 due to precision limit
+          // Catch genuine floating-point underflow via BigNumber oracle:
+          // Only flags when IEEE 754 double collapsed to 0 while exact BigNumber magnitude is in (0, 1e-300).
+          // Legitimate exact zeros like 1 - cos(0) = 0, sin(0) = 0, sec(60 deg) - 2 = 0 pass cleanly.
           const isExactZeroFraction = isFraction && exactMath.equal(exactResult, 0);
-          if (!isExactZeroFraction && numResult === 0 && Number(proposed_value) === 0 && /[1-9]/.test(expression) && !/^[0\s+*./-]+$/.test(expression)) {
+          if (!isExactZeroFraction && numResult === 0 && Number(proposed_value) === 0 && isGenuineFloatingPointUnderflow(expression)) {
             return {
               verified: false,
               engine: 'mathjs',
@@ -209,11 +355,13 @@ const MathJSVerifier = {
             };
           }
 
-          // Trigonometric Range Consistency Check for real angles
+          // AST Root-Node Trigonometric Range Consistency Check for real angles:
+          // Strictly applies ONLY when the outermost AST root node is a bare sin/cos/sec/csc call,
+          // never to compound arithmetic trees (e.g., Law of Cosines, projectile motion, work, triangle area).
           const propNum = Number(proposed_value);
-          if (!isNaN(propNum)) {
-            if (/\b(?:csc|sec)\b/i.test(expression) && Math.abs(propNum) < 1 - 1e-6) {
-              const fnName = (expression.match(/\b(csc|sec)\b/i) || ['trig'])[0];
+          if (!isNaN(propNum) && astAudit.bareTrigRoot) {
+            const fnName = astAudit.bareTrigRoot;
+            if ((fnName === 'csc' || fnName === 'sec') && Math.abs(propNum) < 1 - 1e-6) {
               return {
                 verified: false,
                 engine: 'mathjs',
@@ -224,8 +372,7 @@ const MathJSVerifier = {
                 details: `Trigonometric range violation: |${fnName}| must be >= 1 for real angles, but proposed value is ${proposed_value}`
               };
             }
-            if (/\b(?:sin|cos)\b/i.test(expression) && Math.abs(propNum) > 1 + 1e-6) {
-              const fnName = (expression.match(/\b(sin|cos)\b/i) || ['trig'])[0];
+            if ((fnName === 'sin' || fnName === 'cos') && Math.abs(propNum) > 1 + 1e-6) {
               return {
                 verified: false,
                 engine: 'mathjs',

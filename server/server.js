@@ -3895,7 +3895,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           const recoveredAudit = await verifyResponseClaims(
             finalContent,
             effectiveVerificationPrompt,
-            abortController.signal
+            abortController.signal,
+            stage2VerifyOptions
           );
           claims = recoveredAudit.claims;
           internalContradictions = recoveredAudit.internalContradictions;

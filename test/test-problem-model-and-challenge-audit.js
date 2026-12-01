@@ -23,6 +23,8 @@ const { auditStudentChallenge, formatChallengeResolutionContext } = require('../
 const { verifyResponseClaims } = require('../server/verificationBridge');
 const { constructSafeVerifiedResponse } = require('../server/safeResponseConstructor');
 const { generatePracticeProblem, validateProblemStructure, SUBTYPES, DOMAINS } = require('../server/practiceProblemGenerator');
+const mathjsVerifier = require('../server/mathjsVerifier');
+const { buildMathIR } = require('../server/mathIR');
 
 console.log('======================================================================');
 console.log('PYTHOS: PROBLEM MODELER, STAGE-2 STRUCTURAL VERIFIER & CHALLENGE AUDIT');
@@ -376,6 +378,87 @@ Try substituting $b = 7$, $c = 10$, and $A = 40^\\circ$ to set up $a^2$, and let
       const locModel = buildProblemModel(loc.problemText);
       assert(locModel && !locModel.premiseAudit.hasPremiseConflict, `Generated Law of Cosines (${diff}) must have zero premise conflicts`);
     }
+  });
+
+  // =========================================================================
+  // 6. AST-FIRST ARITHMETIC INVARIANT ENGINE (REPORT PY-1233fe5d REGRESSION)
+  // =========================================================================
+  await check('8. Report PY-1233fe5d & AST Arithmetic Invariant Engine: compound trig passes, bare trig range errors fail, AST log/div0/BigNumber underflow accurate, MathIR ignores deg/rad', async () => {
+    // 1. Exact replay of PY-1233fe5d claim: Law of Cosines compound expression
+    const py1233 = mathjsVerifier.verify({
+      domain: 'arithmetic',
+      claim_type: 'arithmetic',
+      data: {
+        expression: '7^2 + 10^2 - 2*(7)*(10)cos(40 deg)',
+        proposed_value: 41.7538,
+        is_approximate: true,
+        tolerance: 0.005
+      }
+    });
+    assert.strictEqual(py1233.verified, true, `PY-1233fe5d Law of Cosines step must verify cleanly, got: ${JSON.stringify(py1233)}`);
+    assert.strictEqual(py1233.status, 'VERIFIED');
+
+    // 2. Compound STEM trig formulas MUST NEVER falsely trigger TRIGONOMETRIC_RANGE_VIOLATION
+    const compoundPositives = [
+      { expression: '20 * cos(30 deg)', proposed_value: 17.3205, is_approximate: true, tolerance: 0.005 },
+      { expression: '0.5 * 7 * 10 * sin(40 deg)', proposed_value: 22.4976, is_approximate: true, tolerance: 0.005 },
+      { expression: '50 * 4 * cos(60 deg)', proposed_value: 100, is_approximate: true, tolerance: 0.005 },
+      { expression: '8 * sin(65 deg) / sin(35 deg)', proposed_value: 12.6407, is_approximate: true, tolerance: 0.005 },
+      { expression: 'sec(60 deg) - 2', proposed_value: 0, is_approximate: true, tolerance: 1e-6 },
+      { expression: '0.5 * sec(0)', proposed_value: 0.5 },
+      { expression: '1 - cos(0)', proposed_value: 0 }
+    ];
+    for (const tc of compoundPositives) {
+      const r = mathjsVerifier.verify({ domain: 'arithmetic', claim_type: 'arithmetic', data: tc });
+      assert.strictEqual(r.verified, true, `Compound trig "${tc.expression} = ${tc.proposed_value}" must verify, got: ${JSON.stringify(r)}`);
+    }
+
+    // 3. Bare trig range violations MUST STILL fail with TRIGONOMETRIC_RANGE_VIOLATION
+    const bareTrigNegatives = [
+      { expression: 'cos(40 deg)', proposed_value: 41.7538, is_approximate: true, tolerance: 0.005 },
+      { expression: 'sin(30 deg)', proposed_value: 1.5 },
+      { expression: '-cos(60 deg)', proposed_value: -2.0 },
+      { expression: '(sec(60 deg))', proposed_value: 0.5 },
+      { expression: 'csc(30 deg)', proposed_value: 0.2 }
+    ];
+    for (const tc of bareTrigNegatives) {
+      const r = mathjsVerifier.verify({ domain: 'arithmetic', claim_type: 'arithmetic', data: tc });
+      assert.strictEqual(r.verified, false, `Bare trig range violation "${tc.expression} = ${tc.proposed_value}" must fail`);
+      assert.strictEqual(r.error_type, 'TRIGONOMETRIC_RANGE_VIOLATION', `Expected TRIGONOMETRIC_RANGE_VIOLATION for "${tc.expression}", got ${r.error_type}`);
+    }
+
+    // 4. AST-evaluated log domain, zero denominator, and BigNumber underflow checks
+    const logPos = mathjsVerifier.verifyArithmetic({ expression: 'log(0.5)', proposed_value: -0.6931, is_approximate: true, tolerance: 0.005 });
+    assert.strictEqual(logPos.verified, true, `verifyArithmetic log(0.5) must verify cleanly, got: ${JSON.stringify(logPos)}`);
+
+    const logExprPos = mathjsVerifier.verifyArithmetic({ expression: 'log(-2 + 10)', proposed_value: 2.0794, is_approximate: true, tolerance: 0.005 });
+    assert.strictEqual(logExprPos.verified, true, `verifyArithmetic log(-2 + 10) must verify cleanly, got: ${JSON.stringify(logExprPos)}`);
+
+    const logExprNeg = mathjsVerifier.verifyArithmetic({ expression: 'log(3 - 5)', proposed_value: 0 });
+    assert.strictEqual(logExprNeg.verified, false);
+    assert.strictEqual(logExprNeg.status, 'DOMAIN_ERROR');
+
+    const divZeroEval = mathjsVerifier.verifyArithmetic({ expression: '1 / (5 - 5)', proposed_value: 0 });
+    assert.strictEqual(divZeroEval.verified, false);
+    assert.strictEqual(divZeroEval.status, 'DIVISION_BY_ZERO');
+
+    const genuineUnderflow = mathjsVerifier.verifyArithmetic({ expression: '10^(-400)', proposed_value: 0 });
+    assert.strictEqual(genuineUnderflow.verified, false);
+    assert.strictEqual(genuineUnderflow.error_type, 'FLOATING_POINT_UNDERFLOW');
+
+    // 5. MathIR must NOT pollute free variables with angle unit keywords (deg/rad)
+    const ir = buildMathIR('7^2 + 10^2 - 2*(7)*(10)*cos(40*deg)');
+    assert(!ir.variables.includes('deg'), `MathIR.variables must not include unit keyword "deg", got: ${JSON.stringify(ir.variables)}`);
+
+    // 6. Certified deterministic SAS fallback (Normal Mode with 7^2 + 10^2 - 2(7)(10)cos(40°) ≈ 41.7538) MUST pass full Stage-1 + Stage-2 re-verification!
+    const model = buildProblemModel(VERBATIM_TURN_1);
+    const normalFallback = constructSafeVerifiedResponse({
+      userPrompt: VERBATIM_TURN_1,
+      activeProblemState: { active: { problemModel: model } },
+      tutorMode: false
+    });
+    const fallbackAudit = await verifyResponseClaims(normalFallback.content, VERBATIM_TURN_1, undefined, { problemModel: model });
+    assert.strictEqual(fallbackAudit.invalidClaims.length, 0, `Certified deterministic SAS fallback must have 0 invalid claims, got: ${JSON.stringify(fallbackAudit.invalidClaims)}`);
   });
 
   console.log('\n======================================================================');
