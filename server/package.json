@@ -1,6 +1,6 @@
 {
   "name": "pythos-backend",
-  "version": "1.8.75",
+  "version": "1.8.76",
   "description": "Pythos Backend Verification and Reasoning Server",
   "main": "server.js",
   "scripts": {
