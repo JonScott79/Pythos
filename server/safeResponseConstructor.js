@@ -75,7 +75,14 @@ function constructSafeVerifiedResponse({
       lines.push('');
       lines.push('### Verified Solution');
       for (const st of verifiedSolution.derivationSteps) {
-        lines.push(`- ${st}`);
+        const colonIdx = typeof st === 'string' ? st.indexOf(':') : -1;
+        if (colonIdx > 0 && !st.includes('$') && /\\(?:cos|sin|tan|frac|approx|Rightarrow|circ)|[=^]/.test(st.slice(colonIdx + 1))) {
+          const label = st.slice(0, colonIdx).trim();
+          const mathPart = st.slice(colonIdx + 1).trim();
+          lines.push(`- **${label}:** $${mathPart}$`);
+        } else {
+          lines.push(`- ${st}`);
+        }
       }
       if (verifiedSolution.exactResult) {
         lines.push('');
