@@ -497,33 +497,136 @@ def verify_algebra(claim: dict) -> dict:
                 "reason": f"Equation contains unresolved symbols {sorted(unresolved)}; root check is undecidable."
             }
 
+        # Parse optional bounded real interval from userPrompt (e.g. "on [0, 2\pi)", "for x \in [0, 2\pi]")
+        def _parse_prompt_interval(prompt_text: str):
+            if not prompt_text or not isinstance(prompt_text, str):
+                return None
+            p_clean = (
+                str(prompt_text)
+                .replace(r'\left', '').replace(r'\right', '')
+                .replace(r'\(', ' ').replace(r'\)', ' ')
+                .replace(r'\[', ' ').replace(r'\]', ' ')
+                .replace('$', ' ')
+            )
+            m_int = _re.search(
+                r'(?:\bon\b|\bin\b|\\in\b|∈)\s*([\(\[])\s*([^,\)\]]+)\s*,\s*([^,\)\]]+)\s*([\)\]])',
+                p_clean,
+                flags=_re.IGNORECASE
+            )
+            if not m_int:
+                return None
+            left_br, raw_a, raw_b, right_br = m_int.group(1), m_int.group(2).strip(), m_int.group(3).strip(), m_int.group(4)
+            try:
+                norm_a = _normalize_implicit_functions(_expand_latex_structures(raw_a)).replace(r'\pi', 'pi').replace('π', 'pi').replace('^', '**')
+                norm_b = _normalize_implicit_functions(_expand_latex_structures(raw_b)).replace(r'\pi', 'pi').replace('π', 'pi').replace('^', '**')
+                norm_a = _re.sub(r'(?<![a-zA-Z_.])(\d+)\s*([a-zA-Z(])', r'\1*\2', norm_a)
+                norm_b = _re.sub(r'(?<![a-zA-Z_.])(\d+)\s*([a-zA-Z(])', r'\1*\2', norm_b)
+                a_sym = safe_sympify(norm_a, locals={"pi": sp.pi, "e": sp.E})
+                b_sym = safe_sympify(norm_b, locals={"pi": sp.pi, "e": sp.E})
+                a_f = float(sp.N(a_sym, 20))
+                b_f = float(sp.N(b_sym, 20))
+                if not (math.isfinite(a_f) and math.isfinite(b_f) and a_f < b_f):
+                    return None
+                return sp.Interval(a_sym, b_sym, left_open=(left_br == '('), right_open=(right_br == ')'))
+            except Exception:
+                return None
+
+        bounded_interval = _parse_prompt_interval(claim.get("userPrompt") or "")
+
         # Domain restriction check: parse raw expression with evaluate=False
-        # to preserve denominators that SymPy would otherwise simplify away.
-        # e.g. x**2/x is simplified to x by sympify, hiding the x=0 singularity.
+        # to preserve denominators, log arguments, and even-root radicands that SymPy would otherwise simplify away.
+        # e.g. (x**2 - 9)/(x - 3) is simplified to x + 3 by sympify, hiding the x=3 singularity.
         domain_excluded_vals = set()
+        raw_log_args = []
+        raw_sqrt_args = []
         for raw_side in [lhs_str.strip(), rhs_str.strip()]:
             try:
                 raw_expr = safe_sympify(raw_side, evaluate=False)
-                # Collect all denominators from Pow(base, -1) and Mul terms
                 for atom in sp.preorder_traversal(raw_expr):
                     if isinstance(atom, sp.Pow) and atom.exp.is_negative:
                         denom_base = atom.base
                         if var in denom_base.free_symbols:
-                            # Find values of var that zero this denominator
                             zeros = sp.solve(denom_base, var)
                             for z in zeros:
                                 try:
                                     domain_excluded_vals.add(float(z.evalf()))
                                 except (TypeError, ValueError):
                                     pass
+                    elif isinstance(atom, sp.log) and len(atom.args) == 1 and var in atom.args[0].free_symbols:
+                        raw_log_args.append(atom.args[0])
+                    elif isinstance(atom, sp.Pow) and isinstance(atom.exp, sp.Rational) and atom.exp.q % 2 == 0 and var in atom.base.free_symbols:
+                        raw_sqrt_args.append(atom.base)
             except Exception:
                 pass
 
-        # Solve symbolically (with real_roots support for casus irreducibilis polynomials)
+        def _is_valid_real_solution(sol_sym):
+            """Filters candidate symbolic root against original denominator poles, real log/sqrt domains, bounded interval, and original equation."""
+            try:
+                c_val = complex(sp.N(sol_sym, 25))
+                if not (math.isfinite(c_val.real) and math.isfinite(c_val.imag)) or abs(c_val.imag) > 1e-10:
+                    return None
+                rv = c_val.real
+                if any(abs(rv - excl) < 1e-9 for excl in domain_excluded_vals):
+                    return None
+                if bounded_interval is not None:
+                    a_f = float(sp.N(bounded_interval.start, 25))
+                    b_f = float(sp.N(bounded_interval.end, 25))
+                    if bounded_interval.left_open:
+                        if rv <= a_f + 1e-9:
+                            return None
+                    else:
+                        if rv < a_f - 1e-9:
+                            return None
+                    if bounded_interval.right_open:
+                        if rv >= b_f - 1e-9:
+                            return None
+                    else:
+                        if rv > b_f + 1e-9:
+                            return None
+                for la in raw_log_args:
+                    lv = complex(sp.N(la.subs(var, sol_sym), 20))
+                    if abs(lv.imag) > 1e-9 or lv.real <= 1e-12:
+                        return None
+                for sa in raw_sqrt_args:
+                    sv = complex(sp.N(sa.subs(var, sol_sym), 20))
+                    if abs(sv.imag) > 1e-9 or sv.real < -1e-9:
+                        return None
+                lv_eq = lhs.subs(var, sol_sym)
+                rv_eq = rhs.subs(var, sol_sym)
+                if lv_eq in (sp.zoo, sp.nan, sp.oo, -sp.oo) or rv_eq in (sp.zoo, sp.nan, sp.oo, -sp.oo):
+                    return None
+                diff_chk = complex(sp.N(lv_eq - rv_eq, 25))
+                if not (math.isfinite(diff_chk.real) and math.isfinite(diff_chk.imag)) or abs(diff_chk) > 1e-6:
+                    return None
+                return rv
+            except Exception:
+                return None
+
+        # Solve symbolically (with real_roots support for casus irreducibilis polynomials AND bounded-interval solveset for trig!)
         expr_diff = lhs - rhs
         has_trig = expr_diff.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot)
         true_solutions = []
         true_sol_vals = []
+        solved_bounded_trig = False
+
+        def _append_valid_solution(sol_sym):
+            rv = _is_valid_real_solution(sol_sym)
+            if rv is not None and not any(abs(rv - prev) < 1e-9 for prev in true_sol_vals):
+                true_solutions.append(sp.simplify(sol_sym))
+                true_sol_vals.append(rv)
+
+        if has_trig and bounded_interval is not None:
+            try:
+                trig_set = sp.solveset(equation, var, domain=bounded_interval)
+                if isinstance(trig_set, sp.FiniteSet):
+                    solved_bounded_trig = True
+                    for s_item in trig_set:
+                        _append_valid_solution(s_item)
+                    paired = sorted(zip(true_sol_vals, true_solutions), key=lambda p: p[0])
+                    true_sol_vals = [p[0] for p in paired]
+                    true_solutions = [p[1] for p in paired]
+            except Exception:
+                solved_bounded_trig = False
 
         poly_obj = None
         if not has_trig:
@@ -536,46 +639,33 @@ def verify_algebra(claim: dict) -> dict:
         if poly_obj is not None and poly_obj.degree() >= 1 and poly_obj.is_univariate:
             try:
                 real_roots = sp.real_roots(poly_obj)
-                true_solutions = list(real_roots)
                 for r in real_roots:
-                    rv = float(sp.N(r, 25))
-                    if math.isfinite(rv) and not any(abs(rv - excl) < 1e-9 for excl in domain_excluded_vals):
-                        true_sol_vals.append(rv)
+                    _append_valid_solution(r)
             except Exception:
                 true_solutions = []
                 true_sol_vals = []
 
         if not true_solutions and not has_trig:
+            raw_candidates = []
             try:
-                true_solutions = sp.solve(equation, var)
+                raw_candidates = sp.solve(equation, var)
             except Exception:
-                true_solutions = []
+                raw_candidates = []
 
-            if not true_solutions and str(claim.get("domain_mode", "real")).lower() != "complex" and not (
+            if not raw_candidates and str(claim.get("domain_mode", "real")).lower() != "complex" and not (
                 has_proposed and any(isinstance(p, str) and p.strip().lower() in ("i", "-i") for p in proposed_solutions)
             ):
                 try:
                     real_var = sp.Symbol(variable_str, real=True)
                     real_eq = equation.subs(var, real_var)
-                    real_set = sp.solveset(real_eq, real_var, domain=sp.S.Reals)
+                    real_set = sp.solveset(real_eq, real_var, domain=bounded_interval or sp.S.Reals)
                     if isinstance(real_set, sp.FiniteSet):
-                        true_solutions = list(real_set)
+                        raw_candidates = list(real_set)
                 except Exception:
                     pass
 
-            for s in true_solutions:
-                try:
-                    if s.is_real is True:
-                        rv = float(sp.N(s, 25))
-                        if math.isfinite(rv) and not any(abs(rv - excl) < 1e-9 for excl in domain_excluded_vals):
-                            true_sol_vals.append(rv)
-                    elif s.is_real is None:
-                        c = complex(sp.N(s, 25))
-                        if math.isfinite(c.real) and math.isfinite(c.imag) and abs(c.imag) < 1e-11:
-                            if not any(abs(c.real - excl) < 1e-9 for excl in domain_excluded_vals):
-                                true_sol_vals.append(c.real)
-                except Exception:
-                    pass
+            for s in raw_candidates:
+                _append_valid_solution(s)
 
         def _stated_half_ulp(prop_item) -> float:
             if isinstance(prop_item, str):
@@ -639,9 +729,40 @@ def verify_algebra(claim: dict) -> dict:
 
                 half_ulp = _stated_half_ulp(prop)
 
-                # Domain restriction: reject values that zero a denominator
-                # in the original (pre-simplified) expression
+                # Domain restriction: reject values that zero a denominator, violate real log/sqrt domains,
+                # or fall outside an explicitly requested bounded interval.
                 if any(abs(val - excl) < 1e-9 for excl in domain_excluded_vals):
+                    extraneous_found.append(val)
+                    continue
+                if bounded_interval is not None:
+                    a_f = float(sp.N(bounded_interval.start, 25))
+                    b_f = float(sp.N(bounded_interval.end, 25))
+                    out_of_bounds = (val <= a_f + 1e-9 if bounded_interval.left_open else val < a_f - 1e-9) or \
+                                    (val >= b_f - 1e-9 if bounded_interval.right_open else val > b_f + 1e-9)
+                    if out_of_bounds:
+                        extraneous_found.append(val)
+                        continue
+                domain_violated = False
+                for la in raw_log_args:
+                    try:
+                        lv_c = complex(sp.N(la.subs(var, val_sym), 20))
+                        if abs(lv_c.imag) > 1e-9 or lv_c.real <= 1e-12:
+                            domain_violated = True
+                            break
+                    except Exception:
+                        domain_violated = True
+                        break
+                if not domain_violated:
+                    for sa in raw_sqrt_args:
+                        try:
+                            sv_c = complex(sp.N(sa.subs(var, val_sym), 20))
+                            if abs(sv_c.imag) > 1e-9 or sv_c.real < -1e-9:
+                                domain_violated = True
+                                break
+                        except Exception:
+                            domain_violated = True
+                            break
+                if domain_violated:
                     extraneous_found.append(val)
                     continue
                 lhs_val = lhs.subs(var, val_sym)
@@ -698,6 +819,8 @@ def verify_algebra(claim: dict) -> dict:
                 "error_type": "EXTRANEOUS_ROOT",
                 "extraneous_roots": extraneous_found,
                 "true_solutions": [str(s) for s in true_solutions],
+                "true_solutions_latex": [sp.latex(s) for s in true_solutions],
+                "no_solution": len(true_solutions) == 0 and (not has_trig or solved_bounded_trig),
                 "details": f"Proposed value(s) {extraneous_found} do not satisfy original equation {eq_str}"
             }
 
@@ -710,12 +833,14 @@ def verify_algebra(claim: dict) -> dict:
                     "error_type": "LOST_ROOT",
                     "lost_roots": [f"{r:g}" for r in true_sol_vals],
                     "proposed_solutions": [],
+                    "true_solutions": [str(s) for s in true_solutions],
+                    "true_solutions_latex": [sp.latex(s) for s in true_solutions],
                     "all_valid_solutions": [str(s) for s in true_solutions],
                     "details": f"No solutions proposed, but equation {eq_str} has valid solution(s) {true_solutions}."
                 }
-            if has_trig:
+            if has_trig and not solved_bounded_trig:
                 try:
-                    trig_set = sp.solveset(equation, var, domain=sp.S.Reals)
+                    trig_set = sp.solveset(equation, var, domain=bounded_interval or sp.S.Reals)
                     if trig_set is not sp.EmptySet and not (isinstance(trig_set, sp.FiniteSet) and len(trig_set) == 0):
                         return {
                             "verified": False,
@@ -731,7 +856,7 @@ def verify_algebra(claim: dict) -> dict:
                         "reason": f"Cannot verify empty solution list for trigonometric equation {eq_str}."
                     }
 
-        if proposed_solutions and true_sol_vals and not has_trig:
+        if proposed_solutions and true_sol_vals and (not has_trig or solved_bounded_trig):
             lost_roots = []
             for t in true_sol_vals:
                 if not any(abs(t - p_val) <= max(1e-4, p_ulp + 1e-9) for p_val, p_ulp in proposed_entries):
@@ -744,6 +869,8 @@ def verify_algebra(claim: dict) -> dict:
                     "error_type": "LOST_ROOT",
                     "lost_roots": [f"{r:g}" for r in lost_roots],
                     "proposed_solutions": proposed_solutions,
+                    "true_solutions": [str(s) for s in true_solutions],
+                    "true_solutions_latex": [sp.latex(s) for s in true_solutions],
                     "all_valid_solutions": [str(s) for s in true_solutions],
                     "details": f"Algebra step lost valid root(s): {lost_roots}. Complete solution set is {true_solutions}."
                 }
@@ -753,6 +880,7 @@ def verify_algebra(claim: dict) -> dict:
             "verified": True,
             "status": "VERIFIED",
             "solutions": [str(s) for s in true_solutions],
+            "no_solution": len(true_solutions) == 0 and (not has_trig or solved_bounded_trig),
             "details": f"Equation {eq_str} correctly solved for {variable_str} = {true_solutions}"
         }
 
@@ -921,90 +1049,114 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                     elif isinstance(atom, (sp.sec, sp.tan)):
                         denom_bases.append(sp.cos(atom.args[0]))
 
-                for denom_base in denom_bases:
-                    free_syms = sorted(denom_base.free_symbols, key=lambda s: (0 if s == primary_sym else 1, str(s)))
-                    if not free_syms:
+                for denom_raw in denom_bases:
+                    # Factor product denominators uniformly so (A/x)*(B/(sqrt(1+3x)+1)) and (A*B)/(x*(sqrt(1+3x)+1))
+                    # produce identical restriction sets without spurious mismatches.
+                    denom_factors = []
+                    for df in sp.Mul.make_args(denom_raw):
+                        df_base = df.base if (isinstance(df, sp.Pow) and df.exp.is_positive) else df
+                        if df_base.free_symbols:
+                            denom_factors.append(df_base)
+                    if not denom_factors:
                         continue
-                    target_sym = free_syms[0]
-
-                    # Preserve general periodic families for trigonometric denominators
-                    if denom_base.has(sp.sin, sp.cos, sp.tan, sp.cot, sp.sec, sp.csc):
-                        handled_periodic = False
-                        for factor_node in sp.Mul.make_args(sp.factor(denom_base)):
-                            f_base = factor_node.base if isinstance(factor_node, sp.Pow) else factor_node
-                            arg_src = None
-                            if isinstance(f_base, (sp.csc, sp.cot)):
-                                f_base = sp.sin(f_base.args[0])
-                            elif isinstance(f_base, (sp.sec, sp.tan)):
-                                f_base = sp.cos(f_base.args[0])
-                            if isinstance(f_base, sp.sin):
-                                arg_src = f_base.args[0]
-                                restr.add(f"sin({sp.simplify(arg_src)}) != 0")
-                                if arg_src == target_sym:
-                                    restr.add(f"{target_sym} != n*pi, n \u2208 Z")
-                                elif target_sym in arg_src.free_symbols:
-                                    try:
-                                        poly = sp.Poly(arg_src, target_sym)
-                                        if poly.degree() == 1:
-                                            a_c, b_c = poly.all_coeffs()
-                                            n_sym = sp.Symbol('n')
-                                            fam = sp.simplify((n_sym * sp.pi - b_c) / a_c)
-                                            restr.add(f"{target_sym} != {fam}, n \u2208 Z")
-                                        else:
-                                            restr.add(f"{sp.simplify(arg_src)} != n*pi, n \u2208 Z")
-                                    except Exception:
-                                        restr.add(f"{sp.simplify(arg_src)} != n*pi, n \u2208 Z")
-                                handled_periodic = True
-                            elif isinstance(f_base, sp.cos):
-                                arg_src = f_base.args[0]
-                                restr.add(f"cos({sp.simplify(arg_src)}) != 0")
-                                if arg_src == target_sym:
-                                    restr.add(f"{target_sym} != pi/2 + n*pi, n \u2208 Z")
-                                elif target_sym in arg_src.free_symbols:
-                                    try:
-                                        poly = sp.Poly(arg_src, target_sym)
-                                        if poly.degree() == 1:
-                                            a_c, b_c = poly.all_coeffs()
-                                            n_sym = sp.Symbol('n')
-                                            fam = sp.simplify((sp.pi / 2 + n_sym * sp.pi - b_c) / a_c)
-                                            restr.add(f"{target_sym} != {fam}, n \u2208 Z")
-                                        else:
-                                            restr.add(f"{sp.simplify(arg_src)} != pi/2 + n*pi, n \u2208 Z")
-                                    except Exception:
-                                        restr.add(f"{sp.simplify(arg_src)} != pi/2 + n*pi, n \u2208 Z")
-                                handled_periodic = True
-                            elif f_base.has(target_sym):
-                                restr.add(f"{sp.simplify(f_base)} != 0")
-                                handled_periodic = True
-                        if handled_periodic:
+                    for denom_base in denom_factors:
+                        free_syms = sorted(denom_base.free_symbols, key=lambda s: (0 if s == primary_sym else 1, str(s)))
+                        if not free_syms:
                             continue
+                        target_sym = free_syms[0]
 
-                    zeros = sp.solve(denom_base, target_sym)
-                    is_multivar = len(all_identifiers) > 1
-                    if not zeros:
-                        denom_simp = sp.simplify(denom_base)
-                        if denom_simp.free_symbols and not (use_real_domain and (denom_simp.is_positive is True or denom_simp.is_negative is True)):
-                            restr.add(f"{denom_simp} != 0")
-                    for z in zeros:
-                        if z.is_number:
-                            try:
-                                val_c = complex(z.evalf())
-                                if abs(val_c.imag) < 1e-12:
-                                    if z.is_Rational or abs(val_c.real - round(val_c.real)) < 1e-12:
-                                        if is_multivar:
-                                            val_num = round(val_c.real, 10)
-                                            val_str = f"{int(round(val_num))}" if abs(val_num - round(val_num)) < 1e-12 else f"{val_num:g}"
-                                            restr.add(f"{target_sym} != {val_str}")
+                        # Preserve general periodic families for trigonometric denominators
+                        if denom_base.has(sp.sin, sp.cos, sp.tan, sp.cot, sp.sec, sp.csc):
+                            handled_periodic = False
+                            for factor_node in sp.Mul.make_args(sp.factor(denom_base)):
+                                f_base = factor_node.base if isinstance(factor_node, sp.Pow) else factor_node
+                                arg_src = None
+                                if isinstance(f_base, (sp.csc, sp.cot)):
+                                    f_base = sp.sin(f_base.args[0])
+                                elif isinstance(f_base, (sp.sec, sp.tan)):
+                                    f_base = sp.cos(f_base.args[0])
+                                if isinstance(f_base, sp.sin):
+                                    arg_src = f_base.args[0]
+                                    restr.add(f"sin({sp.simplify(arg_src)}) != 0")
+                                    if arg_src == target_sym:
+                                        restr.add(f"{target_sym} != n*pi, n \u2208 Z")
+                                    elif target_sym in arg_src.free_symbols:
+                                        try:
+                                            poly = sp.Poly(arg_src, target_sym)
+                                            if poly.degree() == 1:
+                                                a_c, b_c = poly.all_coeffs()
+                                                n_sym = sp.Symbol('n')
+                                                fam = sp.simplify((n_sym * sp.pi - b_c) / a_c)
+                                                restr.add(f"{target_sym} != {fam}, n \u2208 Z")
+                                            else:
+                                                restr.add(f"{sp.simplify(arg_src)} != n*pi, n \u2208 Z")
+                                        except Exception:
+                                            restr.add(f"{sp.simplify(arg_src)} != n*pi, n \u2208 Z")
+                                    handled_periodic = True
+                                elif isinstance(f_base, sp.cos):
+                                    arg_src = f_base.args[0]
+                                    restr.add(f"cos({sp.simplify(arg_src)}) != 0")
+                                    if arg_src == target_sym:
+                                        restr.add(f"{target_sym} != pi/2 + n*pi, n \u2208 Z")
+                                    elif target_sym in arg_src.free_symbols:
+                                        try:
+                                            poly = sp.Poly(arg_src, target_sym)
+                                            if poly.degree() == 1:
+                                                a_c, b_c = poly.all_coeffs()
+                                                n_sym = sp.Symbol('n')
+                                                fam = sp.simplify((sp.pi / 2 + n_sym * sp.pi - b_c) / a_c)
+                                                restr.add(f"{target_sym} != {fam}, n \u2208 Z")
+                                            else:
+                                                restr.add(f"{sp.simplify(arg_src)} != pi/2 + n*pi, n \u2208 Z")
+                                        except Exception:
+                                            restr.add(f"{sp.simplify(arg_src)} != pi/2 + n*pi, n \u2208 Z")
+                                    handled_periodic = True
+                                elif f_base.has(target_sym):
+                                    restr.add(f"{sp.simplify(f_base)} != 0")
+                                    handled_periodic = True
+                            if handled_periodic:
+                                continue
+
+                        zeros = sp.solve(denom_base, target_sym)
+                        is_multivar = len(all_identifiers) > 1
+                        if not zeros:
+                            denom_simp = sp.simplify(denom_base)
+                            if denom_simp.free_symbols:
+                                # Over the real domain, if a univariate denominator has NO real zeros
+                                # (e.g. sqrt(3*x + 1) + 1 >= 1 > 0, or x^2 + 1 >= 1 > 0), never emit a phantom != 0 pole!
+                                has_no_real_zeros = False
+                                if use_real_domain:
+                                    if denom_simp.is_positive is True or denom_simp.is_negative is True:
+                                        has_no_real_zeros = True
+                                    elif len(denom_simp.free_symbols) == 1:
+                                        try:
+                                            real_zero_set = sp.solveset(sp.Eq(denom_simp, 0), target_sym, domain=sp.S.Reals)
+                                            if real_zero_set is sp.EmptySet:
+                                                has_no_real_zeros = True
+                                        except Exception:
+                                            pass
+                                if not has_no_real_zeros:
+                                    restr.add(f"{denom_simp} != 0")
+                        for z in zeros:
+                            if z.is_number:
+                                try:
+                                    val_c = complex(z.evalf())
+                                    if abs(val_c.imag) < 1e-12:
+                                        if z.is_Rational or abs(val_c.real - round(val_c.real)) < 1e-12:
+                                            if is_multivar:
+                                                val_num = round(val_c.real, 10)
+                                                val_str = f"{int(round(val_num))}" if abs(val_num - round(val_num)) < 1e-12 else f"{val_num:g}"
+                                                restr.add(f"{target_sym} != {val_str}")
+                                            else:
+                                                restr.add(round(val_c.real, 10))
                                         else:
-                                            restr.add(round(val_c.real, 10))
-                                    else:
-                                        restr.add(f"{target_sym} != {sp.simplify(z)}")
-                                elif not use_real_domain:
-                                    restr.add(str(sp.simplify(z)))
-                            except Exception:
+                                            restr.add(f"{target_sym} != {sp.simplify(z)}")
+                                    elif not use_real_domain:
+                                        restr.add(str(sp.simplify(z)))
+                                except Exception:
+                                    restr.add(f"{target_sym} != {sp.simplify(z)}")
+                            else:
                                 restr.add(f"{target_sym} != {sp.simplify(z)}")
-                        else:
-                            restr.add(f"{target_sym} != {sp.simplify(z)}")
             except Exception:
                 pass
             return restr
@@ -1153,8 +1305,41 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
 
             if (restrictions_1 != restrictions_2 or ineq_1 != ineq_2) and not _is_pythagorean_trig_square_diff_identity(e1, e2):
                 mismatched = (restrictions_1 ^ restrictions_2) | (ineq_1 ^ ineq_2)
-                # Check if every mismatched restriction was explicitly stated in assumptions
+
+                # Limit Replacement Theorem: When simplifying algebraically inside a finite limit
+                # \lim_{x -> c} f(x), equality only needs to hold on a punctured neighborhood 0 < |x - c| < delta.
+                # Therefore: (a) point exclusion x != c holds by definition of limit, and
+                # (b) real-domain inequality g(x) >= 0 or g(x) > 0 holds strictly on a neighborhood of c whenever g(c) > 0.
+                limit_target_var = None
+                limit_target_val = None
+                prompt_for_lim = str(claim.get("userPrompt") or "")
+                m_lim_prompt = (
+                    _re.search(r'\\lim_\{?\s*([a-zA-Z])\s*\\to\s*([-+]?\d+(?:\.\d+)?(?:/\d+)?)\s*\}?', prompt_for_lim) or
+                    _re.search(r'\blimit\b[^\n]{0,60}\bas\s+([a-zA-Z])\s+(?:approaches|->|→|\\to)\s*([-+]?\d+(?:\.\d+)?(?:/\d+)?)', prompt_for_lim, flags=_re.IGNORECASE)
+                )
+                if m_lim_prompt:
+                    try:
+                        limit_target_var = m_lim_prompt.group(1).strip()
+                        limit_target_val = float(sp.N(safe_sympify(m_lim_prompt.group(2).strip()), 20))
+                    except Exception:
+                        limit_target_var = None
+                        limit_target_val = None
+
+                # Check if every mismatched restriction was explicitly stated in assumptions (or satisfied on punctured limit neighborhood)
                 def _is_restriction_stated(r):
+                    if limit_target_val is not None and primary_sym is not None and str(primary_sym) == limit_target_var:
+                        if isinstance(r, (int, float)) and abs(float(r) - limit_target_val) < 1e-9:
+                            return True
+                        if isinstance(r, str):
+                            m_ineq_lim = _re.match(r'^(.+?)\s*(>=|>)\s*0$', r.strip())
+                            if m_ineq_lim:
+                                try:
+                                    g_expr = safe_sympify(m_ineq_lim.group(1).strip(), locals=local_syms)
+                                    g_at_c = complex(sp.N(g_expr.subs(primary_sym, limit_target_val), 20))
+                                    if abs(g_at_c.imag) < 1e-9 and g_at_c.real > 1e-9:
+                                        return True
+                                except Exception:
+                                    pass
                     if r in stated_restrictions:
                         return True
                     # Non-zero subscripted physical scale parameters (e.g. Schwarzschild radius r_s = 2GM/c^2 > 0)

@@ -170,6 +170,8 @@ def _normalize_calculus_expr(raw_str: str, strip_constant: bool = False, var_nam
     s = re.sub(r'\\pi\b', 'pi', s).replace('π', 'pi')
     s = re.sub(r'\\(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|sqrt)\b', r'\1', s)
     s = re.sub(r'\\?ln\b', 'log', s)
+    # Parenthesize bare implicit function arguments (e.g. "log x", "sin x", "cos 2x", "log 5")
+    s = re.sub(r'\b(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|sqrt)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])(?![a-zA-Z_(])', lambda m: f"{m.group(1)}({m.group(2).replace(' ', '')})", s)
     s = re.sub(r'\bcbrt\s*\(([^()]+)\)', r'((\1)**(1/3))', s)
     s = re.sub(r'\b(arcsin|arccos|arctan)\b', lambda m: {'arcsin': 'asin', 'arccos': 'acos', 'arctan': 'atan'}[m.group(1)], s)
     s = re.sub(r'\b(sin|cos|tan|sec|csc|cot)\s*\^\s*\{?(-?\d+)\}?\s*\(([^()]+)\)', lambda m: f"({m.group(1)}({m.group(3)}))**({m.group(2)})", s)

@@ -260,12 +260,15 @@ function extractVerifiedGroundTruth({
       continue;
     }
 
-    // 4e. Equation solution set disproven with exact true_solutions
+    // 4e. Equation solution set disproven with exact true_solutions (OR proven no_solution: true!)
     if (Array.isArray(verification.true_solutions) && verification.true_solutions.length > 0) {
       const eq = cData.equation || '';
       const variable = cData.variable || 'x';
       const solsStr = verification.true_solutions.map(s => String(s).trim()).join(', ');
-      const latexSols = verification.true_solutions.map(s => `${variable} = ${toCleanMathDisplay(s)}`).join(',\\; ');
+      const latexList = Array.isArray(verification.true_solutions_latex) && verification.true_solutions_latex.length === verification.true_solutions.length
+        ? verification.true_solutions_latex
+        : verification.true_solutions.map(s => toCleanMathDisplay(s));
+      const latexSols = latexList.map(s => `${variable} = ${s}`).join(',\\; ');
       truthItems.push({
         source: 'VERIFIER_CAS',
         kind: 'EQUATION_SOLUTION',
@@ -275,6 +278,19 @@ function extractVerifiedGroundTruth({
         exactAnswer: solsStr,
         exactLatex: latexSols,
         summary: `Complete exact solution set for ${eq || 'the equation'}: ${variable} = ${solsStr}`
+      });
+      continue;
+    }
+    if (verification.no_solution === true && Array.isArray(verification.true_solutions) && verification.true_solutions.length === 0) {
+      const eq = cData.equation || '';
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'EQUATION_NO_SOLUTION',
+        expression: eq,
+        variable: cData.variable || 'x',
+        exactAnswer: 'No solution',
+        exactLatex: '\\text{No solution}',
+        summary: `No real solution exists for ${eq || 'the equation'} (any algebraic candidate is excluded by domain restrictions or fails substitution).`
       });
       continue;
     }
@@ -466,6 +482,23 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
       };
     }
 
+    if (op === 'ROOT_SOLVING' && /^NO_REAL_SOLUTION$/i.test(String(primary.exactAnswer || ''))) {
+      lines.push("Here's the verified result:");
+      lines.push('');
+      if (expr) {
+        lines.push(`Checking the domain restrictions and original equation $${toCleanMathDisplay(expr)}$ shows that no real value satisfies the equation (any algebraic candidate is excluded from the domain or extraneous).`);
+        lines.push('');
+      }
+      lines.push('Therefore, there is **no solution**.');
+      lines.push('');
+      lines.push(`$$\\boxed{\\text{No solution}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'SPECIALIST_CAS_RECOVERY',
+        title: `Verified No Solution (${op})`
+      };
+    }
+
     lines.push("Here's the verified step-by-step solution:");
     lines.push('');
     if (op === 'DIFFERENTIATION' && expr) {
@@ -586,6 +619,23 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
         content: lines.join('\n'),
         source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
         title: 'Verified Equation Solution'
+      };
+    }
+
+    if (primary.kind === 'EQUATION_NO_SOLUTION') {
+      lines.push("Here's the verified result:");
+      lines.push('');
+      if (primary.expression) {
+        lines.push(`Checking the domain and original equation $${toCleanMathDisplay(primary.expression)}$ shows that no real value satisfies the equation (any algebraic candidate is excluded by the domain or extraneous).`);
+        lines.push('');
+      }
+      lines.push(`Therefore, there is **no solution**.`);
+      lines.push('');
+      lines.push(`$$\\boxed{\\text{No solution}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: 'Verified No Solution'
       };
     }
 

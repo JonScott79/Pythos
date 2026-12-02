@@ -130,17 +130,23 @@ function extractSpecialistTask(userText) {
   }
 
   // 2. Symbolic Derivative (with optional evaluation point 'at x = 2' or domain restriction 'for x > 0')
-  // e.g. "derivative of sin(x^2)", "differentiate x^3 - 4x", "d/dx (e^(2x))", "Find the derivative of x^3 + 2x at x = 2"
-  const isSecondDeriv = /\b(?:second\s+deriv[ai]tive|d\^2\/d[a-zA-Z]\^2|f''\([a-zA-Z]\))\b/i.test(clean);
-  const derivMatch = clean.match(/(?:differen[tc]iate(?!\s+between\b)|deriv[ai]tive\s+of|find\s+the\s+deriv[ai]tive\s+of|calculate\s+the\s+deriv[ai]tive\s+of|compute\s+the\s+deriv[ai]tive\s+of|d\/d[a-zA-Z]|dy\/d[a-zA-Z])\s+(?:[fgh]\([a-zA-Z]\)\s*=\s*|y\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i) ||
-                     clean.match(/(?:d\^2\/d[a-zA-Z]\^2|second\s+deriv[ai]tive\s+of)\s+([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i);
+  // e.g. "derivative of sin(x^2)", "differentiate x^3 - 4x", "Differentiate \(f(x)=x^x\), for \(x>0\)."
+  const calcClean = clean
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\$([^$]+)\$/g, '$1')
+    .trim();
+  const isSecondDeriv = /\b(?:second\s+deriv[ai]tive|d\^2\/d[a-zA-Z]\^2|f''\([a-zA-Z]\))\b/i.test(calcClean);
+  const derivMatch = calcClean.match(/(?:differen[tc]iate(?!\s+between\b)|deriv[ai]tive\s+of|find\s+the\s+deriv[ai]tive\s+of|calculate\s+the\s+deriv[ai]tive\s+of|compute\s+the\s+deriv[ai]tive\s+of|d\/d[a-zA-Z]|dy\/d[a-zA-Z])\s*:?\s*(?:[fgh]\s*\(\s*[a-zA-Z]\s*\)\s*=\s*|y\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i) ||
+                     calcClean.match(/(?:d\^2\/d[a-zA-Z]\^2|second\s+deriv[ai]tive\s+of)\s+([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i);
   if (derivMatch) {
-    const wrtMatch = clean.match(/\bwith\s+respect\s+to\s+([a-zA-Z])\b/i) || clean.match(/\bd(?:\^2)?\/d([a-zA-Z])(?:\^2)?\b/i);
-    const evalPointMatch = clean.match(/\bat\s+(?:[a-zA-Z]\s*=\s*)?([-+]?\d+(?:\.\d+)?)\b/i);
-    const domainRestrMatch = clean.match(/\b(for|on|over)\s+([^?.!]+)$/i);
+    const wrtMatch = calcClean.match(/\bwith\s+respect\s+to\s+([a-zA-Z])\b/i) || calcClean.match(/\bd(?:\^2)?\/d([a-zA-Z])(?:\^2)?\b/i);
+    const evalPointMatch = calcClean.match(/\bat\s+(?:[a-zA-Z]\s*=\s*)?([-+]?\d+(?:\.\d+)?)\b/i);
+    const domainRestrMatch = calcClean.match(/,?\s*\b(for|on|over)\s+([^?.!]+)$/i);
     let expr = derivMatch[1]
       .replace(/\s*\bwith\s+respect\s+to\s+[a-zA-Z]\b.*$/i, '')
-      .replace(/\s+\b(?:at|for|on|over|is|equals?|when|where|if|and|then|because|which)\b.*$/i, '')
+      .replace(/,?\s*\b(?:at|for|on|over|is|equals?|when|where|if|and|then|because|which)\b.*$/i, '')
       .replace(/[$?.!,;]+$/g, '')
       .replace(/[$?]/g, '')
       .trim();
@@ -427,10 +433,16 @@ function extractSpecialistTask(userText) {
 
 function extractSimplificationTask(rawText) {
   if (!rawText || typeof rawText !== 'string') return null;
-  // Strip trailing "(Alternative method request: ...)" wrapper if present
+  // Strip trailing "(Alternative method request: ...)" wrapper and real-domain qualifiers ("for all real x", "where x > 0")
   const baseText = rawText
     .replace(/\n*\(Alternative method request:[\s\S]*$/i, '')
     .replace(/^(?:please\s+)?(?:can\s+you\s+)?(?:simplify|evaluate|reduce|rewrite)\s*(?:the\s+expression\s*)?[:\-]?\s*/i, '')
+    .replace(/,?\s*\b(?:for\s+all\s+real|for\s+real|for|where|assuming|given)\b[\s\S]*$/i, '')
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\$([^$]+)\$/g, '$1')
+    .replace(/[.,;?!]+$/g, '')
     .trim();
   if (!baseText || baseText.includes('=') || baseText.length > 220) return null;
   if (/\b(?:derivative|differentiate|integrate|integral|limit|graph|plot|sketch|triangle|circle|matrix|determinant|probability)\b/i.test(baseText)) {
@@ -463,16 +475,20 @@ function extractSimplificationTask(rawText) {
 
 function normalizeEquationForRootSolver(rawEq) {
   let s = normalizeUnicodeSuperscriptsForSolver(String(rawEq || '').trim());
-  s = s.replace(/^\$\$?|\$\$?$/g, '').trim();
+  s = s.replace(/^\\\(|\\\)$|^\\\[|\\\]$|^\$\$?|\$\$?$/g, '').trim();
   s = s.replace(/\\left|\\right/g, '');
   s = s.replace(/\\boxed\{([^}]*)\}/g, '$1');
-  // Replace LaTeX fractions \frac{a}{b} -> ((a)/(b))
-  s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
+  // Replace LaTeX fractions \frac{a}{b} -> ((a)/(b)) and radicals \sqrt{a} -> sqrt(a)
+  s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
+  s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
+  s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
   // Replace \sin^2 x, sin^2 x, \sin^{2}(x) -> (sin(x))^2
   s = s.replace(/\\?(sin|cos|tan|csc|sec|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*\(?\s*([a-zA-Z])\s*\)?/g, '($1($3))^$2');
-  // Replace \sin x, \csc x, sin x -> sin(x)
-  s = s.replace(/\\?(sin|cos|tan|csc|sec|cot)\s+([a-zA-Z])\b/g, '$1($2)');
-  s = s.replace(/\\(sin|cos|tan|csc|sec|cot)\b/g, '$1');
+  // Replace \sin x, \csc x, sin x, \ln x, \ln 5 -> fn(arg)
+  s = s.replace(/\\?(sin|cos|tan|csc|sec|cot|log|ln)\s+(\d+(?:\.\d+)?|[a-zA-Z])\b/g, '$1($2)');
+  s = s.replace(/\\(sin|cos|tan|csc|sec|cot|log|ln)\b/g, '$1');
+  s = s.replace(/\bln\b/g, 'log');
+  s = s.replace(/\\pi\b|π/g, 'pi');
   // Clean braces around exponents ^{3} -> ^3
   s = s.replace(/\^\{\s*([^}]+)\s*\}/g, '^($1)');
   s = s.replace(/[.,;?!]+$/, '').trim();
@@ -486,18 +502,22 @@ function extractRootSolvingTask(cleanText) {
   if (/[<>≤≥]/.test(normalizedInput)) return null;
   if (/\b(?:graph|plot|sketch|draw)\b/i.test(normalizedInput)) return null;
 
-  // Find candidate equation substring containing '='
-  // Strip leading prose like "Solve ", "Find the roots of ", "Solve for x: "
+  // Find candidate equation substring containing '=' (non-greedy \(...\) so inner parens like sin(2x) work!)
   let eqCandidate = normalizedInput;
-  const mathBlock = normalizedInput.match(/\$\$([^$]+)\$\$|\$([^$]+)\$|\\\[([^\]]+)\\\]|\\\(([^)]+)\\\)/);
-  if (mathBlock) {
+  const mathBlock = normalizedInput.match(/\$\$([\s\S]*?)\$\$|\$([^$]+)\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/);
+  if (mathBlock && (mathBlock[1] || mathBlock[2] || mathBlock[3] || mathBlock[4] || '').includes('=')) {
     eqCandidate = (mathBlock[1] || mathBlock[2] || mathBlock[3] || mathBlock[4] || '').trim();
   } else {
-    const colonSplit = normalizedInput.match(/(?:solve(?:\s+for\s+[a-zA-Z])?|roots?\s+of|zeros?\s+of|equation)\s*[:\-]?\s*([^\n.;?!]+=[^\n.;?!]+)/i);
+    const strippedDelims = normalizedInput
+      .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+      .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+      .replace(/\s+\b(?:on|in|for|where)\b[\s\S]*$/i, '')
+      .trim();
+    const colonSplit = strippedDelims.match(/(?:solve(?:\s+for\s+[a-zA-Z])?|roots?\s+of|zeros?\s+of|equation)\s*[:\-]?\s*([^\n.;?!]+=[^\n.;?!]+)/i);
     if (colonSplit) {
       eqCandidate = colonSplit[1].trim();
     } else {
-      const bareEq = normalizedInput.match(/([0-9a-zA-Z\\()^{}+\-*/.\s]+=[0-9a-zA-Z\\()^{}+\-*/.\s]+)/);
+      const bareEq = strippedDelims.match(/([0-9a-zA-Z\\()|{}^{}+\-*/.\s]+=[0-9a-zA-Z\\()|{}^{}+\-*/.\s]+)/);
       if (bareEq) eqCandidate = bareEq[1].trim();
     }
   }

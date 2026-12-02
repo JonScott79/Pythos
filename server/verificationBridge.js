@@ -204,8 +204,11 @@ function parseSolutionNumbers(rawStr) {
     .replace(/\\[,;!]|\\quad|\\qquad/g, ' ')
     .trim();
 
-  // If the string contains radical expressions (\sqrt, sqrt, √) or \pm / ±, evaluate each root candidate
-  if (/\\sqrt|\bsqrt\b|√|\\pm|\\mp|±|\+-/i.test(s)) {
+  // If the string contains radical expressions (\sqrt, sqrt, √), \pi / π, or \pm / ±, parse each root candidate
+  // Preserving exact symbolic strings (e.g. 'pi/6', '7*pi/6', '4*pi/3') when \pi is present so BOTH
+  // Math.js and SymPy verify exact radian solutions without losing precision or ripping out bare digits!
+  if (/\\sqrt|\bsqrt\b|√|\\pi\b|\bpi\b|π|\\pm|\\mp|±|\+-/i.test(s)) {
+    const hasPiToken = /\\pi\b|\bpi\b|π/i.test(s);
     const rawItems = s
       .split(/[,;]|\b(?:or|and)\b/i)
       .map(item => item.trim().replace(/^[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈)\s*/, '').trim())
@@ -227,16 +230,30 @@ function parseSolutionNumbers(rawStr) {
           .replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)')
           .replace(/√\s*(\d+(?:\.\d+)?)/g, 'sqrt($1)')
           .replace(/\bsqrt\s*\(/gi, 'sqrt(')
+          .replace(/\\pi\b|π/gi, 'pi')
           .replace(/\\left\(/g, '(')
           .replace(/\\right\)/g, ')')
           .replace(/\\(?:cdot|times)\b/g, '*')
           .replace(/(\d)\s*sqrt\(/g, '$1*sqrt(')
+          .replace(/(\d)\s*pi\b/gi, '$1*pi')
+          .replace(/\bpi\s*(\d)/gi, 'pi*$1')
           .replace(/[{}]/g, '')
+          .replace(/^\(([^()]+)\)$/, '$1')
           .trim();
-        if (norm && !/\b[a-zA-Z]\b/.test(norm.replace(/\bsqrt\b/gi, ''))) {
+        const strippedFns = norm.replace(/\b(?:sqrt|pi)\b/gi, '');
+        if (norm && !/\b[a-zA-Z]\b/.test(strippedFns)) {
           const val = Number(math.evaluate(norm));
-          if (Number.isFinite(val) && !results.some(r => Math.abs(r - val) < 1e-9)) {
-            results.push(val);
+          if (Number.isFinite(val)) {
+            if (hasPiToken && /\bpi\b/i.test(norm)) {
+              const cleanSym = norm.replace(/\(\(([^()]+)\)\/\(([^()]+)\)\)/g, '($1)/($2)').replace(/^\(([^()]+)\)\/\(([^()]+)\)$/, '$1/$2').trim();
+              if (!results.some(r => {
+                try { return Math.abs(Number(math.evaluate(String(r))) - val) < 1e-9; } catch (_) { return false; }
+              })) {
+                results.push(cleanSym);
+              }
+            } else if (!results.some(r => typeof r === 'number' && Math.abs(r - val) < 1e-9)) {
+              results.push(val);
+            }
           }
         }
       } catch (_) {}
@@ -1137,22 +1154,56 @@ function extractClaims(text, userPrompt = '') {
   }
 
 // 3. Limits (e.g. \lim_{x \to 0} \frac{\sin x}{x} = 1)
-  const limitRegex = /\\lim_\{?([a-zA-Z])\s*\\to\s*([^}]+)\}?\s*([^=]+)\s*=\s*([^$\n]+)/g;
-  while ((match = limitRegex.exec(text)) !== null) {
-    const limExpr = match[3].trim();
-    const limProp = match[4].trim().replace(/[.,;:]+$/, '');
-    if (hasAbstractFunctionPlaceholder(limExpr) || hasAbstractFunctionPlaceholder(limProp)) continue;
-    claims.push({
-      domain: 'calculus',
-      claim_type: 'limit',
-      raw_match: match[0],
-      data: {
-        expression: limExpr,
-        variable: match[1].trim(),
-        target: match[2].trim(),
-        proposed_value: limProp
+  // Math-block-bounded extraction: NEVER cross \], \), $, blank lines, or prose headings!
+  const stripTrailingUnbalancedBraces = (str) => {
+    let s = String(str || '').replace(/\\(?:\)|\]|\$)/g, '').trim();
+    s = s.replace(/[.,;:]+$/, '').trim();
+    while (s.endsWith('}')) {
+      const opens = (s.match(/\{/g) || []).length;
+      const closes = (s.match(/\}/g) || []).length;
+      if (closes > opens) {
+        s = s.slice(0, -1).trim();
+      } else {
+        break;
       }
-    });
+    }
+    return s.replace(/[.,;:]+$/, '').trim();
+  };
+  const limitRegex = /\\lim_\{?([a-zA-Z])\s*\\to\s*([^}\n$]+)\}?\s*([^=\n$]{1,140}?)\s*=\s*([^\n$]+)/g;
+  while ((match = limitRegex.exec(text)) !== null) {
+    const rawExprPart = match[3];
+    // Never cross LaTeX closing delimiters (\], \)) or English prose words between \lim and =
+    if (/\\(?:\]|\))|#{1,3}\s|\b(?:When|Where|Since|Because|Therefore|Step|Multiply|Notice|Here)\b/.test(rawExprPart)) continue;
+    const limExpr = stripTrailingUnbalancedBraces(rawExprPart);
+    if (!limExpr || hasAbstractFunctionPlaceholder(limExpr)) continue;
+
+    // Stop RHS at closing math delimiters (\], \), \\, \quad)
+    let rawRhsPart = match[4].split(/\\(?:\]|\))|\\\\|\\q?quad\b/)[0];
+    // If chained equality (e.g. "\lim_{x\to 0} f(x) = \frac{3}{\sqrt{1+0}+1} = \frac{3}{2}"),
+    // verify the final evaluated value (skipping purely symbolic intermediate \lim rewrites like "= \lim_{x\to 0} ...")
+    const rhsChain = rawRhsPart.split(/\s*=\s*/).map(seg => stripTrailingUnbalancedBraces(seg)).filter(Boolean);
+    if (rhsChain.length === 0) continue;
+    const finalRhs = rhsChain[rhsChain.length - 1];
+    if (!finalRhs || /\\lim\b/.test(finalRhs) || hasAbstractFunctionPlaceholder(finalRhs)) continue;
+    // Skip symbolic intermediate expressions still containing the limit variable (e.g. "\lim_{x->0} f(x) = \frac{3}{\sqrt{1+3x}+1}" without final value)
+    const limVar = match[1].trim();
+    const strippedFinalFns = finalRhs.replace(/\\[a-zA-Z]+/g, '');
+    if (new RegExp(`\\b${limVar}\\b`).test(strippedFinalFns)) continue;
+
+    const limTarget = match[2].trim();
+    if (!claims.some(c => c.claim_type === 'limit' && c.data?.expression === limExpr && c.data?.target === limTarget && c.data?.proposed_value === finalRhs)) {
+      claims.push({
+        domain: 'calculus',
+        claim_type: 'limit',
+        raw_match: match[0].split(/\\(?:\]|\))|\\\\/)[0].trim(),
+        data: {
+          expression: limExpr,
+          variable: limVar,
+          target: limTarget,
+          proposed_value: finalRhs
+        }
+      });
+    }
   }
 
   // 4b. Triangle Inequality & Geometric Impossibility Claims
@@ -1284,7 +1335,7 @@ function extractClaims(text, userPrompt = '') {
       .replace(/\^\((-?\d+|[a-zA-Z])\)(?![a-zA-Z0-9_])/g, '^$1')
       .replace(/(?<![a-zA-Z_])(\d)\s*(sqrt|sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|exp|abs)/g, '$1*$2')
       .replace(/\b(sin|cos|tan|sec|csc|cot)\s*\^\s*(?:\{?(\d+)\}?|\((\d+)\))\s*(?:\(([^()]+)\)|([a-zA-Z]))/g, (_, fn, p1, p2, argP, argS) => `(${fn}(${argP || argS}))^${p1 || p2}`)
-      .replace(/\b(sin|cos|tan|sec|csc|cot)\s+([a-zA-Z])(?![a-zA-Z_])/g, '$1($2)')
+      .replace(/\b(sin|cos|tan|sec|csc|cot|log|ln|exp|sqrt)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])(?![a-zA-Z_])/g, (_, fn, arg) => `${fn}(${arg.replace(/\s+/g, '')})`)
       .replace(/\b(sin|cos|tan|sec|csc|cot)([a-zA-Z])(?![a-zA-Z_(])/g, '$1($2)')
       .replace(/(?<![a-zA-Z_.])(\d)\s*(?![eE][+-]?\d+\b)([a-zA-Z])/g, '$1*$2')
       .replace(/\b([A-Z])([A-Z])\b/g, '$1*$2')
@@ -1459,6 +1510,12 @@ function extractClaims(text, userPrompt = '') {
     if (/\b(?:with|where|given|for)\s+[a-zA-Z0-9_]+\s*=/i.test(rawEq)) continue;
     if (/\b(?:determinant|cramer|matrix|D_[a-zA-Z]|D\s*=)/i.test(rawEq)) continue;
     if (/\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal)\b/i.test(rawEq) || /\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal)\b/i.test(eqVarMatch[0])) continue;
+    // Also guard Pattern 5b against harvesting rejected candidates from prose like "Setting x + 3 = 6 gives x = 3. However, x = 3 is excluded..."
+    const afterEqVar = text.slice(eqVarMatch.index + eqVarMatch[0].length, eqVarMatch.index + eqVarMatch[0].length + 140);
+    if (/\b(?:however|but)\b[^.\n]{0,80}\b(?:excluded|extraneous|rejected|invalid|undefined|denominator\s+(?:is\s+)?zero|no\s+(?:real\s+)?solution)\b/i.test(afterEqVar) ||
+        /\b(?:excluded|extraneous|rejected|not\s+a\s+solution|makes?\s+the\s+denominator\s+zero)\b/i.test(afterEqVar.split(/\r?\n/)[0])) {
+      continue;
+    }
     const variable = eqVarMatch[2];
     // Ensure the variable is not the argument of a function like cos(x) = 2 or cos^3 x = 2
     const varEqIdx = eqVarMatch[0].lastIndexOf(variable);
@@ -1553,10 +1610,27 @@ function extractClaims(text, userPrompt = '') {
       let sols = [];
       let rawMatchStr = null;
 
-      // Check boxed matches first for full root set
+      // Check boxed matches first for full root set OR explicit "No solution" conclusion
       let boxedWasParametric = false;
+      let claimsNoSolution = false;
+      const isNoSolutionBox = (rawContent) => {
+        const cleanedNoSol = String(rawContent || '')
+          .replace(/\\(?:text|mathrm|mathbf|textbf)\s*\{([^{}]*)\}/g, '$1')
+          .trim();
+        return /^(?:no\s+(?:real\s+)?solutions?|none|empty\s+set|\\emptyset|\\varnothing|∅|\{\s*\})$/i.test(cleanedNoSol);
+      };
+      const textConcludesNoSolution =
+        /\b(?:there\s+(?:is|are)\s+no\s+(?:real\s+)?solutions?|has\s+no\s+(?:real\s+)?solutions?|no\s+(?:real\s+)?solutions?\s+exist|solution\s+set\s+is\s+(?:empty|\\emptyset|\\varnothing|∅))/i.test(text);
       const boxedMatches = extractBoxedMatches(text);
+      if (boxedMatches.length > 0 && isNoSolutionBox(boxedMatches[boxedMatches.length - 1].content)) {
+        claimsNoSolution = true;
+        rawMatchStr = boxedMatches[boxedMatches.length - 1].raw;
+      } else if (boxedMatches.length === 0 && textConcludesNoSolution) {
+        claimsNoSolution = true;
+        rawMatchStr = 'No solution';
+      }
       const parseValidRootBox = (bm) => {
+        if (isNoSolutionBox(bm.content)) return null;
         const rawBoxed = cleanLatexUnits(bm.content);
         const strippedRootAssigns = rawBoxed
           .replace(/\b[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈)/g, '')
@@ -1625,8 +1699,8 @@ function extractClaims(text, userPrompt = '') {
         }
       }
 
-      // If not in boxed (and not a parametric trig family), check explicit assignments like x = 3 or x = 9
-      if (sols.length === 0 && !boxedWasParametric) {
+      // If not in boxed (and not a parametric trig family or explicit No Solution), check explicit assignments like x = 3 or x = 9
+      if (sols.length === 0 && !boxedWasParametric && !claimsNoSolution) {
         const solListRegex = new RegExp('(?:solutions?|roots?)\\s*(?:are|is|:|=)?\\s*([-\\d.,\\s*andor\\\\dtfrac{};]+)', 'i');
         const listMatch = text.match(solListRegex);
         if (listMatch) {
@@ -1643,10 +1717,12 @@ function extractClaims(text, userPrompt = '') {
         let m;
         while ((m = assignAllRegex.exec(text)) !== null) {
           // Do not extract test substitutions, hypothetical assignments, parametric families (e.g. "x = 2k\pi"),
-          // domain-exclusion clauses, or trig/log arguments (e.g. "sin X = 2/7")
+          // domain-exclusion clauses, rejected extraneous roots, or trig/log arguments (e.g. "sin X = 2/7")
           const prefix = text.slice(Math.max(0, m.index - 45), m.index);
           const afterMatch = text.slice(m.index + m[0].length);
-          if (/\b(?:let|test|testing|try|trying|for|if|when|substitute|substituting|plug|plugging|check|checking|at|with|no\s+real|undefined|excluded?|occurs?\s+(?:at|when)|restriction|denominator|cannot\s+equal)\s*(?:\([^)]*\)\s*)?$/i.test(prefix) ||
+          const afterClause = afterMatch.slice(0, 120).split(/\r?\n/)[0];
+          if (/\b(?:let|test|testing|try|trying|for|if|when|substitute|substituting|plug|plugging|check|checking|at|with|no\s+real|undefined|excluded?|occurs?\s+(?:at|when)|restriction|denominator|cannot\s+equal|reject(?:ed|ing)?|extraneous|discard(?:ed|ing)?)\s*(?:\([^)]*\)\s*)?$/i.test(prefix) ||
+              /\b(?:is\s+(?:excluded|extraneous|rejected|invalid|undefined|not\s+a\s+solution|not\s+in\s+the\s+domain)|extraneous|rejected|excluded\s+from\s+the\s+domain|makes?\s+the\s+denominator\s+zero|violates?\s+the\s+domain|does\s+not\s+satisfy|fails?\s+the\s+check)\b/i.test(afterClause) ||
               /(?:\\|\b)(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|ln|exp|sqrt)\s*(?:\^\s*\{?\d+\}?\s*)?$/i.test(prefix) ||
               /(?:[\^*\/+\-)]|\\(?:cdot|times|div))\s*$/i.test(prefix) ||
               /^(?:[a-zA-Z√⁰¹²³⁴⁵⁶⁷⁸⁹]|\\(?![)\],;!\s]|q?quad\b|text\b|mathrm\b|right\b)|\s*\*?\s*(?:pi|π|k|n|e|i|theta|θ|\\pi|\\sqrt|\\frac)\b)/i.test(afterMatch)) {
@@ -1660,17 +1736,18 @@ function extractClaims(text, userPrompt = '') {
         }
       }
 
-      if (sols.length > 0) {
+      if (sols.length > 0 || claimsNoSolution) {
         const alreadyClaimed = claims.some(c => c.data?.equation === cleaned.equation && c.claim_type === 'equation_solution');
         if (!alreadyClaimed) {
           claims.push({
             domain: 'algebra',
             claim_type: 'equation_solution',
-            raw_match: rawMatchStr || `solutions: ${sols.join(', ')}`,
+            raw_match: rawMatchStr || (claimsNoSolution ? 'No solution' : `solutions: ${sols.join(', ')}`),
             data: {
               equation: cleaned.equation,
               variable: cleaned.variable,
-              proposed_solutions: sols,
+              proposed_solutions: claimsNoSolution ? [] : sols,
+              ...(claimsNoSolution ? { claims_no_solution: true } : {}),
               userPrompt: promptStr
             },
             userPrompt: promptStr
@@ -2111,17 +2188,28 @@ function extractClaims(text, userPrompt = '') {
       if (!isIdentityPrompt && parts.length === 2 && promptStr && promptStr.includes('=') && (cleanBlock.includes(promptStr.split('=')[0].trim()) || promptStr.includes(cleanBlock))) continue;
       if (parts.length > 2 && promptStr && /\bsolve\b/i.test(promptStr) && promptStr.includes('=') && promptStr.replace(/\s+/g, '').includes(pairCleanBlock.replace(/\s+/g, ''))) continue;
 
-      const solvedEqClaimForVar = !blockInlineCondition && !isIdentityPrompt && lhsVars.size === 1
-        ? claims.find(c =>
+      // Semantic Distinction: Conditional Equation-Solving Steps vs. Universal Algebraic Identities
+      // Inside a "Solve ..." equation-solving derivation (not an identity/simplification prompt):
+      //   1. Superset equations (e.g. squaring sqrt(2x+3)=x -> 2x+3=x^2, or combining logs -> x^2-4=5)
+      //      satisfy every final solution (valid_roots.length > 0, invalid_roots.length === 0) even when
+      //      they also admit extraneous roots (INCOMPLETE_ROOT_SET).
+      //   2. Case-split / branch equations (e.g. |2x-3|=x+1 -> Case 1: 2x-3=x+1, Case 2: 2x-3=-(x+1))
+      //      are satisfied by a subset of the final solutions (at least one final root satisfies that branch).
+      //   3. No-solution conditional equations (e.g. x+3=6 when solving (x^2-9)/(x-3)=6 concludes No solution)
+      //      are standalone conditional equations (parts.length === 2), never universal identities.
+      const solvedEqClaimsForVar = !blockInlineCondition && !isIdentityPrompt && lhsVars.size === 1
+        ? claims.filter(c =>
             c.claim_type === 'equation_solution' &&
             String(c.data?.variable || '').toLowerCase() === lhsVarList[0].toLowerCase() &&
-            Array.isArray(c.data?.proposed_solutions) &&
-            c.data.proposed_solutions.length > 0
+            (
+              (Array.isArray(c.data?.proposed_solutions) && c.data.proposed_solutions.length > 0) ||
+              c.data?.claims_no_solution === true
+            )
           )
-        : null;
-      if (solvedEqClaimForVar) {
+        : [];
+      if (solvedEqClaimsForVar.length > 0) {
         const candidateStepEq = `${normLhs} = ${normRhs}`;
-        if (solvedEqClaimForVar.data.equation === candidateStepEq) {
+        if (solvedEqClaimsForVar.some(c => c.data.equation === candidateStepEq)) {
           continue;
         }
         const eqvRes = mathjsVerifier.verifySymbolicEquivalence({
@@ -2130,14 +2218,54 @@ function extractClaims(text, userPrompt = '') {
           variables: [lhsVarList[0]]
         });
         if (eqvRes && (eqvRes.status === 'NON_EQUIVALENT' || eqvRes.status === 'UNKNOWN')) {
-          const stepSolRes = mathjsVerifier.verifyEquationSolution({
-            equation: candidateStepEq,
-            variable: lhsVarList[0],
-            proposed_solutions: solvedEqClaimForVar.data.proposed_solutions,
-            userPrompt: promptStr
-          });
-          if (stepSolRes && (stepSolRes.verified === true || (stepSolRes.status === 'UNKNOWN' && Array.isArray(stepSolRes.valid_roots) && stepSolRes.valid_roots.length > 0))) {
+          const propList = [];
+          let anyClaimsNoSol = false;
+          for (const sc of solvedEqClaimsForVar) {
+            if (sc.data?.claims_no_solution === true) anyClaimsNoSol = true;
+            if (Array.isArray(sc.data?.proposed_solutions)) {
+              for (const ps of sc.data.proposed_solutions) {
+                if (!propList.includes(ps)) propList.push(ps);
+              }
+            }
+          }
+          if (anyClaimsNoSol && parts.length === 2) {
+            // Standalone conditional equation inside a No-Solution solve derivation
             continue;
+          }
+          if (propList.length > 0) {
+            const stepSolRes = mathjsVerifier.verifyEquationSolution({
+              equation: candidateStepEq,
+              variable: lhsVarList[0],
+              proposed_solutions: propList,
+              userPrompt: promptStr
+            });
+            // Case A: All proposed roots satisfy this superset equation (even if INCOMPLETE_ROOT_SET due to extraneous roots!)
+            const satisfiesAsSuperset = stepSolRes && (
+              stepSolRes.verified === true ||
+              stepSolRes.status === 'INCOMPLETE_ROOT_SET' ||
+              (Array.isArray(stepSolRes.valid_roots) && stepSolRes.valid_roots.length > 0 && (!stepSolRes.invalid_roots || stepSolRes.invalid_roots.length === 0))
+            );
+            if (satisfiesAsSuperset) {
+              continue;
+            }
+            // Case B: Branch / case-split equation (e.g. |2x-3|=x+1 -> 2x-3=x+1 or 2x-3=-(x+1)):
+            // at least one of the final roots satisfies this branch equation cleanly!
+            const satisfiesSomeBranchRoot = propList.some(singleSol => {
+              const branchCheck = mathjsVerifier.verifyEquationSolution({
+                equation: candidateStepEq,
+                variable: lhsVarList[0],
+                proposed_solutions: [singleSol],
+                userPrompt: promptStr
+              });
+              return branchCheck && (
+                branchCheck.verified === true ||
+                branchCheck.status === 'INCOMPLETE_ROOT_SET' ||
+                (Array.isArray(branchCheck.valid_roots) && branchCheck.valid_roots.length > 0 && (!branchCheck.invalid_roots || branchCheck.invalid_roots.length === 0))
+              );
+            });
+            if (satisfiesSomeBranchRoot) {
+              continue;
+            }
           }
         }
       }
@@ -4174,8 +4302,15 @@ async function runDeterministicVerification(claim, userPrompt = '') {
   }
 
   // First-Line: Math.js verifier
+  // Escalate non-polynomial equation_solution disproofs (no true_solutions) to SymPy so Truth-First
+  // Answer Synthesis always receives exact true_solutions / no_solution ground truth.
   const mathjsResult = mathjsVerifier.verify(claim);
-  if (mathjsResult.status !== 'UNKNOWN') {
+  const needsSympySolutions =
+    claim.claim_type === 'equation_solution' &&
+    mathjsResult.verified === false &&
+    mathjsResult.status === 'EXTRANEOUS_ROOT' &&
+    !Array.isArray(mathjsResult.true_solutions);
+  if (mathjsResult.status !== 'UNKNOWN' && !needsSympySolutions) {
     return mathjsResult;
   }
 
@@ -4651,7 +4786,12 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
     }
 
     const mathjsResult = mathjsVerifier.verify(claim);
-    if (mathjsResult.status !== 'UNKNOWN') {
+    const needsSympySolutions =
+      claim.claim_type === 'equation_solution' &&
+      mathjsResult.verified === false &&
+      mathjsResult.status === 'EXTRANEOUS_ROOT' &&
+      !Array.isArray(mathjsResult.true_solutions);
+    if (mathjsResult.status !== 'UNKNOWN' && !needsSympySolutions) {
       resolvedByIndex[ci] = mathjsResult;
     } else {
       pythonPendingIndices.push(ci);

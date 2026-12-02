@@ -594,19 +594,26 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
     }
 
     if (cleanPrompt.includes('=') && !isTheoreticalDerivation) {
-      let targetForEq = cleanPrompt;
-      // If the prompt contains prose words around an equation, try to isolate the embedded equation (including multi-term LHS with spaces, LaTeX, and trig)
-      if (isProse(cleanPrompt)) {
-        const strippedTail = cleanPrompt
+      // Unwrap inline/display LaTeX delimiters \(...\), \[...\], $$...$$, $...$ when isolating embedded equations
+      const unwrappedPrompt = cleanPrompt
+        .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+        .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+        .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+        .replace(/\$([^$]+)\$/g, '$1')
+        .trim();
+      let targetForEq = unwrappedPrompt;
+      // If the prompt contains prose words around an equation, try to isolate the embedded equation (including multi-term LHS with spaces, LaTeX, absolute values, and trig)
+      if (isProse(unwrappedPrompt)) {
+        const strippedTail = unwrappedPrompt
           .replace(/\s+(?:step[-\s]+by[-\s]+step|by\s+(?:hand|factoring|substitution|elimination|completing\s+the\s+square|quadratic\s+formula)|using\s+(?:the\s+)?[a-zA-Z\s]+|and\s+(?:show|check|explain|verify|state|simplify|graph|plot)\b).*$/i, '')
           .trim();
-        const eqSearchText = strippedTail || cleanPrompt;
-        const afterColonOrSolve = eqSearchText.match(/(?::\s*|\bsolve(?:\s+for\s+[a-zA-Z])?\s+)([\\a-zA-Z0-9+\-*/^().π_{}\s]+?=\s*[\\a-zA-Z0-9+\-*/^().π_{}\s]+?)(?:[$,;\n\.?!]|\s+for\b|\s+where\b|\s+on\b|$)/i);
-        const colonCandidate = afterColonOrSolve ? afterColonOrSolve[1].replace(/^(?:solve(?:\s+for\s+[a-zA-Z])?\s+)/i, '').trim() : null;
+        const eqSearchText = strippedTail || unwrappedPrompt;
+        const afterColonOrSolve = eqSearchText.match(/(?::\s*|\bsolve(?:\s+for\s+[a-zA-Z])?\s*:?\s+)([\\a-zA-Z0-9+\-*/^()|.\u03C0_{}\s]+?=\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}\s]+?)(?:[$,;\n\.?!]|\s+for\b|\s+where\b|\s+on\b|$)/i);
+        const colonCandidate = afterColonOrSolve ? afterColonOrSolve[1].replace(/^(?:solve(?:\s+for\s+[a-zA-Z])?\s*:?\s+)/i, '').trim() : null;
         const funcOrEqMatch = (colonCandidate && !isProse(colonCandidate))
           ? [null, colonCandidate]
           : (eqSearchText.match(/(?:^|\s)((?:f\(x\)|g\(x\)|h\(x\)|[a-zA-Z])\s*=\s*[^,;\n]+?)(?:[$,;\n\.]|\s+for\b|\s+where\b|\s+on\b|$)/i) ||
-             eqSearchText.match(/(?:^|\s)([\\a-zA-Z0-9+\-*/^().π_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^().π_{}]+)*\s*=\s*[\\a-zA-Z0-9+\-*/^().π_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^().π_{}]+)*)(?:[$,;\n\.]|$)/));
+             eqSearchText.match(/(?:^|\s)([\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+)*\s*=\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+)*)(?:[$,;\n\.]|$)/));
         if (funcOrEqMatch) targetForEq = funcOrEqMatch[1].trim();
       }
 
@@ -614,7 +621,7 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
       if (eqParts.length === 2 && eqParts[0].trim() && eqParts[1].trim()) {
         const lhs = eqParts[0].trim();
         const rhs = eqParts[1].trim();
-        const validMath = /^[-+*/^0-9.()\s\\a-zA-Zπ_{}]+$/;
+        const validMath = /^[-+*/^0-9.()|\s\\a-zA-Zπ_{}]+$/;
         if (validMath.test(lhs) && validMath.test(rhs) && !isProse(lhs) && !isProse(rhs) &&
             (/\d/.test(lhs) || /[a-zA-Zπ]/.test(lhs)) && (/\d/.test(rhs) || /[a-zA-Zπ]/.test(rhs))) {
           extractedEq = `${lhs} = ${rhs}`;
@@ -631,15 +638,20 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
       .replace(/^\\boxed\{([\s\S]*)\}$/g, '$1')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!exprCandidate.includes('=') && !isProse(exprCandidate) && /^[-+*/^0-9.()\s\\a-zA-Zπ_{}]+$/.test(exprCandidate) &&
+    if (!exprCandidate.includes('=') && !isProse(exprCandidate) && /^[-+*/^0-9.()|\s\\a-zA-Zπ_{}]+$/.test(exprCandidate) &&
         (/\d/.test(exprCandidate) || /[a-zA-Zπ]/.test(exprCandidate)) && exprCandidate.length <= 160 &&
-        (/[-+*/^]/.test(exprCandidate) || /\\?(?:pi|π|sqrt|sin|cos|tan|sec|csc|cot|frac|dfrac|tfrac)\b/i.test(exprCandidate))) {
+        (/[-+*/^|]/.test(exprCandidate) || /\\?(?:pi|π|sqrt|sin|cos|tan|sec|csc|cot|ln|log|lim|frac|dfrac|tfrac)\b/i.test(exprCandidate))) {
       extractedExpr = exprCandidate;
     }
 
     // Distinguish genuine new problems from terse student work/follow-ups
+    const msgHasBackRef = /\b(?:that|this|it|previous|earlier|instead|from\s+that|actually|meant|typo|sorry|wait|above|same)\b/i.test(msg.content);
+    const isImperativeMathTask = !msgHasBackRef &&
+      /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|simplify|evaluate|differentiate|integrate|factor|expand|find|compute|calculate|prove|graph|plot|work\s+out)\s*:?\s+.+/i.test(msg.content.trim()) &&
+      (/[=+\-*/^|]|\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|sec|csc|cot|ln|log|lim|int|pi)\b|\\\(|\\\[|\$[^$]+\$|\bf\s*\([a-zA-Z]\)/i.test(msg.content));
     const isExplicitNewProblem = trans.type === 'NEW_TOPIC_EXPLICIT' ||
       /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|do|try|calculate|work\s+out)\s+([a-zA-Z0-9+\-*/^()=.\s]+)$/i.test(msg.content) ||
+      isImperativeMathTask ||
       /\b(?:new|next|different)\s+problem\b/i.test(msg.content);
 
     const activeMath = isTheoreticalDerivation
@@ -941,15 +953,19 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
 
   // Attach persistent, immutable Deterministic ProblemModel to active state so ground truth
   // (knowns, unknowns, topology, method preconditions, premise conflicts, verified solution)
-  // NEVER decays across multi-turn follow-ups or student challenge turns.
+  // NEVER decays across multi-turn follow-ups or student challenge turns,
+  // AND NEVER leaks across problem resets onto a brand-new unrelated problem!
   try {
     let activeModel = null;
     if (currentActive) {
       const primarySource = currentActive.fullProblemText || currentActive.initialUserPrompt || currentActive.activeExpression || '';
       activeModel = buildProblemModel(primarySource);
     }
+    // Only scan within the CURRENT active problem's turn window (mi >= lastProblemResetIndex).
+    // Never scan backward past a problem reset into archived turns!
     if (!activeModel && Array.isArray(messages) && messages.length > 0) {
-      for (let mi = messages.length - 1; mi >= 0; mi--) {
+      const scanStart = Math.max(0, lastProblemResetIndex);
+      for (let mi = messages.length - 1; mi >= scanStart; mi--) {
         const m = messages[mi];
         if (m && m.role === 'user' && typeof m.content === 'string') {
           const cand = buildProblemModel(m.content);
@@ -1229,12 +1245,19 @@ function buildEffectivePrompt(messages = []) {
   }
 
   // Guard: If latest turn is a fresh standalone equation or standalone math expression/task
-  // (e.g. "tanx+cotx=1", "y=3x+2", "\[\boxed{\frac{\sin^2(x)}{1-\cos(x)} + ...}\]", "Integrate x^2 + 3x dx"),
+  // (e.g. "tanx+cotx=1", "y=3x+2", "\[\boxed{\frac{\sin^2(x)}{1-\cos(x)} + ...}\]", "Solve: \(\ln(x-2)+\ln(x+2)=\ln 5\)", "Solve \(|2x-3|=x+1\)", "Differentiate \(f(x)=x^x\), for \(x>0\)"),
   // do not contaminate it with prior non-math greetings or unrelated problem parameters unless relative references exist.
-  const isStandaloneEquation = /^[a-zA-Z0-9().+\-*\/^\\_\s]+=[a-zA-Z0-9().+\-*\/^\\_\s]+$/i.test(latestUser) ||
-                               /^(?:does|is|solve|evaluate|find|calculate|graph|plot|simplify|verify|prove)\s+[a-zA-Z0-9().+\-*\/^\\_\s]+=[a-zA-Z0-9().+\-*\/^\\_\s]+$/i.test(latestUser);
+  const latestUnwrapped = latestUser
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\$([^$]+)\$/g, '$1')
+    .trim();
+  const isStandaloneEquation = /^[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0\s]+=[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0\s]+$/i.test(latestUnwrapped) ||
+                               /^(?:does|is|solve|evaluate|find|calculate|graph|plot|simplify|verify|prove|differentiate|integrate|factor|expand)\s*:?\s+[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0\s<>]+=[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0\s<>]+(?:\s+(?:for|where|on|in)\s+[\s\S]+)?\.?$/i.test(latestUnwrapped);
   const isStandaloneExpression =
-    (/(?:\\(?:frac|dfrac|tfrac|sin|cos|tan|sec|csc|cot|sqrt|int|lim|boxed)\b|(?:sin|cos|tan|sec|csc|cot)\s*(?:\^|[⁰¹²³⁴⁵⁶⁷⁸⁹])|\$\$[\s\S]+\$\$|\\\[[\s\S]+\\\]|^(?:integrate|differentiate|(?:what\s+is|find|compute|calculate)\s+the\s+(?:derivative|integral|antiderivative|limit)\s+of)\s+[a-zA-Z0-9().+\-*\/^\\_\s]+\??$)/i.test(latestUser)) &&
+    (/(?:\\(?:frac|dfrac|tfrac|sin|cos|tan|sec|csc|cot|sqrt|int|lim|ln|log|boxed)\b|\\\(|\\\[|(?:sin|cos|tan|sec|csc|cot)\s*(?:\^|[⁰¹²³⁴⁵⁶⁷⁸⁹])|\$\$[\s\S]+\$\$|^(?:simplify|solve|evaluate|integrate|differentiate|factor|expand|(?:what\s+is|find|compute|calculate)\s+the\s+(?:derivative|integral|antiderivative|limit)\s+of)\s*:?\s+.+)/i.test(latestUser)) &&
+    /[=+\-*/^|]|\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|sec|csc|cot|ln|log|lim|int|pi)\b|\\\(|\\\[|\$[^$]+\$|\b(?:sin|cos|tan|sec|csc|cot|ln|log|sqrt|exp|f|g|h)\s*\(/i.test(latestUser) &&
     !/^\s*(?:yes|no|that|this|it)\b/i.test(latestUser);
   const hasBackReference = /\b(?:that|this|it|previous|earlier|instead|from\s+that|actually|meant|typo|sorry|wait|no|now)\b/i.test(latestUser);
   const priorMessages = messages.slice(0, -1);
