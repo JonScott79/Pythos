@@ -1,8 +1,8 @@
 {
-  "startedAt": "2026-12-02T14:08:47.846Z",
-  "completedAt": "2026-12-02T14:09:56.522Z",
-  "timestamp": "2026-12-02T14:09:56.522Z",
-  "durationMs": 68674.78,
+  "startedAt": "2026-12-02T16:29:46.209Z",
+  "completedAt": "2026-12-02T16:30:53.226Z",
+  "timestamp": "2026-12-02T16:30:53.226Z",
+  "durationMs": 67016.72,
   "branch": "staging/trig-notation-diagnostics-fix",
   "productionMasterCommit": "cdedd3b18de7edebd4a06c2e3d1aab8e235b13d8",
   "seed": 20261126,
@@ -26,30 +26,30 @@
     "solverAndAlternativeMethodRoutingAccuracyPct": 100,
     "metamorphicInvarianceAccuracyPct": 100,
     "seededRandomizedCorpusAccuracyPct": 100,
-    "medianLatencyMs": 3.07,
-    "p95LatencyMs": 40.46
+    "medianLatencyMs": 2.82,
+    "p95LatencyMs": 36.76
   },
   "latencyBoundaries": {
     "canonicalParserAndDualOracle": {
       "sampleCount": 25,
-      "p50Ms": 0.32,
-      "p95Ms": 0.71,
-      "minMs": 0.12,
-      "maxMs": 1.43
+      "p50Ms": 0.24,
+      "p95Ms": 0.39,
+      "minMs": 0.14,
+      "maxMs": 1.32
     },
     "deterministicCasSolvers": {
       "sampleCount": 9,
-      "p50Ms": 17.7,
-      "p95Ms": 246.96,
-      "minMs": 0.3,
-      "maxMs": 246.96
+      "p50Ms": 14.95,
+      "p95Ms": 229.08,
+      "minMs": 0.2,
+      "maxMs": 229.08
     },
     "independentVerificationPipeline": {
       "sampleCount": 534,
-      "p50Ms": 3.07,
-      "p95Ms": 40.46,
+      "p50Ms": 2.82,
+      "p95Ms": 36.76,
       "minMs": 0.01,
-      "maxMs": 1113.89
+      "maxMs": 870.52
     },
     "endToEndHostedLlmResponse": {
       "sampleCount": 7,
@@ -859,70 +859,70 @@
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 60.24
+        "durationMs": 58.82
       },
       {
         "suite": "test/test-trig-notation-diagnostics.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 5351.76
+        "durationMs": 3875.22
       },
       {
         "suite": "test/test-alternative-method-context.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 3444.68
+        "durationMs": 3593.52
       },
       {
         "suite": "test/test-schwarzschild-photon-sphere.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 4029.61
+        "durationMs": 2826.72
       },
       {
         "suite": "test/test-equivalence-authority-audit.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 18862.77
+        "durationMs": 25231.19
       },
       {
         "suite": "test/test-final-architectural-qualification.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 16826.62
+        "durationMs": 13285.23
       },
       {
         "suite": "test/test-conversational-intent-routing.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 2598.82
+        "durationMs": 2385.76
       },
       {
         "suite": "test/test-problem-model-and-challenge-audit.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 2317.16
+        "durationMs": 1659.94
       },
       {
         "suite": "test/test-truth-first-recovery.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 2811.33
+        "durationMs": 3195.89
       },
       {
         "suite": "test/runner.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 2116.98
+        "durationMs": 2214.83
       }
     ]
   },

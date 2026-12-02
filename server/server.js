@@ -15,7 +15,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const { StringDecoder } = require('string_decoder');
-const SERVER_PKG_VERSION = require('./package.json').version || '1.9.0';
+const SERVER_PKG_VERSION = require('./package.json').version || '1.9.2';
 
 // =====================================
 // Configuration & Environment

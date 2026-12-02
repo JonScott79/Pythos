@@ -22,14 +22,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <title>Pythos Release History &amp; Changelog | v1.9.1</title>
+  <title>Pythos Release History &amp; Changelog | v1.9.2</title>
   <meta name="description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta name="author" content="Jon Scott / LANZAR">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://pythos.lanzar.me/changelog.html">
 
   <!-- OPEN GRAPH -->
-  <meta property="og:title" content="Pythos Release History &amp; Changelog | v1.9.1">
+  <meta property="og:title" content="Pythos Release History &amp; Changelog | v1.9.2">
   <meta property="og:description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta property="og:url" content="https://pythos.lanzar.me/changelog.html">
   <meta property="og:type" content="article">
@@ -41,7 +41,7 @@
 
   <!-- TWITTER CARD -->
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Pythos Release History &amp; Changelog | v1.9.1">
+  <meta name="twitter:title" content="Pythos Release History &amp; Changelog | v1.9.2">
   <meta name="twitter:description" content="Pythos release notes &amp; changelog: explore verification engine milestones, CAS ground-truth routing, accessibility, and mathematical updates.">
   <meta name="twitter:image" content="https://pythos.lanzar.me/assets/pythos_avatar.jpg">
 
@@ -50,10 +50,10 @@
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "headline": "Pythos 1.9.1 Release Notes and Changelog",
+    "headline": "Pythos 1.9.2 Release Notes and Changelog",
     "description": "Authoritative release history for Pythos: specialized problem routing, two-stage reasoning, and CAS ground-truth verification.",
     "datePublished": "2026-08-26",
-    "dateModified": "2026-12-01",
+    "dateModified": "2026-12-02",
     "author": {
       "@type": "Person",
       "name": "Jon Scott",
@@ -532,7 +532,7 @@
         <a href="nonprofit.html" class="nav-link">Mission &amp; Roadmap</a>
         <a href="license.html" class="nav-link">License</a>
         <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" class="nav-link">Facebook</a>
-        <a href="changelog.html#pythos-1-9-1" class="nav-link active" aria-current="page">v1.9.1</a>
+        <a href="changelog.html#pythos-1-9-2" class="nav-link active" aria-current="page">v1.9.2</a>
       </div>
     </div>
 
@@ -556,6 +556,29 @@
       <h1>Pythos Changelog</h1>
       <p>Authoritative release notes, verification engine milestones, and mathematical system updates.</p>
     </header>
+
+                <!-- ==================== RELEASE 1.9.2 ==================== -->
+        <article class="release-card" id="pythos-1-9-2">
+            <header class="release-header">
+                <div>
+                    <h2 class="release-version">Pythos 1.9.2</h2>
+                    <div class="release-meta">
+                        <time datetime="2026-12-02"><i class="far fa-calendar-alt"></i> December 2, 2026</time>
+                        <span><i class="fas fa-magic"></i> Truth-First Answer Synthesis</span>
+                        <span><i class="fas fa-check-double"></i> Prove Wrong &rarr; Produce Right, Truth-Guided Revision &amp; 6-Tier Certified Cascade</span>
+                    </div>
+                </div>
+                <span class="release-badge badge-major">Release</span>
+            </header>
+            <div class="release-body">
+                <p><strong>Pythos 1.9.2</strong> introduces <strong>Truth-First Answer Synthesis</strong> ("Prove Wrong &rarr; Produce Right") so Pythos never withholds a verified mathematical answer that its deterministic CAS or verifiers have already proven:</p>
+                <ul>
+                    <li><strong>Verified Ground-Truth Extraction &amp; Exact Disproof Payloads:</strong> Adds <code>verifiedTruthSynthesizer.js</code> and upgrades <code>calculus_verifier.py</code>, <code>algebra_verifier.py</code>, and <code>mathjsVerifier.js</code> to return exact LaTeX-formatted ground truth on disproof (<code>actual_derivative_latex</code>, <code>actual_integral</code> / <code>actual_integral_latex</code>, <code>actual_limit_latex</code>, complete linear/quadratic <code>true_solutions</code>, and <code>simplified_lhs</code>).</li>
+                    <li><strong>Truth-Guided LLM Revision Pass:</strong> Injects proven deterministic ground truth from <code>activeProblemModel</code>, <code>specialistEval</code> CAS preflight, <code>preflightFacts</code>, and verifier disproof payloads directly into the revision prompt so the LLM rewrites a fluent, mathematically exact explanation anchored to certified values.</li>
+                    <li><strong>6-Tier Certified Answer Cascade with Clean KaTeX &amp; Tutor Mode Parity:</strong> Upgrades <code>constructSafeVerifiedResponse()</code> across all verification and provider-fallback paths to synthesize certified LaTeX answers directly from proven truth (honoring Tutor Mode without spoiling final answers) and re-verify every synthesized response through <code>verifyResponseClaims()</code> before delivery—maintaining a 0.00% incorrect delivery rate while reserving Safe Withholding strictly for genuinely unverifiable, undefined, domain-violating, or missing-information prompts.</li>
+                </ul>
+            </div>
+        </article>
 
                 <!-- ==================== RELEASE 1.9.1 ==================== -->
         <article class="release-card" id="pythos-1-9-1">
@@ -3036,7 +3059,7 @@ ight</code>, <code>left</code>, <code>rac</code>, <code>sqrt</code>) prior to E
 
   <footer>
     <div>🏛️ Pythos — Free AI Mathematics &amp; Physics Education Initiative. Developed by LANZAR.</div>
-    <div style="margin-top: 4px; opacity: 0.75;">Pythos &copy; 2026 LANZAR. All rights reserved. &bull; <a href="subjects/" style="color:var(--primary-color); text-decoration:none;">Subjects</a> &bull; <a href="validation/" style="color:var(--primary-color); text-decoration:none;">Validation</a> &bull; <a href="about/" style="color:var(--primary-color); text-decoration:none;">About</a> &bull; <a href="nonprofit.html" style="color:var(--primary-color); text-decoration:none;">Mission &amp; Roadmap</a> &bull; <a href="license.html" style="color:var(--primary-color); text-decoration:none;">License</a> &bull; <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color); text-decoration:none;">Facebook</a> &bull; <a href="changelog.html#pythos-1-9-1" style="color:var(--primary-color); text-decoration:none;">v1.9.1</a></div>
+    <div style="margin-top: 4px; opacity: 0.75;">Pythos &copy; 2026 LANZAR. All rights reserved. &bull; <a href="subjects/" style="color:var(--primary-color); text-decoration:none;">Subjects</a> &bull; <a href="validation/" style="color:var(--primary-color); text-decoration:none;">Validation</a> &bull; <a href="about/" style="color:var(--primary-color); text-decoration:none;">About</a> &bull; <a href="nonprofit.html" style="color:var(--primary-color); text-decoration:none;">Mission &amp; Roadmap</a> &bull; <a href="license.html" style="color:var(--primary-color); text-decoration:none;">License</a> &bull; <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color); text-decoration:none;">Facebook</a> &bull; <a href="changelog.html#pythos-1-9-2" style="color:var(--primary-color); text-decoration:none;">v1.9.2</a></div>
   </footer>
 
   <script>
