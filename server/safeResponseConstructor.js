@@ -15,6 +15,7 @@
 
 const { parseTrigExpression } = require('./trigExpressionParser');
 const { analyzeDeterministicIntent, buildDeterministicResponse } = require('./deterministicRouter');
+const { extractVerifiedGroundTruth, buildCertifiedResponseFromTruth } = require('./verifiedTruthSynthesizer');
 
 /**
  * Attempts to construct a safe, certified mathematical response from trusted
@@ -31,9 +32,13 @@ const { analyzeDeterministicIntent, buildDeterministicResponse } = require('./de
 function constructSafeVerifiedResponse({
   userPrompt = '',
   preflightToolResult = null,
+  specialistEval = null,
+  preflightFacts = [],
   activeProblemState = null,
   messages = [],
+  claims = [],
   verificationResults = [],
+  invalidClaims = [],
   tutorMode = false
 }) {
   if (!userPrompt || typeof userPrompt !== 'string') return null;
@@ -328,9 +333,18 @@ function constructSafeVerifiedResponse({
     }
   }
 
-  // 3. DETERMINISTIC ROUTER INTENT SOLVER
+  // 3. SPECIALIST ASSIST CAS GROUND TRUTH (Derivatives, Integrals, Root Solving, Simplifications, Geometry)
+  if (specialistEval && specialistEval.matched && specialistEval.result && specialistEval.result.status === 'VERIFIED' && !specialistEval.result.isDomainViolation) {
+    const specTruth = extractVerifiedGroundTruth({ userPrompt, specialistEval });
+    const specRecovery = buildCertifiedResponseFromTruth(specTruth, { userPrompt, tutorMode });
+    if (specRecovery && specRecovery.content) {
+      return specRecovery;
+    }
+  }
+
+  // 4. DETERMINISTIC ROUTER INTENT SOLVER (Solves the full user prompt directly; skips IMPOSSIBLE / UNDEFINED / DIV_BY_ZERO)
   const detIntent = analyzeDeterministicIntent(userPrompt, messages);
-  if (detIntent) {
+  if (detIntent && !['IMPOSSIBLE', 'AMBIGUOUS', 'UNDEFINED', 'DIV_BY_ZERO'].includes(detIntent.result)) {
     const detResponse = buildDeterministicResponse(detIntent);
     if (detResponse && typeof detResponse === 'string' && detResponse.trim()) {
       return {
@@ -338,6 +352,27 @@ function constructSafeVerifiedResponse({
         source: 'DETERMINISTIC_ROUTER',
         title: `Deterministic Solution (${detIntent.type || 'CALCULATION'})`
       };
+    }
+  }
+
+  // 5. PREFLIGHT DETERMINISTIC FACTS & VERIFIER-PROVEN GROUND TRUTH ("Prove Wrong -> Produce Right")
+  // Harvests proven answers from preflightFacts (Bayes, coterminal angles, kinematics) AND from
+  // verifier disproof payloads (actual_derivative, actual_integral, actual_limit, true_solutions,
+  // exact_value, expected_value, true_posterior, exact_time, simplified_lhs).
+  const normalizedInvalidClaims = Array.isArray(invalidClaims) && invalidClaims.length > 0
+    ? invalidClaims
+    : (Array.isArray(verificationResults) ? verificationResults.filter(x => x && x.claim && x.verification) : []);
+  const synthesizedTruth = extractVerifiedGroundTruth({
+    userPrompt,
+    preflightFacts,
+    invalidClaims: normalizedInvalidClaims,
+    claims,
+    verificationResults
+  });
+  if (synthesizedTruth.length > 0) {
+    const synthRecovery = buildCertifiedResponseFromTruth(synthesizedTruth, { userPrompt, tutorMode });
+    if (synthRecovery && synthRecovery.content) {
+      return synthRecovery;
     }
   }
 

@@ -1241,12 +1241,24 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                     except Exception:
                         pass
             ce_note = f" Counterexample in {domain_policy} domain: {counterexample}." if counterexample else ""
-            return {
+            simp_lhs = None
+            simp_lhs_latex = None
+            try:
+                s_e1 = sp.simplify(sp.trigsimp(e1))
+                simp_lhs = str(s_e1)
+                simp_lhs_latex = sp.latex(s_e1)
+            except Exception:
+                pass
+            res_non_eq = {
                 "verified": False,
                 "status": "NON_EQUIVALENT",
                 "error_type": "NON_EQUIVALENT_EXPRESSIONS",
                 "domain_assumptions": domain_policy,
                 "details": f"Expressions {expr1_str} and {expr2_str} are not algebraically equivalent over the {domain_policy} domain (Difference simplifies to {diff}).{ce_note}"
             }
+            if simp_lhs is not None:
+                res_non_eq["simplified_lhs"] = simp_lhs
+                res_non_eq["simplified_lhs_latex"] = simp_lhs_latex
+            return res_non_eq
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}

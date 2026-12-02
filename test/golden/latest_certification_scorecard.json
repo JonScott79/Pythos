@@ -1,10 +1,10 @@
 {
-  "startedAt": "2026-12-01T21:29:35.455Z",
-  "completedAt": "2026-12-01T21:32:02.823Z",
-  "timestamp": "2026-12-01T21:32:02.823Z",
-  "durationMs": 147366.41,
+  "startedAt": "2026-12-02T14:08:47.846Z",
+  "completedAt": "2026-12-02T14:09:56.522Z",
+  "timestamp": "2026-12-02T14:09:56.522Z",
+  "durationMs": 68674.78,
   "branch": "staging/trig-notation-diagnostics-fix",
-  "productionMasterCommit": "f7ec352dd05791645fb74c946597d84faf7eb597",
+  "productionMasterCommit": "cdedd3b18de7edebd4a06c2e3d1aab8e235b13d8",
   "seed": 20261126,
   "multiSeeds": [
     20261126,
@@ -26,30 +26,30 @@
     "solverAndAlternativeMethodRoutingAccuracyPct": 100,
     "metamorphicInvarianceAccuracyPct": 100,
     "seededRandomizedCorpusAccuracyPct": 100,
-    "medianLatencyMs": 3.04,
-    "p95LatencyMs": 71.9
+    "medianLatencyMs": 3.07,
+    "p95LatencyMs": 40.46
   },
   "latencyBoundaries": {
     "canonicalParserAndDualOracle": {
       "sampleCount": 25,
-      "p50Ms": 0.2,
-      "p95Ms": 0.85,
+      "p50Ms": 0.32,
+      "p95Ms": 0.71,
       "minMs": 0.12,
-      "maxMs": 3.35
+      "maxMs": 1.43
     },
     "deterministicCasSolvers": {
       "sampleCount": 9,
-      "p50Ms": 13.83,
-      "p95Ms": 393.62,
-      "minMs": 0.31,
-      "maxMs": 393.62
+      "p50Ms": 17.7,
+      "p95Ms": 246.96,
+      "minMs": 0.3,
+      "maxMs": 246.96
     },
     "independentVerificationPipeline": {
       "sampleCount": 534,
-      "p50Ms": 3.04,
-      "p95Ms": 71.9,
+      "p50Ms": 3.07,
+      "p95Ms": 40.46,
       "minMs": 0.01,
-      "maxMs": 1105.41
+      "maxMs": 1113.89
     },
     "endToEndHostedLlmResponse": {
       "sampleCount": 7,
@@ -859,63 +859,70 @@
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 247.61
+        "durationMs": 60.24
       },
       {
         "suite": "test/test-trig-notation-diagnostics.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 10964.38
+        "durationMs": 5351.76
       },
       {
         "suite": "test/test-alternative-method-context.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 7948.6
+        "durationMs": 3444.68
       },
       {
         "suite": "test/test-schwarzschild-photon-sphere.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 9454.83
+        "durationMs": 4029.61
       },
       {
         "suite": "test/test-equivalence-authority-audit.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 55404.66
+        "durationMs": 18862.77
       },
       {
         "suite": "test/test-final-architectural-qualification.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 23754.76
+        "durationMs": 16826.62
       },
       {
         "suite": "test/test-conversational-intent-routing.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 8649.67
+        "durationMs": 2598.82
       },
       {
         "suite": "test/test-problem-model-and-challenge-audit.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 4360.87
+        "durationMs": 2317.16
+      },
+      {
+        "suite": "test/test-truth-first-recovery.js",
+        "exitCode": 0,
+        "hasPassEvidence": true,
+        "passed": true,
+        "durationMs": 2811.33
       },
       {
         "suite": "test/runner.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 8245.26
+        "durationMs": 2116.98
       }
     ]
   },
@@ -1065,6 +1072,10 @@
       "total": 1
     },
     "10C_CHILD_SUITE_TEST-PROBLEM-MODEL-AND-CHALLENGE-AUDIT": {
+      "passed": 1,
+      "total": 1
+    },
+    "10C_CHILD_SUITE_TEST-TRUTH-FIRST-RECOVERY": {
       "passed": 1,
       "total": 1
     },

@@ -247,6 +247,7 @@ def verify_derivative(claim: dict) -> dict:
                 "order": order,
                 "actual_derivative": str(actual_deriv),
                 "actual_derivative_expanded": str(actual_expanded),
+                "actual_derivative_latex": sp.latex(actual_deriv),
                 "proposed_derivative": proposed_str,
                 "residual": str(diff),
                 "details": f"Actual derivative {op_label}[{expr_str}] is {actual_deriv} (expanded: {actual_expanded}), not {proposed_str} (residual discrepancy: {diff})."
@@ -332,7 +333,17 @@ def verify_antiderivative(claim: dict) -> dict:
                 res_payload["substatus"] = "OMITTED_INTEGRATION_CONSTANT"
             return res_payload
         else:
-            return {
+            actual_integral = None
+            actual_integral_latex = None
+            try:
+                exact_int = sp.integrate(integrand, x)
+                if exact_int is not None and not exact_int.has(sp.Integral):
+                    exact_int_simp = sp.simplify(exact_int)
+                    actual_integral = f"{exact_int_simp} + C"
+                    actual_integral_latex = f"{sp.latex(exact_int_simp)} + C"
+            except Exception:
+                pass
+            payload = {
                 "verified": False,
                 "status": "INCORRECT_INTEGRAL",
                 "error_type": "INCORRECT_INTEGRAL",
@@ -340,6 +351,10 @@ def verify_antiderivative(claim: dict) -> dict:
                 "actual_derivative": str(deriv_of_anti),
                 "details": f"d/d{var_str}[{proposed_anti_str}] = {deriv_of_anti}, which differs from integrand {integrand_str}"
             }
+            if actual_integral:
+                payload["actual_integral"] = actual_integral
+                payload["actual_integral_latex"] = actual_integral_latex
+            return payload
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
 
@@ -492,6 +507,7 @@ def verify_limit(claim: dict) -> dict:
             "status": "INCORRECT_LIMIT",
             "error_type": "INCORRECT_LIMIT",
             "actual_limit": str(actual_limit),
+            "actual_limit_latex": sp.latex(actual_limit),
             "proposed_limit": str(proposed_str),
             "details": f"Actual limit lim_{{{var_str}->{target_str}}}[{expr_str}] is {actual_limit}, not {proposed_str}"
         }

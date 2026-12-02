@@ -1,0 +1,648 @@
+/**
+ * server/verifiedTruthSynthesizer.js
+ *
+ * Truth-First Answer Synthesis Engine ("Prove Wrong -> Produce Right") for Pythos.
+ *
+ * Core Architectural Principle:
+ * Never withhold a verified mathematical answer merely because the LLM's draft
+ * explanation slipped or failed verification. Whenever ANY deterministic oracle
+ * (ProblemModel, specialistAssist CAS, preflightToolResult, preflightFacts, or the
+ * verification engine's own disproof payload: actual_derivative, actual_integral,
+ * actual_limit, true_solutions, exact_value, expected_value, true_posterior, exact_time)
+ * has PROVEN the exact mathematical answer:
+ *   1. Feed that exact proven truth into the Truth-Guided Revision Pass so the LLM
+ *      rewrites a fluent, natural, mathematically certified explanation.
+ *   2. If the LLM still fails revision or truncates, synthesize a clean, student-friendly,
+ *      LaTeX-formatted certified response directly from the proven truth (subject to the
+ *      exact same mandatory re-verification gate — 0.00% incorrect deliveries).
+ *   3. Fail closed (return null -> safe withholding) ONLY when no deterministic oracle
+ *      or verifier possesses a proven answer (UNKNOWN / missing info / malformed / outage).
+ */
+
+function toCleanMathDisplay(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/\*\*/g, '^')
+    .replace(/(\d)\s*\*\s*([a-zA-Z(])/g, '$1$2')
+    .replace(/\*/g, ' \\cdot ')
+    .replace(/\s*\^\s*/g, '^')
+    .trim();
+}
+
+function isFiniteExactScalar(val) {
+  if (val === null || val === undefined || val === '') return false;
+  if (typeof val === 'number') return Number.isFinite(val);
+  const s = String(val).trim();
+  if (!s || /^(?:NaN|Infinity|-Infinity|undefined|null|zoo|oo|-oo)$/i.test(s)) return false;
+  return true;
+}
+
+/**
+ * Formats a numeric value cleanly without ugly IEEE floating-point tails.
+ */
+function formatCleanNumber(val) {
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '';
+    if (Number.isInteger(val)) return String(val);
+    const rounded = Math.round(val);
+    if (Math.abs(val - rounded) < 1e-10) return String(rounded);
+    return String(parseFloat(val.toFixed(6)));
+  }
+  return String(val).trim();
+}
+
+/**
+ * Harvests all deterministically proven ground-truth items across preflight oracles
+ * and verifier rejection payloads in strict priority order.
+ */
+function extractVerifiedGroundTruth({
+  userPrompt = '',
+  activeProblemModel = null,
+  specialistEval = null,
+  preflightToolResult = null,
+  preflightFacts = [],
+  invalidClaims = [],
+  claims = [],
+  verificationResults = []
+} = {}) {
+  const truthItems = [];
+
+  // 1. Active Deterministic ProblemModel (e.g. General Oblique Triangle SAS/SSS/ASA/AAS/SSA)
+  if (activeProblemModel && activeProblemModel.status === 'VERIFIED' && activeProblemModel.verifiedSolution?.exactResult) {
+    truthItems.push({
+      source: 'PROBLEM_MODEL',
+      kind: activeProblemModel.subtype || 'GEOMETRY',
+      expression: activeProblemModel.sourceText || userPrompt,
+      exactAnswer: activeProblemModel.verifiedSolution.exactResult,
+      exactLatex: activeProblemModel.verifiedSolution.exactResult,
+      derivationSteps: activeProblemModel.verifiedSolution.derivationSteps || [],
+      premiseConflict: Boolean(activeProblemModel.premiseAudit?.hasPremiseConflict),
+      summary: activeProblemModel.verifiedSolution.formattedResult || activeProblemModel.verifiedSolution.exactResult
+    });
+  }
+
+  // 2. Preflight Specialist Assist CAS Result (Calculus, Geometry, Root Solving, Symbolic Simplification)
+  const specRes = specialistEval && specialistEval.matched && specialistEval.result ? specialistEval.result : null;
+  const specTask = specialistEval && specialistEval.task ? specialistEval.task : null;
+  if (specRes && specRes.status === 'VERIFIED' && !specRes.isDomainViolation) {
+    const exactAns = specRes.exactResult !== undefined && specRes.exactResult !== null && String(specRes.exactResult).trim() !== ''
+      ? String(specRes.exactResult).trim()
+      : (specRes.formattedResult ? String(specRes.formattedResult).trim() : null);
+
+    if (exactAns && !/^(?:NaN|Infinity|-Infinity|undefined)$/i.test(exactAns)) {
+      const op = specTask?.operation || specRes.operation || 'SPECIALIST';
+      truthItems.push({
+        source: 'SPECIALIST_CAS',
+        kind: op,
+        domain: specTask?.domain || specRes.domain || 'math',
+        expression: specTask?.expression || specTask?.equation || specRes.expression || userPrompt,
+        variable: specTask?.variable || specRes.variable || 'x',
+        order: specTask?.order || specRes.order || 1,
+        isDefinite: Boolean(specTask?.isDefinite || specRes.isDefinite),
+        lowerLimit: specTask?.lowerLimit ?? specRes.lowerLimit ?? null,
+        upperLimit: specTask?.upperLimit ?? specRes.upperLimit ?? null,
+        exactAnswer: exactAns,
+        exactLatex: specRes.latexResult || toCleanMathDisplay(exactAns),
+        formattedResult: specRes.formattedResult || exactAns,
+        domainRestrictions: Array.isArray(specRes.domainRestrictions) ? specRes.domainRestrictions : [],
+        derivationSteps: Array.isArray(specRes.derivationSteps) ? specRes.derivationSteps : [],
+        summary: `${op}: ${specRes.formattedResult || exactAns}`
+      });
+    }
+  }
+
+  // 3. Preflight Deterministic Facts (Bayes, Coterminal Angles, Kinematics, Statistics, Unit Conversions)
+  if (Array.isArray(preflightFacts) && preflightFacts.length > 0) {
+    for (const fact of preflightFacts) {
+      if (!fact || typeof fact !== 'object') continue;
+      if (fact.result === 'IMPOSSIBLE' || fact.result === 'UNDEFINED' || fact.result === 'DIV_BY_ZERO' || fact.result === 'AMBIGUOUS') continue;
+      const ans = fact.formattedAnswer || fact.exactResult || fact.result || fact.answer || fact.value;
+      if (isFiniteExactScalar(ans)) {
+        truthItems.push({
+          source: 'PREFLIGHT_FACTS',
+          kind: fact.type || fact.domain || 'DETERMINISTIC_FACT',
+          expression: fact.expression || fact.label || userPrompt,
+          exactAnswer: String(ans),
+          exactLatex: String(ans),
+          derivationSteps: Array.isArray(fact.steps) ? fact.steps : (fact.explanation ? [fact.explanation] : []),
+          summary: fact.summary || fact.explanation || `${fact.type || 'Result'} = ${ans}`
+        });
+      }
+    }
+  }
+
+  // 4. Verifier-Proven Ground Truth from Disproven Claims ("Prove Wrong -> Produce Right")
+  const pairs = [];
+  if (Array.isArray(invalidClaims) && invalidClaims.length > 0) {
+    for (const item of invalidClaims) {
+      if (item && item.verification) {
+        pairs.push({ claim: item.claim || {}, verification: item.verification });
+      }
+    }
+  } else if (Array.isArray(verificationResults) && verificationResults.length > 0) {
+    for (let i = 0; i < verificationResults.length; i++) {
+      const v = verificationResults[i];
+      if (v && v.verified === false) {
+        pairs.push({ claim: (Array.isArray(claims) && claims[i]) ? claims[i] : {}, verification: v });
+      }
+    }
+  }
+
+  for (const { claim, verification } of pairs) {
+    if (!verification || typeof verification !== 'object') continue;
+    // Skip genuine impossibility / domain violation / undefined / unknown errors — those belong to fail-closed safety!
+    const status = String(verification.status || '').toUpperCase();
+    const errType = String(verification.error_type || '').toUpperCase();
+    if (
+      status === 'UNKNOWN' ||
+      status === 'ABORTED' ||
+      status === 'ERROR' ||
+      status === 'DIVISION_BY_ZERO' ||
+      status === 'DOMAIN_ERROR' ||
+      status === 'MATHEMATICAL_UNDEFINED' ||
+      status === 'UNDERFLOW_ERROR' ||
+      errType === 'MATHEMATICAL_UNDEFINED' ||
+      errType === 'DOMAIN_VIOLATION' ||
+      errType === 'NON_FINITE_RESULT' ||
+      errType === 'FLOATING_POINT_UNDERFLOW' ||
+      errType === 'PROMPT_CLAIM_FIDELITY_MISMATCH'
+    ) {
+      continue;
+    }
+
+    const cData = claim.data || {};
+
+    // 4a. Derivative disproven with exact actual_derivative
+    if (verification.actual_derivative && (status === 'INCORRECT_DERIVATIVE' || errType === 'INCORRECT_DERIVATIVE')) {
+      const expr = cData.expression || cData.function || '';
+      const variable = cData.variable || 'x';
+      const order = verification.order || cData.order || 1;
+      const rawDeriv = String(verification.actual_derivative).trim();
+      const latexDeriv = verification.actual_derivative_latex || toCleanMathDisplay(rawDeriv);
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'DERIVATIVE',
+        expression: expr,
+        variable,
+        order,
+        exactAnswer: rawDeriv,
+        exactLatex: latexDeriv,
+        summary: `Exact ${order === 2 ? 'second ' : ''}derivative of ${expr} with respect to ${variable} is ${rawDeriv}`
+      });
+      continue;
+    }
+
+    // 4b. Integral / Antiderivative disproven with exact actual_integral (or omitted + C on valid antiderivative!)
+    if (verification.actual_integral && (status === 'INCORRECT_INTEGRAL' || errType === 'INCORRECT_INTEGRAL')) {
+      const integrand = cData.integrand || cData.expression || cData.function || '';
+      const variable = cData.variable || 'x';
+      const rawInt = String(verification.actual_integral).trim();
+      const latexInt = verification.actual_integral_latex || toCleanMathDisplay(rawInt);
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'INTEGRAL',
+        expression: integrand,
+        variable,
+        exactAnswer: rawInt,
+        exactLatex: latexInt,
+        summary: `Exact indefinite integral of ${integrand} d${variable} is ${rawInt}`
+      });
+      continue;
+    }
+    if (status === 'MISSING_INTEGRATION_CONSTANT' && cData.proposed_antiderivative) {
+      const integrand = cData.integrand || cData.expression || '';
+      const variable = cData.variable || 'x';
+      const fixedAnti = `${String(cData.proposed_antiderivative).trim()} + C`;
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'INTEGRAL',
+        expression: integrand,
+        variable,
+        exactAnswer: fixedAnti,
+        exactLatex: toCleanMathDisplay(fixedAnti),
+        summary: `Indefinite integral of ${integrand} d${variable} is ${fixedAnti} (including constant of integration + C)`
+      });
+      continue;
+    }
+
+    // 4c. Limit disproven with exact actual_limit
+    if (verification.actual_limit !== undefined && verification.actual_limit !== null &&
+        (status === 'INCORRECT_LIMIT' || errType === 'INCORRECT_LIMIT' || errType === 'LIMIT_DOES_NOT_EXIST')) {
+      const expr = cData.expression || cData.function || '';
+      const variable = cData.variable || 'x';
+      const target = cData.target ?? cData.point ?? cData.approaches ?? '';
+      const rawLim = String(verification.actual_limit).trim();
+      const latexLim = verification.actual_limit_latex || (rawLim === 'DNE' ? '\\text{Does Not Exist (DNE)}' : toCleanMathDisplay(rawLim));
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'LIMIT',
+        expression: expr,
+        variable,
+        target: String(target),
+        exactAnswer: rawLim,
+        exactLatex: latexLim,
+        summary: `Exact limit lim_{${variable} -> ${target}} [${expr}] = ${rawLim}`
+      });
+      continue;
+    }
+
+    // 4d. Improper integral closed form disproven with exact correct_closed_form
+    if (verification.correct_closed_form) {
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'IMPROPER_INTEGRAL',
+        expression: cData.expression || userPrompt,
+        exactAnswer: String(verification.correct_closed_form),
+        exactLatex: toCleanMathDisplay(verification.correct_closed_form),
+        domainRestrictions: verification.correct_domain ? [verification.correct_domain] : [],
+        summary: `Exact closed form is ${verification.correct_closed_form}${verification.correct_domain ? ` for ${verification.correct_domain}` : ''}`
+      });
+      continue;
+    }
+
+    // 4e. Equation solution set disproven with exact true_solutions
+    if (Array.isArray(verification.true_solutions) && verification.true_solutions.length > 0) {
+      const eq = cData.equation || '';
+      const variable = cData.variable || 'x';
+      const solsStr = verification.true_solutions.map(s => String(s).trim()).join(', ');
+      const latexSols = verification.true_solutions.map(s => `${variable} = ${toCleanMathDisplay(s)}`).join(',\\; ');
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'EQUATION_SOLUTION',
+        expression: eq,
+        variable,
+        solutions: verification.true_solutions,
+        exactAnswer: solsStr,
+        exactLatex: latexSols,
+        summary: `Complete exact solution set for ${eq || 'the equation'}: ${variable} = ${solsStr}`
+      });
+      continue;
+    }
+
+    // 4f. Bound-variable substitution or function evaluation disproven with exact expected_value
+    if (isFiniteExactScalar(verification.expected_value) && (errType === 'SUBSTITUTION_VARIABLE_MISMATCH' || status === 'INCORRECT_SUBSTITUTION')) {
+      const valStr = formatCleanNumber(verification.expected_value);
+      const targetExpr = cData.target_expression || cData.expression || '';
+      const bindings = cData.bindings || {};
+      const bindStr = Object.entries(bindings).map(([k, v]) => `${k} = ${v}`).join(', ');
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'SUBSTITUTION',
+        expression: targetExpr,
+        bindings,
+        exactAnswer: valStr,
+        exactLatex: valStr,
+        summary: `Evaluating ${targetExpr}${bindStr ? ` at ${bindStr}` : ''} gives exactly ${valStr}`
+      });
+      continue;
+    }
+
+    // 4g. Probability Bayes posterior disproven with true_posterior
+    if (isFiniteExactScalar(verification.true_posterior)) {
+      const postStr = formatCleanNumber(verification.true_posterior);
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'PROBABILITY',
+        expression: userPrompt,
+        exactAnswer: postStr,
+        exactLatex: postStr,
+        summary: `Exact Bayes posterior probability is ${postStr} (${(Number(verification.true_posterior) * 100).toFixed(2)}%)`
+      });
+      continue;
+    }
+
+    // 4h. Physics kinematics time disproven with exact_time
+    if (isFiniteExactScalar(verification.exact_time)) {
+      const tStr = formatCleanNumber(verification.exact_time);
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'PHYSICS',
+        expression: userPrompt,
+        exactAnswer: `${tStr} s`,
+        exactLatex: `${tStr}\\text{ s}`,
+        summary: `Exact kinematic time is ${tStr} s`
+      });
+      continue;
+    }
+
+    // 4i. Exact arithmetic / trig numeric evaluation disproven with exact_value
+    // Guard: ensure the disproven arithmetic expression is genuinely grounded in the user's prompt
+    // (so an unrelated hallucinated scratch step like "1 + 1 = 999999" on a missing-info or word
+    // problem never hijacks the response).
+    if (isFiniteExactScalar(verification.exact_value)) {
+      const expr = cData.expression || claim.raw_match || '';
+      const promptStr = String(userPrompt || '');
+      const hasNonMathQuestion = /\bwhat\s+(?:is|are|was|were)\s+the\s+(?:color|colour|name|gender|mood|favorite|breed|brand|weather|flavor|taste)\b/i.test(promptStr);
+      if (hasNonMathQuestion) continue;
+
+      const exprNums = (String(expr).match(/\d+(?:\.\d+)?/g) || []);
+      const promptNumsArr = (promptStr.match(/\d+(?:\.\d+)?/g) || []);
+      const promptNums = new Set(promptNumsArr);
+      const distinctExprNums = [...new Set(exprNums)];
+      const normalizedPromptCompact = promptStr.replace(/\s+/g, '');
+      const normalizedExprCompact = String(expr).replace(/=.*$/, '').replace(/\s+/g, '');
+      const literalMatch = normalizedExprCompact.length >= 3 && normalizedPromptCompact.includes(normalizedExprCompact);
+
+      let isPromptGrounded = false;
+      if (literalMatch) {
+        isPromptGrounded = true;
+      } else if (promptNums.size > 0 && distinctExprNums.length > 0) {
+        const allExprFromPrompt = distinctExprNums.every(n => promptNums.has(n) || (cData.is_percent && n === '100'));
+        const coveredPromptNums = distinctExprNums.filter(n => promptNums.has(n)).length;
+        // Require all expression numbers to come from the prompt AND cover at least half of prompt's distinct numbers
+        // (or >= 2 distinct numbers for multi-number word problems)
+        const minCoverage = promptNums.size >= 2 ? Math.min(2, promptNums.size) : 1;
+        isPromptGrounded = allExprFromPrompt && coveredPromptNums >= minCoverage;
+      } else if (promptNums.size === 0 && /\b(?:sin|cos|tan|pi|sqrt|log|ln)\b/i.test(promptStr) && /\b(?:sin|cos|tan|pi|sqrt|log|ln)\b/i.test(String(expr))) {
+        isPromptGrounded = true;
+      }
+
+      if (!isPromptGrounded) continue;
+      const valStr = formatCleanNumber(verification.exact_value);
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'ARITHMETIC',
+        expression: expr,
+        isPercent: Boolean(cData.is_percent),
+        exactAnswer: valStr,
+        exactLatex: valStr,
+        summary: expr ? `${expr} = ${valStr}` : `Exact verified value is ${valStr}`
+      });
+      continue;
+    }
+
+    // 4j. Algebraic simplification disproven with simplified_lhs (only when prompt asks to simplify)
+    if (verification.simplified_lhs && /\b(?:simplify|reduce|rewrite|factor|expand)\b/i.test(userPrompt)) {
+      const rawSimp = String(verification.simplified_lhs).trim();
+      const latexSimp = verification.simplified_lhs_latex || toCleanMathDisplay(rawSimp);
+      truthItems.push({
+        source: 'VERIFIER_CAS',
+        kind: 'SIMPLIFICATION',
+        expression: cData.expr1 || userPrompt,
+        exactAnswer: rawSimp,
+        exactLatex: latexSimp,
+        domainRestrictions: Array.isArray(verification.domain_restrictions) ? verification.domain_restrictions : [],
+        summary: `Exact simplified form of ${cData.expr1 || 'the expression'} is ${rawSimp}`
+      });
+    }
+  }
+
+  return truthItems;
+}
+
+/**
+ * Formats proven ground truth items into an authoritative Truth-Guided Revision block
+ * so the LLM rewrites a fluent, correct explanation anchored to exact verified answers.
+ */
+function formatTruthForRevisionPrompt(truthItems = [], { tutorMode = false } = {}) {
+  if (!Array.isArray(truthItems) || truthItems.length === 0) return '';
+
+  const lines = [
+    '\n[PROVEN EXACT GROUND TRUTH FOR REVISION — USE THESE EXACT VALUES]:'
+  ];
+  for (const item of truthItems.slice(0, 4)) {
+    lines.push(`- (${item.kind}) ${item.summary}`);
+    if (Array.isArray(item.domainRestrictions) && item.domainRestrictions.length > 0) {
+      lines.push(`  * Required Domain Restrictions: ${item.domainRestrictions.join(', ')}`);
+    }
+  }
+  if (tutorMode) {
+    lines.push('- TUTOR MODE: Keep your revised guidance aligned 100% with the exact truth above without spoiling the final boxed answer unless the student requested the full solution.');
+  } else {
+    lines.push('- Anchor every algebraic step and the final \\boxed{...} answer directly to the exact verified truth above. Do NOT mention internal checkers or verifiers.');
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Constructs a clean, mathematically certified response directly from a proven
+ * Specialist CAS, Preflight Fact, or Verifier-Proven Ground Truth item when the
+ * LLM fails revision or truncates.
+ *
+ * Returns { content, source, title } or null if no certified response can be built safely.
+ */
+function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tutorMode = false } = {}) {
+  if (!Array.isArray(truthItems) || truthItems.length === 0) return null;
+
+  // Prefer Specialist CAS, then Preflight Facts, then Verifier CAS
+  const ordered = [
+    ...truthItems.filter(t => t.source === 'SPECIALIST_CAS'),
+    ...truthItems.filter(t => t.source === 'PREFLIGHT_FACTS'),
+    ...truthItems.filter(t => t.source === 'VERIFIER_CAS')
+  ];
+  const primary = ordered[0];
+  if (!primary) return null;
+
+  const lines = [];
+
+  // Format Specialist CAS verified solution cleanly
+  if (primary.source === 'SPECIALIST_CAS') {
+    const op = String(primary.kind || '').toUpperCase();
+    const expr = primary.expression || '';
+    const v = primary.variable || 'x';
+
+    if (tutorMode) {
+      lines.push(`Let's work through this step by step using the verified setup:`);
+      lines.push('');
+      if (op === 'DIFFERENTIATION') {
+        lines.push(`We need the ${primary.order === 2 ? 'second ' : ''}derivative of $${toCleanMathDisplay(expr)}$ with respect to $${v}$.`);
+        lines.push(`Apply the differentiation rules term by term (power, product, quotient, or chain rule as needed) and share your first step!`);
+      } else if (op === 'INTEGRATION') {
+        lines.push(`We need to integrate $${toCleanMathDisplay(expr)}$ with respect to $${v}$${primary.isDefinite ? ` from $${primary.lowerLimit}$ to $${primary.upperLimit}$` : ''}.`);
+        lines.push(`Start by identifying the antiderivative rule for each term and let me know what you get!`);
+      } else if (op === 'ROOT_SOLVING') {
+        lines.push(`Let's solve $${toCleanMathDisplay(expr)}$ for $${v}$.`);
+        lines.push(`Start by rearranging into standard form or factoring, and share your first algebraic step!`);
+      } else if (op === 'EXPRESSION_SIMPLIFICATION') {
+        lines.push(`Let's simplify $${toCleanMathDisplay(expr)}$${primary.domainRestrictions?.length ? ` (keeping track of the domain restrictions: ${primary.domainRestrictions.join(', ')})` : ''}.`);
+        lines.push(`What common factor, identity, or denominator step do you see first?`);
+      } else {
+        lines.push(`Let's set up the verified relationship for this ${primary.domain} problem and work through the first step together. What formula applies first?`);
+      }
+      return {
+        content: lines.join('\n'),
+        source: 'SPECIALIST_CAS_TUTOR_RECOVERY',
+        title: `Verified Guided Setup (${op})`
+      };
+    }
+
+    lines.push("Here's the verified step-by-step solution:");
+    lines.push('');
+    if (op === 'DIFFERENTIATION' && expr) {
+      const dOp = primary.order === 2 ? `\\frac{d^2}{d${v}^2}` : `\\frac{d}{d${v}}`;
+      lines.push(`$$${dOp}\\left[${toCleanMathDisplay(expr)}\\right] = ${primary.exactLatex}$$`);
+    } else if (op === 'INTEGRATION' && expr) {
+      const intSym = primary.isDefinite ? `\\int_{${primary.lowerLimit}}^{${primary.upperLimit}}` : '\\int';
+      const suffix = primary.isDefinite ? '' : (String(primary.exactLatex).includes('+ C') ? '' : ' + C');
+      lines.push(`$$${intSym} ${toCleanMathDisplay(expr)}\\, d${v} = ${primary.exactLatex}${suffix}$$`);
+    } else if (op === 'EXPRESSION_SIMPLIFICATION' && expr) {
+      lines.push(`$$${toCleanMathDisplay(expr)} = ${primary.exactLatex}$$`);
+      if (primary.domainRestrictions && primary.domainRestrictions.length > 0) {
+        lines.push('');
+        lines.push(`Domain restrictions: ${primary.domainRestrictions.map(r => `$${r.replace(/!=/g, '\\neq')}$`).join(' and ')}.`);
+      }
+    } else if (primary.derivationSteps && primary.derivationSteps.length > 0) {
+      for (const st of primary.derivationSteps) {
+        lines.push(`- ${st}`);
+      }
+    } else {
+      lines.push(`- ${primary.formattedResult || primary.exactAnswer}`);
+    }
+    lines.push('');
+    lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+
+    return {
+      content: lines.join('\n'),
+      source: 'SPECIALIST_CAS_RECOVERY',
+      title: `Verified ${primary.domain || 'Mathematical'} Solution (${op})`
+    };
+  }
+
+  // Format Preflight Deterministic Facts cleanly
+  if (primary.source === 'PREFLIGHT_FACTS') {
+    lines.push("Here's the verified calculation:");
+    lines.push('');
+    if (primary.derivationSteps && primary.derivationSteps.length > 0) {
+      for (const st of primary.derivationSteps) {
+        lines.push(`- ${st}`);
+      }
+      lines.push('');
+    } else {
+      lines.push(`- ${primary.summary}`);
+      lines.push('');
+    }
+    if (!tutorMode) {
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+    }
+    return {
+      content: lines.join('\n'),
+      source: 'PREFLIGHT_FACTS_RECOVERY',
+      title: `Verified Result (${primary.kind})`
+    };
+  }
+
+  // Format Verifier-Proven Ground Truth cleanly ("Prove Wrong -> Produce Right")
+  if (primary.source === 'VERIFIER_CAS') {
+    if (primary.kind === 'DERIVATIVE') {
+      const v = primary.variable || 'x';
+      const dOp = primary.order === 2 ? `\\frac{d^2}{d${v}^2}` : `\\frac{d}{d${v}}`;
+      lines.push("Here's the verified derivative:");
+      lines.push('');
+      if (primary.expression) {
+        lines.push(`$$${dOp}\\left[${toCleanMathDisplay(primary.expression)}\\right] = ${primary.exactLatex}$$`);
+        lines.push('');
+      }
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: 'Verified Derivative'
+      };
+    }
+
+    if (primary.kind === 'INTEGRAL') {
+      const v = primary.variable || 'x';
+      lines.push("Here's the verified antiderivative:");
+      lines.push('');
+      if (primary.expression) {
+        lines.push(`$$\\int ${toCleanMathDisplay(primary.expression)}\\, d${v} = ${primary.exactLatex}$$`);
+        lines.push('');
+      }
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: 'Verified Integral'
+      };
+    }
+
+    if (primary.kind === 'LIMIT') {
+      const v = primary.variable || 'x';
+      lines.push("Here's the verified limit:");
+      lines.push('');
+      if (primary.expression) {
+        lines.push(`$$\\lim_{${v} \\to ${primary.target}} ${toCleanMathDisplay(primary.expression)} = ${primary.exactLatex}$$`);
+        lines.push('');
+      }
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: 'Verified Limit'
+      };
+    }
+
+    if (primary.kind === 'EQUATION_SOLUTION') {
+      lines.push("Here's the complete verified solution set:");
+      lines.push('');
+      if (primary.expression) {
+        lines.push(`For $${toCleanMathDisplay(primary.expression)}$:`);
+        lines.push('');
+      }
+      lines.push(`$$${primary.exactLatex}$$`);
+      lines.push('');
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: 'Verified Equation Solution'
+      };
+    }
+
+    if (primary.kind === 'SUBSTITUTION') {
+      const bindStr = Object.entries(primary.bindings || {}).map(([k, v]) => `$${k} = ${v}$`).join(', ');
+      lines.push("Here's the verified substitution evaluation:");
+      lines.push('');
+      if (primary.expression) {
+        lines.push(`Substituting ${bindStr} into $${toCleanMathDisplay(primary.expression)}$ gives:`);
+        lines.push('');
+      }
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: 'Verified Substitution'
+      };
+    }
+
+    if (primary.kind === 'ARITHMETIC') {
+      const exprClean = String(primary.expression || '').replace(/=.*$/, '').trim();
+      lines.push("Here's the verified calculation:");
+      lines.push('');
+      if (exprClean) {
+        lines.push(`$$${toCleanMathDisplay(exprClean)} = ${primary.exactLatex}$$`);
+        lines.push('');
+      }
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: 'Verified Arithmetic Calculation'
+      };
+    }
+
+    if (primary.kind === 'PROBABILITY' || primary.kind === 'PHYSICS' || primary.kind === 'IMPROPER_INTEGRAL' || primary.kind === 'SIMPLIFICATION') {
+      lines.push("Here's the verified result:");
+      lines.push('');
+      lines.push(`- ${primary.summary}`);
+      if (primary.domainRestrictions && primary.domainRestrictions.length > 0) {
+        lines.push(`- Domain restrictions: ${primary.domainRestrictions.join(', ')}`);
+      }
+      lines.push('');
+      lines.push(`$$\\boxed{${primary.exactLatex}}$$`);
+      return {
+        content: lines.join('\n'),
+        source: 'VERIFIER_GROUND_TRUTH_RECOVERY',
+        title: `Verified ${primary.kind}`
+      };
+    }
+  }
+
+  return null;
+}
+
+module.exports = {
+  extractVerifiedGroundTruth,
+  formatTruthForRevisionPrompt,
+  buildCertifiedResponseFromTruth
+};

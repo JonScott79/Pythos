@@ -606,11 +606,23 @@ const MathJSVerifier = {
       }
 
       if (mismatchFound) {
+        let simp1Latex = simp1;
+        try {
+          simp1Latex = math.simplify(expr1)
+            .toTex({ implicit: 'hide' })
+            .replace(/~/g, ' ')
+            .replace(/(\d)\s*\\cdot\s*\{?\s*([a-zA-Z])/g, '$1$2')
+            .replace(/\{\s*([a-zA-Z])\s*\}/g, '$1')
+            .replace(/\s+/g, ' ')
+            .trim();
+        } catch (_) {}
         return {
           verified: false,
           engine: 'mathjs',
           status: 'NON_EQUIVALENT',
           error_type: 'NON_EQUIVALENT_EXPRESSIONS',
+          simplified_lhs: simp1,
+          simplified_lhs_latex: simp1Latex,
           details: `Expressions ${expr1Str} and ${expr2Str} are not algebraically equivalent.`
         };
       }
@@ -840,6 +852,43 @@ const MathJSVerifier = {
         }
       }
 
+      const formatExactRoot = (val) => {
+        if (!Number.isFinite(val)) return null;
+        const nearestInt = Math.round(val);
+        if (Math.abs(val - nearestInt) < 1e-9) return String(nearestInt);
+        // Check simple exact rational representation with denominator <= 100
+        for (let den = 2; den <= 100; den++) {
+          const num = Math.round(val * den);
+          if (Math.abs(val - num / den) < 1e-9) {
+            return `${num}/${den}`;
+          }
+        }
+        return String(parseFloat(val.toFixed(6)));
+      };
+
+      const computePolyTrueSolutions = () => {
+        if (!polyInfo) return null;
+        if (polyInfo.degree === 1 && Number.isFinite(polyInfo.root)) {
+          const r = formatExactRoot(polyInfo.root);
+          return r !== null ? [r] : null;
+        }
+        if (polyInfo.degree === 2) {
+          const { a, b, disc } = polyInfo;
+          if (!Number.isFinite(a) || Math.abs(a) < 1e-12 || disc < -1e-6) return null;
+          if (Math.abs(disc) < 1e-6) {
+            const r = formatExactRoot(-b / (2 * a));
+            return r !== null ? [r] : null;
+          }
+          const sqrtD = Math.sqrt(disc);
+          const roots = [(-b - sqrtD) / (2 * a), (-b + sqrtD) / (2 * a)].sort((x, y) => x - y);
+          const formatted = roots.map(formatExactRoot).filter(x => x !== null);
+          return formatted.length === 2 ? formatted : null;
+        }
+        return null;
+      };
+
+      const computedTrueSolutions = computePolyTrueSolutions();
+
       if (invalidRoots.length > 0) {
         return {
           verified: false,
@@ -847,6 +896,7 @@ const MathJSVerifier = {
           status: 'EXTRANEOUS_ROOT',
           error_type: 'EXTRANEOUS_ROOT',
           invalid_roots: invalidRoots,
+          ...(computedTrueSolutions ? { true_solutions: computedTrueSolutions } : {}),
           details: `Substitution failure: ${variable} = ${invalidRoots[0].solution} yields LHS=${invalidRoots[0].lhs}, RHS=${invalidRoots[0].rhs} (Mismatch).`
         };
       }
@@ -897,6 +947,7 @@ const MathJSVerifier = {
               status: 'INCOMPLETE_ROOT_SET',
               error_type: 'INCOMPLETE_ROOT_SET',
               valid_roots: uniqueValid,
+              ...(computedTrueSolutions ? { true_solutions: computedTrueSolutions } : {}),
               details: `Incomplete root set: Quadratic equation requires 2 distinct roots, but only ${uniqueValid.length} was provided [${uniqueValid.join(', ')}].`
             };
           }
@@ -906,6 +957,7 @@ const MathJSVerifier = {
               engine: 'mathjs',
               status: 'EXTRANEOUS_ROOT',
               error_type: 'EXTRANEOUS_ROOT',
+              ...(computedTrueSolutions ? { true_solutions: computedTrueSolutions } : {}),
               details: `Extraneous roots: Quadratic equation can have at most 2 roots, but ${uniqueValid.length} were provided.`
             };
           }
@@ -921,6 +973,7 @@ const MathJSVerifier = {
             engine: 'mathjs',
             status: 'EXTRANEOUS_ROOT',
             error_type: 'EXTRANEOUS_ROOT',
+            ...(computedTrueSolutions ? { true_solutions: computedTrueSolutions } : {}),
             details: `Linear equation can have only 1 root, but ${uniqueValid.length} were provided.`
           };
         }
@@ -1748,12 +1801,26 @@ const MathJSVerifier = {
         };
       }
 
+      let actualDerivLatex = computed.toString();
+      try {
+        actualDerivLatex = math.simplify(computed)
+          .toTex({ implicit: 'hide' })
+          .replace(/~/g, ' ')
+          .replace(/(\d)\s*\\cdot\s*\{\s*([a-zA-Z])\s*\}/g, '$1$2')
+          .replace(/(\d)\s*\\cdot\s*([a-zA-Z])/g, '$1$2')
+          .replace(/\{\s*([a-zA-Z])\s*\}/g, '$1')
+          .replace(/\s*([+-])\s*/g, ' $1 ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      } catch (_) {}
+
       return {
         verified: false,
         engine: "mathjs",
         status: "INCORRECT_DERIVATIVE",
         error_type: "INCORRECT_DERIVATIVE",
         actual_derivative: computed.toString(),
+        actual_derivative_latex: actualDerivLatex,
         proposed_derivative: cleanProposed,
         details: `Actual derivative d/d${varStr}[${cleanExpr}] is ${computed.toString()}, not ${cleanProposed}`
       };

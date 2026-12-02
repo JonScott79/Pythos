@@ -3209,8 +3209,11 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         : constructSafeVerifiedResponse({
             userPrompt: lastUserMsg?.content || '',
             preflightToolResult,
+            specialistEval,
+            preflightFacts,
             activeProblemState,
-            messages: req.body?.messages || []
+            messages: req.body?.messages || [],
+            tutorMode
           });
       if (safeRecovery && safeRecovery.content) {
         console.log(`[DELIVERY GATE] Upstream LLMs in cooldown, but Pythos possesses trusted verified solution from ${safeRecovery.source} (${safeRecovery.title}). Delivering verified truth directly!`);
@@ -3308,8 +3311,11 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           : constructSafeVerifiedResponse({
               userPrompt: lastUserMsg?.content || '',
               preflightToolResult,
+              specialistEval,
+              preflightFacts,
               activeProblemState,
-              messages: req.body?.messages || []
+              messages: req.body?.messages || [],
+              tutorMode
             });
 
         if (safeRecovery && safeRecovery.content) {
@@ -3644,12 +3650,29 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         const domainRevisionNote = hasDomainMismatch
           ? '\nIMPORTANT: One or more rational/trigonometric simplification steps cancelled a denominator without stating its domain restrictions. In your revised solution, you MUST explicitly state the required domain exclusions on a dedicated line using parenthesized notation (for example: "Domain restrictions: $\\sin(x) \\neq 0$ and $\\cos(x) \\neq 0$" or "Domain restrictions: $\\cos(x) \\neq 1$ and $\\sin(x) \\neq 1$").'
           : '';
+        // Truth-Guided Revision: Harvest any exact proven ground truth from ProblemModel, specialistAssist,
+        // preflightFacts, or the verifier's own disproof payloads ("Prove Wrong -> Produce Right").
+        let provenTruthRevisionNote = '';
+        try {
+          const { extractVerifiedGroundTruth, formatTruthForRevisionPrompt } = require('./verifiedTruthSynthesizer');
+          const provenTruthItems = extractVerifiedGroundTruth({
+            userPrompt: effectiveVerificationPrompt,
+            activeProblemModel,
+            specialistEval,
+            preflightToolResult,
+            preflightFacts,
+            invalidClaims,
+            claims,
+            verificationResults
+          });
+          provenTruthRevisionNote = formatTruthForRevisionPrompt(provenTruthItems, { tutorMode });
+        } catch (_) {}
         const revisionPrompt = [
           ...preparedMessages,
           { role: 'assistant', content: finalContent },
           {
             role: 'user',
-            content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n')}${domainRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
+            content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n')}${domainRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
           }
         ];
 
@@ -3869,9 +3892,13 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           safeRecovery = constructSafeVerifiedResponse({
             userPrompt: lastUserMsg?.content || '',
             preflightToolResult,
+            specialistEval,
+            preflightFacts,
             activeProblemState,
             messages: req.body.messages,
-            verificationResults: uncorrectedInvalidClaims,
+            claims,
+            verificationResults,
+            invalidClaims: uncorrectedInvalidClaims,
             tutorMode
           });
         } catch (recoverErr) {
@@ -4252,8 +4279,11 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       safeFallback = constructSafeVerifiedResponse({
         userPrompt: lastUserMsg?.content || '',
         preflightToolResult,
+        specialistEval,
+        preflightFacts,
         activeProblemState,
-        messages: req.body?.messages || []
+        messages: req.body?.messages || [],
+        tutorMode
       });
     } catch (safeErr) {
       console.error('[PYTHOS API] Error constructing safe response in error handler:', safeErr.message);

@@ -976,6 +976,7 @@ async function runCampaign() {
     'test/test-final-architectural-qualification.js',
     'test/test-conversational-intent-routing.js',
     'test/test-problem-model-and-challenge-audit.js',
+    'test/test-truth-first-recovery.js',
     'test/runner.js'
   ];
   const childSuiteResults = [];
