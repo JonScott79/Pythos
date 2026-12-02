@@ -200,7 +200,9 @@ function parseSolutionNumbers(rawStr) {
   const results = [];
   let s = rawStr
     .replace(/^\\boxed\{([\s\S]*)\}$/, '$1')
-    .replace(/\b[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈)/g, ' ')
+    .replace(/\b[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈|\\in\b|∈)/g, ' ')
+    .replace(/\\(?:left|right)\s*\\?\{|\\(?:left|right)\s*\\?\}/g, ' ')
+    .replace(/\\\{|\\\}/g, ' ')
     .replace(/\\[,;!]|\\quad|\\qquad/g, ' ')
     .trim();
 
@@ -1633,10 +1635,12 @@ function extractClaims(text, userPrompt = '') {
         if (isNoSolutionBox(bm.content)) return null;
         const rawBoxed = cleanLatexUnits(bm.content);
         const strippedRootAssigns = rawBoxed
-          .replace(/\b[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈)/g, '')
+          .replace(/\b[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈|\\in\b|∈)/g, '')
+          .replace(/\\(?:left|right)\s*\\?\{|\\(?:left|right)\s*\\?\}/g, ' ')
+          .replace(/\\\{|\\\}/g, ' ')
           .replace(/\b(?:or|and)\b/gi, ' ');
         const hasUnboundVar = new RegExp(`\\b${v}\\b`).test(strippedRootAssigns);
-        const hasExplicitBoxedVarAssign = /^[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈)/.test(rawBoxed.trim());
+        const hasExplicitBoxedVarAssign = /^[a-zA-Z](?:_\{?\d+\}?)?\s*(?:=|\\approx|≈|\\in\b|∈)/.test(rawBoxed.trim());
         const isFollowUpSubstitutionOrSeqPrompt =
           !hasExplicitBoxedVarAssign &&
           (/\b(?:substitute|plug\b[^.?!]*\binto|evaluate)\b|\.\s+Then\s+(?:subtract|add|multiply|divide|plus|minus|times)\b/i.test(cleanPromptForEq));
@@ -2265,6 +2269,63 @@ function extractClaims(text, userPrompt = '') {
             });
             if (satisfiesSomeBranchRoot) {
               continue;
+            }
+          }
+        }
+      }
+
+      // Piecewise absolute-value case definition inside a "Solve |...| = ..." prompt:
+      // e.g. "|2x - 3| = 2x - 3" (Case 1: 2x - 3 >= 0) and "|2x - 3| = -(2x - 3)" (Case 2: 2x - 3 < 0)
+      // are conditional piecewise branches, NOT universal identities! (Never applies to Simplify/Identity prompts!)
+      const isSolveAbsPrompt = !isIdentityPrompt && promptStr && /\bsolve\b/i.test(promptStr) && (promptStr.includes('|') || /\babs\s*\(/i.test(promptStr));
+      if (isSolveAbsPrompt && /\babs\s*\(/i.test(normLhs)) {
+        const absInnerMatch = normLhs.match(/^abs\(([\s\S]+)\)$/);
+        if (absInnerMatch) {
+          const innerExpr = absInnerMatch[1];
+          const posEq = mathjsVerifier.verifySymbolicEquivalence({ expr1: innerExpr, expr2: normRhs, variables: [lhsVarList[0]] });
+          const negEq = mathjsVerifier.verifySymbolicEquivalence({ expr1: `-(${innerExpr})`, expr2: normRhs, variables: [lhsVarList[0]] });
+          if ((posEq && posEq.verified === true) || (negEq && negEq.verified === true)) {
+            continue;
+          }
+        }
+      }
+
+      // Guided / Socratic Solve-prompt conditional equation check (when no final equation_solution claim was emitted yet):
+      // Inside a "Solve <eq>" prompt, if a standalone 2-part equation (e.g. "2x-3 = x+1", "-2x+3 = x+1", "2x+3 = x^2")
+      // is non-equivalent universally, check whether any root of this conditional equation satisfies the prompt equation!
+      // Valid branch/superset equations share a root with the prompt equation; genuine algebra blunders (e.g. 2(x+3)=2x+3) do NOT.
+      if (solvedEqClaimsForVar.length === 0 && !blockInlineCondition && !isIdentityPrompt && parts.length === 2 && lhsVars.size === 1 && promptStr && /\bsolve\b/i.test(promptStr) && promptStr.includes('=')) {
+        const promptEqForCond = extractPromptEqRaw(promptStr);
+        const cleanedPromptEq = promptEqForCond ? cleanAndNormalizeEquation(promptEqForCond) : null;
+        if (cleanedPromptEq && cleanedPromptEq.variable.toLowerCase() === lhsVarList[0].toLowerCase()) {
+          const candidateStepEq = `${normLhs} = ${normRhs}`;
+          const stepEqvCheck = mathjsVerifier.verifySymbolicEquivalence({ expr1: normLhs, expr2: normRhs, variables: [lhsVarList[0]] });
+          if (stepEqvCheck && (stepEqvCheck.status === 'NON_EQUIVALENT' || stepEqvCheck.status === 'UNKNOWN')) {
+            // Probe candidateStepEq's root(s) via mathjs polynomial solver (probing with a dummy value surfaces true_solutions for linear/quadratic!)
+            const probeStep = mathjsVerifier.verifyEquationSolution({
+              equation: candidateStepEq,
+              variable: lhsVarList[0],
+              proposed_solutions: [0.123456789],
+              userPrompt: promptStr
+            });
+            const stepRoots = Array.isArray(probeStep?.true_solutions) ? probeStep.true_solutions : [];
+            if (stepRoots.length > 0) {
+              const sharesRootWithPrompt = stepRoots.some(sr => {
+                const chk = mathjsVerifier.verifyEquationSolution({
+                  equation: cleanedPromptEq.equation,
+                  variable: lhsVarList[0],
+                  proposed_solutions: [sr],
+                  userPrompt: promptStr
+                });
+                return chk && (
+                  chk.verified === true ||
+                  chk.status === 'INCOMPLETE_ROOT_SET' ||
+                  (Array.isArray(chk.valid_roots) && chk.valid_roots.length > 0 && (!chk.invalid_roots || chk.invalid_roots.length === 0))
+                );
+              });
+              if (sharesRootWithPrompt) {
+                continue;
+              }
             }
           }
         }

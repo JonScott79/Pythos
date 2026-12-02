@@ -530,10 +530,20 @@ function extractRootSolvingTask(cleanText) {
 
   const hasTrig = /\b(sin|cos|tan|csc|sec|cot)\s*\(/i.test(normalized);
   const hasHighDegPoly = /\^[2-9]|\*\*[2-9]/.test(normalized);
-  if (!hasTrig && !hasHighDegPoly) return null;
+  const hasNonPoly = /\b(?:sqrt|log|ln|abs)\s*\(/i.test(normalized) || normalized.includes('|');
+  if (!hasTrig && !hasHighDegPoly && !hasNonPoly) return null;
+
+  // Extract optional bounded interval (e.g. "on [0, 2\pi)", "in [0, 2pi]", "for x \in (0, pi)")
+  const unwrappedForInt = normalizedInput
+    .replace(/\\left|\\right/g, '')
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+    .replace(/\$/g, ' ');
+  const intMatch = unwrappedForInt.match(/(?:\bon\b|\bin\b|\\in\b|∈)\s*([(\[]\s*[^,\)\]]+\s*,\s*[^,\)\]]+\s*[)\]])/i);
+  const interval = intMatch ? intMatch[1].replace(/\\pi\b|π/g, 'pi').trim() : null;
 
   // Detect primary variable (strip function names first)
-  const strippedFns = normalized.replace(/\b(sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|asin|acos|atan|sqrt|log|ln|exp)\b/gi, '');
+  const strippedFns = normalized.replace(/\b(sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|asin|acos|atan|sqrt|log|ln|exp|abs|pi)\b/gi, '');
   const varMatches = strippedFns.match(/(?<![a-zA-Z])([a-zA-Z])(?![a-zA-Z])/g) || [];
   const filteredVars = varMatches.filter(v => !['e', 'i', 'k', 'n'].includes(v));
   const variable = filteredVars[0] || (varMatches[0] || 'x');
@@ -542,7 +552,8 @@ function extractRootSolvingTask(cleanText) {
     domain: 'algebra',
     operation: 'ROOT_SOLVING',
     equation: normalized,
-    variable
+    variable,
+    ...(interval ? { interval } : {})
   };
 }
 
@@ -608,6 +619,7 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
   if (task.domain === 'algebra' && task.operation === 'ROOT_SOLVING') {
     return await rootSolver.solveEquationRoots(task.equation, {
       variable: task.variable,
+      ...(task.interval ? { interval: task.interval } : {}),
       timeoutMs
     });
   }

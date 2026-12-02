@@ -21,7 +21,7 @@
 
 function toCleanMathDisplay(str) {
   if (str === null || str === undefined) return '';
-  return String(str)
+  let s = String(str)
     .replace(/\*\*/g, '^')
     .replace(/(\d)\s*\*\s*([a-zA-Z(])/g, '$1$2')
     .replace(/([a-zA-Z0-9)])\s*\*\s*\(/g, '$1(')
@@ -29,6 +29,10 @@ function toCleanMathDisplay(str) {
     .replace(/\blog\s*\(/g, '\\ln(')
     .replace(/\s*\^\s*/g, '^')
     .trim();
+  while (/\bAbs\(([^()]+)\)/.test(s)) {
+    s = s.replace(/\bAbs\(([^()]+)\)/g, '|$1|');
+  }
+  return s;
 }
 
 function isFiniteExactScalar(val) {

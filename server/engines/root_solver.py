@@ -156,13 +156,116 @@ def solve_equation_roots(payload: dict) -> dict:
     try:
         validate_payload_strings(payload)
         norm = _normalize_equation_str(eq_raw)
+        # Convert |expr| absolute value bars cleanly to Abs(expr)
+        while '|' in norm:
+            next_norm = re.sub(r'\|\s*([^|]*?[a-zA-Z0-9_)][^|]*?)(?<![+\-*/^,(])\s*\|', r'Abs(\1)', norm, count=1)
+            if next_norm == norm:
+                break
+            norm = next_norm
         lhs_s, rhs_s = norm.split("=", 1)
         x = sp.Symbol(var_name, real=True)
-        diff_expr = sp.simplify(safe_sympify(lhs_s, locals={var_name: x}) - safe_sympify(rhs_s, locals={var_name: x}))
+        local_map = {var_name: x, "pi": sp.pi, "e": sp.E, "ln": sp.log, "log": sp.log, "Abs": sp.Abs, "abs": sp.Abs}
+        lhs_expr = safe_sympify(lhs_s, locals=local_map)
+        rhs_expr = safe_sympify(rhs_s, locals=local_map)
+        diff_expr = sp.simplify(lhs_expr - rhs_expr)
     except UnsafeMathExpressionError as sec_err:
         return {"status": "FAILED", "error": f"UNSAFE_EXPRESSION: {sec_err}"}
     except Exception as e:
         return {"status": "FAILED", "error": f"Parse error: {e}"}
+
+    # Parse optional bounded real interval (e.g. "[0, 2*pi)", "(0, pi]")
+    bounded_interval = None
+    raw_interval = payload.get("interval")
+    if raw_interval and isinstance(raw_interval, str):
+        m_iv = re.match(r'^\s*([(\[])\s*([^,]+)\s*,\s*([^)\]]+)\s*([)\]])\s*$', raw_interval.strip())
+        if m_iv:
+            try:
+                a_s = re.sub(r'(?<![a-zA-Z_.])(\d+)\s*([a-zA-Z(])', r'\1*\2', m_iv.group(2).strip().replace('^', '**'))
+                b_s = re.sub(r'(?<![a-zA-Z_.])(\d+)\s*([a-zA-Z(])', r'\1*\2', m_iv.group(3).strip().replace('^', '**'))
+                a_sym = safe_sympify(a_s, locals={"pi": sp.pi, "e": sp.E})
+                b_sym = safe_sympify(b_s, locals={"pi": sp.pi, "e": sp.E})
+                if float(sp.N(a_sym, 15)) < float(sp.N(b_sym, 15)):
+                    bounded_interval = sp.Interval(a_sym, b_sym, left_open=(m_iv.group(1) == '('), right_open=(m_iv.group(4) == ')'))
+            except Exception:
+                bounded_interval = None
+
+    # 1a. General SymPy Solveset for bounded-interval trig, radical, logarithmic, and absolute-value equations
+    is_non_poly_or_bounded_trig = (
+        (bounded_interval is not None and diff_expr.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot)) or
+        diff_expr.has(sp.log, sp.Abs) or
+        any(isinstance(n, sp.Pow) and isinstance(n.exp, sp.Rational) and n.exp.q % 2 == 0 and n.base.has(x) for n in sp.preorder_traversal(diff_expr))
+    )
+    if is_non_poly_or_bounded_trig:
+        try:
+            dom = bounded_interval if bounded_interval is not None else sp.S.Reals
+            sol_candidates = []
+            ss = sp.solveset(sp.Eq(lhs_expr, rhs_expr), x, domain=dom)
+            if isinstance(ss, sp.FiniteSet):
+                sol_candidates = list(ss)
+            elif not diff_expr.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot):
+                sol_candidates = sp.solve(sp.Eq(lhs_expr, rhs_expr), x)
+
+            # Collect unsimplified real-domain constraints (denominators, logs, even roots)
+            raw_dens_g = _extract_raw_denominators(lhs_s, x) + _extract_raw_denominators(rhs_s, x)
+            raw_logs_g = []
+            raw_sqrts_g = []
+            for side_txt in (lhs_s, rhs_s):
+                try:
+                    raw_node = safe_sympify(side_txt, locals=local_map, evaluate=False)
+                    for atom in sp.preorder_traversal(raw_node):
+                        if isinstance(atom, sp.log) and len(atom.args) == 1 and atom.args[0].has(x):
+                            raw_logs_g.append(atom.args[0])
+                        elif isinstance(atom, sp.Pow) and isinstance(atom.exp, sp.Rational) and atom.exp.q % 2 == 0 and atom.base.has(x):
+                            raw_sqrts_g.append(atom.base)
+                except Exception:
+                    pass
+
+            valid_syms = []
+            valid_vals = []
+            for sc in sol_candidates:
+                try:
+                    c_v = complex(sp.N(sc, 25))
+                    if not (math.isfinite(c_v.real) and math.isfinite(c_v.imag)) or abs(c_v.imag) > 1e-10:
+                        continue
+                    rv = c_v.real
+                    if bounded_interval is not None:
+                        af = float(sp.N(bounded_interval.start, 25))
+                        bf = float(sp.N(bounded_interval.end, 25))
+                        if (rv <= af + 1e-9 if bounded_interval.left_open else rv < af - 1e-9):
+                            continue
+                        if (rv >= bf - 1e-9 if bounded_interval.right_open else rv > bf + 1e-9):
+                            continue
+                    if any(abs(complex(d.subs(x, sc).evalf(20))) < 1e-9 for d in raw_dens_g if d.has(x)):
+                        continue
+                    if any(abs(complex(sp.N(la.subs(x, sc), 20)).imag) > 1e-9 or complex(sp.N(la.subs(x, sc), 20)).real <= 1e-12 for la in raw_logs_g):
+                        continue
+                    if any(abs(complex(sp.N(sa.subs(x, sc), 20)).imag) > 1e-9 or complex(sp.N(sa.subs(x, sc), 20)).real < -1e-9 for sa in raw_sqrts_g):
+                        continue
+                    chk = complex(sp.N(lhs_expr.subs(x, sc) - rhs_expr.subs(x, sc), 25))
+                    if abs(chk) > 1e-7:
+                        continue
+                    if not any(abs(rv - prev) < 1e-9 for prev in valid_vals):
+                        valid_syms.append(sp.simplify(sc))
+                        valid_vals.append(rv)
+                except Exception:
+                    continue
+
+            paired = sorted(zip(valid_vals, valid_syms), key=lambda p: p[0])
+            valid_vals = [p[0] for p in paired]
+            valid_syms = [p[1] for p in paired]
+            if valid_syms or isinstance(ss, sp.FiniteSet) or ss is sp.EmptySet:
+                latex_sols = ",\\; ".join(f"{var_name} = {sp.latex(s)}" for s in valid_syms) if valid_syms else "\\text{No solution}"
+                return {
+                    "status": "VERIFIED",
+                    "operation": "EXACT_SYMBOLIC_ROOTS",
+                    "roots": [round(v, 8) for v in valid_vals],
+                    "symbolic_roots": [str(s) for s in valid_syms],
+                    "exactResult": ", ".join(str(s) for s in valid_syms) if valid_syms else "NO_REAL_SOLUTION",
+                    "latexResult": latex_sols,
+                    "formattedResult": ", ".join(f"{var_name} = {s}" for s in valid_syms) if valid_syms else "No real solution",
+                }
+        except Exception:
+            pass
 
     # 1. Try trigonometric substitution first
     trig_info = None

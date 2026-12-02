@@ -216,7 +216,7 @@ function pumpQueue() {
   }, task.timeoutMs);
 
   try {
-    proc.stdin.write(JSON.stringify({ equation: task.equation, variable: task.variable, _id: task.id }) + '\n');
+    proc.stdin.write(JSON.stringify({ equation: task.equation, variable: task.variable, ...(task.interval ? { interval: task.interval } : {}), _id: task.id }) + '\n');
   } catch (err) {
     activeTask = null;
     clearTimeout(task.timer);
@@ -237,8 +237,9 @@ function pumpQueue() {
  */
 function solveEquationRoots(equation, options = {}) {
   const variable = options.variable || 'x';
+  const interval = options.interval || null;
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 5000;
-  const cacheKey = `${variable}::${String(equation || '').trim()}`;
+  const cacheKey = `${variable}::${interval || ''}::${String(equation || '').trim()}`;
   if (rootCache.has(cacheKey)) {
     return Promise.resolve(rootCache.get(cacheKey));
   }
@@ -250,7 +251,7 @@ function solveEquationRoots(equation, options = {}) {
   }
 
   return new Promise((resolve) => {
-    taskQueue.push({ id: ++rootTaskCounter, equation, variable, timeoutMs, cacheKey, resolve, timer: null, settled: false });
+    taskQueue.push({ id: ++rootTaskCounter, equation, variable, interval, timeoutMs, cacheKey, resolve, timer: null, settled: false });
     pumpQueue();
   });
 }

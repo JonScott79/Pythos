@@ -2,9 +2,9 @@
 
 - **Branch:** `staging/trig-notation-diagnostics-fix`
 - **Production Master Commit:** `934fc8ba4265007b809fe02dc874c3dd153a0056`
-- **Started At:** `2026-12-02T17:33:42.617Z`
-- **Completed At:** `2026-12-02T17:34:49.880Z`
-- **Total Duration:** `67261.22 ms`
+- **Started At:** `2026-12-02T17:47:42.272Z`
+- **Completed At:** `2026-12-02T17:51:02.554Z`
+- **Total Duration:** `200278.79 ms`
 - **Certification Status:** **PASS**
 
 ## 1. Separated Confusion Matrix & Accuracy Metrics
@@ -45,7 +45,7 @@
 
 | Subsystem Boundary | Sample Count | Median (`p50`) | `p95` | Min | Max |
 |---|---|---|---|---|---|
-| **1. Canonical Parser & 20-Pt Numerical Dual-Oracle** | 25 | **0.16 ms** | **0.27 ms** | 0.08 ms | 0.87 ms |
-| **2. Deterministic CAS Solvers (`calculusEngine`, `geometryEngine`, `specialistAssist`)** | 9 | **40.13 ms** | **358.84 ms** | 0.16 ms | 358.84 ms |
-| **3. Independent Verification Pipeline (`verifyResponseClaims`)** | 534 | **2.97 ms** | **55.82 ms** | 0.01 ms | 1316.29 ms |
+| **1. Canonical Parser & 20-Pt Numerical Dual-Oracle** | 25 | **0.67 ms** | **1.39 ms** | 0.35 ms | 4.47 ms |
+| **2. Deterministic CAS Solvers (`calculusEngine`, `geometryEngine`, `specialistAssist`)** | 9 | **69.44 ms** | **901.27 ms** | 1.02 ms | 901.27 ms |
+| **3. Independent Verification Pipeline (`verifyResponseClaims`)** | 534 | **11.1 ms** | **138.21 ms** | 0.05 ms | 3153.18 ms |
 | **4. End-to-End Hosted LLM Response (`groq-text` / `openai/gpt-oss-120b`)** | 7 | **2170 ms** | **4445 ms** | 683 ms | 4445 ms |

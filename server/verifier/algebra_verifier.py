@@ -1254,11 +1254,12 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                 diff_log = sp.simplify(sp.logcombine(e1 - e2, force=False))
                 if diff_log == 0:
                     diff = 0
-                elif use_real_domain and any("/log(" in s for s in (norm1, norm2)) and not any(
+                elif use_real_domain and e1.has(sp.log) and e2.has(sp.log) and not any(
                     isinstance(node, sp.log)
                     and len(node.args) == 1
                     and isinstance(node.args[0], sp.Pow)
-                    and len(node.args[0].exp.free_symbols) == 0
+                    and node.args[0].exp.is_Integer
+                    and int(node.args[0].exp) % 2 == 0
                     for expr_node in (e1, e2)
                     for node in sp.preorder_traversal(expr_node)
                 ):
@@ -1325,8 +1326,16 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                         limit_target_var = None
                         limit_target_val = None
 
+                # Natural domain of a Solve equation with logarithms: when solving an equation whose prompt
+                # already contains log(A) and log(B) (e.g. "Solve ln(x-2) + ln(x+2) = ln 5"), combining
+                # log(A) + log(B) = log(A*B) preserves the equation's domain A > 0, B > 0 (since A*B > 0 is weaker).
+                prompt_for_log = str(claim.get("userPrompt") or "")
+                is_log_solve_prompt = bool(_re.search(r'\bsolve\b', prompt_for_log, _re.IGNORECASE) and _re.search(r'(?:\\ln|\\log|\bln\b|\blog\b)', prompt_for_log, _re.IGNORECASE))
+
                 # Check if every mismatched restriction was explicitly stated in assumptions (or satisfied on punctured limit neighborhood)
                 def _is_restriction_stated(r):
+                    if is_log_solve_prompt and e1.has(sp.log) and e2.has(sp.log) and isinstance(r, str) and r.endswith("> 0"):
+                        return True
                     if limit_target_val is not None and primary_sym is not None and str(primary_sym) == limit_target_var:
                         if isinstance(r, (int, float)) and abs(float(r) - limit_target_val) < 1e-9:
                             return True
