@@ -642,6 +642,7 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
 }
 
 module.exports = {
+  toCleanMathDisplay,
   extractVerifiedGroundTruth,
   formatTruthForRevisionPrompt,
   buildCertifiedResponseFromTruth

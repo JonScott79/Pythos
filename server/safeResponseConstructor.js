@@ -15,7 +15,7 @@
 
 const { parseTrigExpression } = require('./trigExpressionParser');
 const { analyzeDeterministicIntent, buildDeterministicResponse } = require('./deterministicRouter');
-const { extractVerifiedGroundTruth, buildCertifiedResponseFromTruth } = require('./verifiedTruthSynthesizer');
+const { toCleanMathDisplay, extractVerifiedGroundTruth, buildCertifiedResponseFromTruth } = require('./verifiedTruthSynthesizer');
 
 /**
  * Attempts to construct a safe, certified mathematical response from trusted
@@ -289,21 +289,51 @@ function constructSafeVerifiedResponse({
 
     // 2f. Preflight Specialist Calculus / Geometry
     if (preflightToolResult.tool === 'solve_calculus' || preflightToolResult.tool === 'solve_geometry') {
-      const { status, operation, expression, variable = 'x', result, formattedResult, derivationSteps = [] } = preflightToolResult;
+      const { status, operation, expression, variable = 'x', result, latexResult, formattedResult, derivationSteps = [] } = preflightToolResult;
       if (status !== 'VERIFIED' && status !== 'SUCCESS') {
         return null;
       }
-      const boxContent = result !== undefined && result !== null && String(result).trim() !== '' ? result : formattedResult;
-      if (!boxContent) return null;
-      const isDiffOp = preflightToolResult.tool === 'solve_calculus' && String(operation || '').toUpperCase().startsWith('DIFF') && expression;
-      const explicitFormulaLine = isDiffOp ? `$\\frac{d}{d${variable}}[${expression}] = ${boxContent}$` : null;
+      const rawBox = result !== undefined && result !== null && String(result).trim() !== '' ? result : formattedResult;
+      if (!rawBox) return null;
+      const cleanBox = latexResult ? String(latexResult).trim() : toCleanMathDisplay(rawBox);
+      const cleanExpr = expression ? toCleanMathDisplay(expression) : '';
+      const cleanStep = (s) => {
+        if (typeof s !== 'string') return String(s);
+        const colonIdx = s.indexOf(':');
+        if (colonIdx > 0 && !s.includes('$')) {
+          const label = s.slice(0, colonIdx).trim();
+          const mathPart = toCleanMathDisplay(s.slice(colonIdx + 1).trim());
+          return `**${label}:** $${mathPart}$`;
+        }
+        return toCleanMathDisplay(s);
+      };
+      if (tutorMode && preflightToolResult.tool === 'solve_calculus' && cleanExpr) {
+        const isInt = String(operation || '').toUpperCase().startsWith('INT');
+        return {
+          content: [
+            `Let's work through this step by step:`,
+            '',
+            isInt
+              ? `We need to integrate $${cleanExpr}$ with respect to $${variable}$.`
+              : `We need the derivative of $${cleanExpr}$ with respect to $${variable}$.`,
+            `Apply the term-by-term calculus rules and share your first step!`
+          ].join('\n'),
+          source: `TOOL_${preflightToolResult.tool.toUpperCase()}_TUTOR`,
+          title: `Verified Guided Setup (${operation})`
+        };
+      }
+      const isDiffOp = preflightToolResult.tool === 'solve_calculus' && String(operation || '').toUpperCase().startsWith('DIFF') && cleanExpr;
+      const isIntOp = preflightToolResult.tool === 'solve_calculus' && String(operation || '').toUpperCase().startsWith('INT') && cleanExpr;
+      const explicitFormulaLine = isDiffOp
+        ? `$$\\frac{d}{d${variable}}\\left[${cleanExpr}\\right] = ${cleanBox}$$`
+        : (isIntOp ? `$$\\int ${cleanExpr}\\, d${variable} = ${cleanBox}$$` : null);
       const lines = [
         "Here's the verified step-by-step solution:",
         '',
         ...(explicitFormulaLine ? [explicitFormulaLine, ''] : []),
-        ...(Array.isArray(derivationSteps) && derivationSteps.length > 0 ? derivationSteps.map(s => `- ${s}`) : []),
+        ...(Array.isArray(derivationSteps) && derivationSteps.length > 0 ? derivationSteps.map(s => `- ${cleanStep(s)}`) : []),
         '',
-        `$\\boxed{${boxContent}}$`
+        `$$\\boxed{${cleanBox}}$$`
       ];
 
       return {
