@@ -24,7 +24,9 @@ function toCleanMathDisplay(str) {
   return String(str)
     .replace(/\*\*/g, '^')
     .replace(/(\d)\s*\*\s*([a-zA-Z(])/g, '$1$2')
+    .replace(/([a-zA-Z0-9)])\s*\*\s*\(/g, '$1(')
     .replace(/\*/g, ' \\cdot ')
+    .replace(/\blog\s*\(/g, '\\ln(')
     .replace(/\s*\^\s*/g, '^')
     .trim();
 }

@@ -295,6 +295,24 @@ function constructSafeVerifiedResponse({
       }
       const rawBox = result !== undefined && result !== null && String(result).trim() !== '' ? result : formattedResult;
       if (!rawBox) return null;
+      if (/^NO_REAL_SOLUTION$/i.test(String(rawBox).trim())) {
+        const cleanEq = expression ? toCleanMathDisplay(expression) : '';
+        return {
+          content: [
+            "Here's the verified result:",
+            '',
+            cleanEq
+              ? `Checking the domain restrictions and original equation $${cleanEq}$ shows that no real value satisfies the equation (any algebraic candidate is excluded from the domain or extraneous).`
+              : `Checking the domain restrictions and original equation shows that no real value satisfies the equation.`,
+            '',
+            'Therefore, there is **no solution**.',
+            '',
+            `$$\\boxed{\\text{No solution}}$$`
+          ].join('\n'),
+          source: `TOOL_${preflightToolResult.tool.toUpperCase()}`,
+          title: 'Verified No Solution'
+        };
+      }
       const cleanBox = latexResult ? String(latexResult).trim() : toCleanMathDisplay(rawBox);
       const cleanExpr = expression ? toCleanMathDisplay(expression) : '';
       const cleanStep = (s) => {

@@ -2936,11 +2936,17 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     : { contextString: '' };
   const specialistContext = specialistEval?.contextString || '';
 
-  // Persistent Deterministic ProblemModel & Anti-Anchoring Challenge Self-Audit (survives ALL follow-up turns!)
+  // Persistent Deterministic ProblemModel & Anti-Anchoring Challenge Self-Audit (survives follow-up turns
+  // on the SAME problem, NEVER leaking onto a newly reset unrelated problem!)
   const { buildProblemModel, formatProblemModelContext } = require('./problemModeler');
+  const isSameActiveProblem = Boolean(
+    preEvalActiveState?.active &&
+    activeProblemState?.active &&
+    preEvalActiveState.active.initialUserPrompt === activeProblemState.active.initialUserPrompt
+  );
   const activeProblemModel =
     activeProblemState?.active?.problemModel ||
-    preEvalActiveState?.active?.problemModel ||
+    (isSameActiveProblem ? preEvalActiveState?.active?.problemModel : null) ||
     (effectiveProblemText ? buildProblemModel(effectiveProblemText) : null);
   if (activeProblemModel && activeProblemState?.active && !activeProblemState.active.problemModel) {
     activeProblemState.active.problemModel = activeProblemModel;
