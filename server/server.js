@@ -3963,7 +3963,11 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
     const hasUnresolvableFailure = gateDecision.hasHardVerificationFailure;
 
     if (hasUnresolvableFailure) {
-      console.warn(`[DELIVERY GATE] Candidate failed hard verification gate (invalid=${uncorrectedInvalidClaims.length}, contradictions=${internalContradictions.length}, fidelity=${promptFidelity.valid}, incomplete=${isCandidateIncomplete}, malformed=${Boolean(preDeliveryFormattingAnomaly?.isWeird)}). Attempting certified recovery before withholding...`);
+      const invalidSummary = uncorrectedInvalidClaims
+        .slice(0, 3)
+        .map(ic => `${ic.claim?.claim_type || 'unknown'}:${ic.verification?.status || 'INVALID'}[${String(ic.claim?.raw_match || '').slice(0, 60)}]`)
+        .join('; ');
+      console.warn(`[DELIVERY GATE] Candidate failed hard verification gate (invalid=${uncorrectedInvalidClaims.length}, contradictions=${internalContradictions.length}, fidelity=${promptFidelity.valid}, incomplete=${isCandidateIncomplete}, malformed=${Boolean(preDeliveryFormattingAnomaly?.isWeird)})${invalidSummary ? ` invalid=[${invalidSummary}]` : ''}${!promptFidelity.valid && promptFidelity.reason ? ` fidelityReason=${JSON.stringify(promptFidelity.reason)}` : ''}. Attempting certified recovery before withholding...`);
 
       const latestFormattingAnomaly = preDeliveryFormattingAnomaly?.isWeird
         ? preDeliveryFormattingAnomaly

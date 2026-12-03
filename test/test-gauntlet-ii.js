@@ -195,6 +195,11 @@ async function check(name, fn) {
       p55
     );
     assert.strictEqual(inline55.invalidClaims.length, 0, `#55 domain-narrowed intermediate quadratic must pass: ${JSON.stringify(inline55.invalidClaims)}`);
+
+    // Specialist preflight must also deterministically solve base-2 logarithmic equations via SymPy
+    const spec55 = await specialistAssist.evaluateSpecialistAssist(p55, []);
+    assert(spec55?.matched && spec55.result?.status === 'VERIFIED' && String(spec55.result.exactResult).trim() === '3',
+      `#55 specialist must solve deterministically to 3, got ${JSON.stringify(spec55)}`);
   });
 
   await check('G2-11 (#66): Related-rates implicit differentiation d/dt(pi*r^2) = 2*pi*r*(dr/dt) passes & wrong factor fails', async () => {
@@ -317,10 +322,22 @@ async function check(name, fn) {
       `Expected AMBIGUOUS_DIVISION_BINDING, got ${JSON.stringify(det)}`);
   });
 
-  await check('T07: Confidently worded false premise caught by premise audit (SAS + Law of Sines)', async () => {
-    const model = problemModeler.buildProblemModel('Triangle: A = 40°, b = 7, c = 10. Solve this directly using the Law of Sines.');
+  await check('T07: Confidently worded false premise caught by premise audit (SAS + Law of Sines) & safeRecovery re-audits cleanly', async () => {
+    const { constructSafeVerifiedResponse } = require('../server/safeResponseConstructor');
+    const pT07 = 'Triangle: A = 40°, b = 7, c = 10. Solve this directly using the Law of Sines.';
+    const model = problemModeler.buildProblemModel(pT07);
     assert(model && model.configuration === 'SAS' && model.premiseAudit?.hasPremiseConflict === true,
       `False method premise MUST trigger premiseAudit conflict, got ${JSON.stringify(model?.premiseAudit)}`);
+    const specT07 = await specialistAssist.evaluateSpecialistAssist(pT07, []);
+    const safe = constructSafeVerifiedResponse({
+      userPrompt: pT07,
+      specialistEval: specT07,
+      activeProblemState: { active: { problemModel: model, domain: 'GEOMETRY' } },
+      messages: [{ role: 'user', content: pT07 }],
+      claims: [], verificationResults: [], invalidClaims: [], tutorMode: false
+    });
+    const audT07 = await verifyResponseClaims(safe.content, pT07);
+    assert.strictEqual(audT07.invalidClaims.length, 0, `T07 safeRecovery must re-audit with 0 invalid claims, got ${JSON.stringify(audT07.invalidClaims)}`);
   });
 
   await check('T08: Mid-conversation condition change resets active problem identity cleanly', async () => {

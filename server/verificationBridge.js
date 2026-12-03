@@ -2006,12 +2006,16 @@ function extractClaims(text, userPrompt = '') {
         return [intent.eq1, intent.eq2];
       }
     } catch (_) {}
-    // Direct fallback: find 2 equations separated by comma/semicolon/"and" in prompt
+    // Direct fallback: find 2 genuine algebraic system equations (NOT bare single-variable parameter assignments like A = 40, b = 7!)
     const eqMatches = [...unwrapped.matchAll(/([-+]?(?:\d+(?:\.\d+)?)?\s*[a-zA-Z](?:\s*[-+]\s*(?:\d+(?:\.\d+)?)?\s*[a-zA-Z])*\s*=\s*[-+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?)/g)]
       .map(m => m[1].trim())
-      .filter((e, i, arr) => arr.indexOf(e) === i);
+      .filter((e, i, arr) => arr.indexOf(e) === i)
+      .filter(e => !/^\s*[a-zA-Z]\s*=\s*[-+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?\s*$/.test(e));
     if (eqMatches.length >= 2) {
-      return [eqMatches[0], eqMatches[1]];
+      const hasMultiVarEq = eqMatches.slice(0, 2).some(e => new Set((e.split('=')[0].match(/[a-zA-Z]/g) || [])).size >= 2);
+      if (hasMultiVarEq) {
+        return [eqMatches[0], eqMatches[1]];
+      }
     }
     return [];
   };
@@ -3148,9 +3152,10 @@ function extractClaims(text, userPrompt = '') {
       }
       if (isNaN(propVal)) {
         const unitSp = '(?:\\s|\\\\[,;! ]|~)*';
+        const velUnit = `(?:\\\\(?:text|mathrm)\\{\\s*)?(?:m\\s*(?:\\\\!)?\\/\\s*s(?!\\s*(?:\\}\\s*\\^|\\^|²))|m(?:\\s|\\\\(?:cdot|,|;))*s\\s*\\^\\s*\\{?-1\\}?)`;
         const vAssignM =
-          text.match(new RegExp(`\\bv(?:_f)?\\s*=(?:[^=\\n]*?=)*\\s*([-+]?\\d+(?:\\.\\d+)?)${unitSp}(?:\\\\(?:text|mathrm)\\{\\s*)?m\\/s(?!\\s*(?:\\}\\s*\\^|\\^|²))`, 'i')) ||
-          text.match(new RegExp(`\\bfinal\\s+velocity[^.\\n]*?(?:\\*\\*|\\$)?\\s*([-+]?\\d+(?:\\.\\d+)?)${unitSp}(?:\\\\(?:text|mathrm)\\{\\s*)?m\\/s(?!\\s*(?:\\}\\s*\\^|\\^|²))`, 'i'));
+          text.match(new RegExp(`\\bv(?:_\\{?f\\}?|\\(\\d+\\))?\\s*&?=(?:[\\s\\S]{0,220}?&?=)*\\s*([-+]?\\d+(?:\\.\\d+)?)${unitSp}${velUnit}`, 'i')) ||
+          text.match(new RegExp(`\\bfinal\\s+velocity[^.\\n]{0,120}?([-+]?\\d+(?:\\.\\d+)?)${unitSp}${velUnit}`, 'i'));
         if (vAssignM) propVal = parseFloat(vAssignM[1]);
       }
       if (!isNaN(a) && !isNaN(t) && !isNaN(propVal) && !claims.some(c => c.domain === 'physics' && c.claim_type === 'kinematics_velocity')) {

@@ -577,6 +577,7 @@ function normalizeEquationForRootSolver(rawEq) {
     s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
     s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
     s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
+    s = s.replace(/\\?log_\s*\{?(\d+(?:\.\d+)?)\}?\s*\(([^()]+)\)/g, '(log($2)/log($1))');
   }
   // Replace \sin^2 x, sin^2 x, \sin^{2}(x) -> (sin(x))^2
   s = s.replace(/\\?(sin|cos|tan|csc|sec|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*\(?\s*([a-zA-Z])\s*\)?/g, '($1($3))^$2');
