@@ -1,4 +1,77 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file governs the shared LANZAR Firebase project
+// (`lanzar-95ae3` default production database AND `pythos-staging`
+// Standard-edition staging database) across LANZAR Auth Hub, Threadline,
+// and Pythos. Rules are non-expiring and fail closed by default.
+//
+// Collection: admins/{uid}
+//   - active: bool (required) - Whether the administrator is active
+//   - Read: self only. Write: denied (managed out-of-band / Admin SDK).
+//
+// Collection: customers/{customerId} (Legacy LANZAR Auth Hub)
+//   - Read: owner (customerId == auth.uid) or active admin. Write: admin only.
+//
+// Collection: users/{userId} (Production multi-tenant profiles & Pythos)
+//   - accountId: string (optional) - Tenant account ID (Threadline/Auth Hub)
+//   - active: bool (optional) - Active status
+//   - Read: owner or active admin (contains PII; never broadly readable).
+//   - Write: admin only (prevents privilege/tenant tampering).
+//   Subcollections:
+//     - pythos_chats/{chatId} & pythos_chats_staging/{chatId}:
+//         - title: string (required, 1..300 chars, non-blank)
+//         - messages: list (required, <= 500 items; elements are maps)
+//         - timestamp: timestamp | string (optional, string <= 64 chars)
+//         - updatedAt: timestamp | string (optional, string <= 64 chars)
+//         - isTest: bool (optional)
+//         - testArtifact: bool (optional)
+//         - Read: owner or admin. Create/Update: owner + isValidChatDoc().
+//         - Delete: owner only.
+//     - pythos_memory/{document=**} & pythos_memory_staging/{document=**}:
+//         - Read: owner or admin. Write: denied (Admin SDK only; covers extraction_queue).
+//     - pythos_learning/{document=**} & pythos_learning_staging/{document=**}:
+//         - Read: owner or admin. Write: denied (Admin SDK only).
+//
+// Collection: users_staging/{userId} (Staging identity & Pythos staging namespace)
+//   - Read: owner or active admin. Write: admin only.
+//   Subcollections:
+//     - pythos_chats_staging/{chatId}: same strict schema & ownership as pythos_chats.
+//     - pythos_memory_staging/{document=**}: Read owner/admin; Write denied.
+//     - pythos_learning_staging/{document=**}: Read owner/admin; Write denied.
+//
+// Collection: accounts/{accountId} (+ locations/{locationId}, assets/{assetId})
+//   - Read: active tenant member (belongsToAccount) or admin. Write: admin only.
+//
+// Collection: counters/{serviceId} (LANZAR / Threadline service counters)
+//   - nextNumber: int (required) - Monotonic service ticket counter
+//   - Read: authenticated users. Update: admin or atomic +1 increment on nextNumber only.
+//   - Create/Delete: admin only.
+//
+// Collection: tickets/{ticketId} (LANZAR / Threadline support tickets)
+//   - authUid: string (required, == request.auth.uid on client create)
+//   - customerId: string (required, == request.auth.uid on client create)
+//   - status: string (required, == 'PENDING' on client create)
+//   - history: list (required, size == 0 on client create)
+//   - Read: owner (resource.data.authUid == auth.uid) or admin.
+//   - Create: admin or validated owner. Update: admin only. Delete: denied.
+//
+// Collection: learning_data/{document=**} (Legacy top-level)
+//   - Read/Write: denied (all learning data is scoped under users/{uid}/pythos_learning*).
+//
+// Collection: pythos/{anchor} (anchor in ['app', 'app_staging'])
+//   - Anchor document: Read admin; Write denied (Admin SDK only).
+//   Subcollections:
+//     - bug_reports/{reportId}: Read/Write admin only (client reports go via API/Admin SDK).
+//     - lanzar_id_accounts/{uid}: Read admin; Write denied (contains password hashes/salts).
+//     - mailing_list_consents/{consentId}: Read admin; Write denied (Admin SDK only).
+//     - config/{key}: Read/Write admin only.
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -7,11 +80,36 @@ service cloud.firestore {
     //  Shared across all LANZAR apps in this Firebase project.
     // ============================================================
 
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidTimestampOrIsoString(val) {
+      return val is timestamp ||
+        (val is string && val.size() > 0 && val.size() <= 64);
+    }
+
+    function isValidPythosAnchor(anchor) {
+      return anchor in ['app', 'app_staging'];
+    }
+
     // Checks whether the requesting user is an active LANZAR administrator.
     // Admin status is managed via the /admins/{uid} Firestore collection
-    // (out-of-band, server-side only — the collection has no write rule).
+    // (out-of-band, server-side only — the collection strictly denies writes).
     function isAdmin() {
-      return request.auth != null &&
+      return isAuthenticated() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
     }
@@ -19,10 +117,56 @@ service cloud.firestore {
     // Checks whether the authenticated user belongs to an active tenant account.
     // Used by Threadline and Auth Hub multi-tenant data.
     function belongsToAccount(accountId) {
-      return request.auth != null &&
+      return isAuthenticated() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountId == accountId &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true;
+    }
+
+    // ============================================================
+    //  Domain Validators (Enforced on create & update)
+    // ============================================================
+
+    // Validates schema, types, and bounds for client writes to pythos_chats
+    // and pythos_chats_staging (LOW-01).
+    function isValidChatDoc() {
+      let data = request.resource.data;
+      let allowedFields = ['title', 'timestamp', 'updatedAt', 'messages', 'isTest', 'testArtifact'];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(['title', 'messages']) &&
+        data.title is string &&
+        data.title.size() > 0 &&
+        data.title.size() <= 300 &&
+        data.title.trim().size() > 0 &&
+        data.messages is list &&
+        data.messages.size() <= 500 &&
+        (data.messages.size() == 0 || data.messages[0] is map) &&
+        (!('updatedAt' in data) || isValidTimestampOrIsoString(data.updatedAt)) &&
+        (!('timestamp' in data) || isValidTimestampOrIsoString(data.timestamp)) &&
+        (!('isTest' in data) || data.isTest is bool) &&
+        (!('testArtifact' in data) || data.testArtifact is bool);
+    }
+
+    // Validates atomic +1 counter increments by authenticated customers.
+    function isValidCounterIncrement() {
+      return request.resource.data.nextNumber is int &&
+        resource.data.nextNumber is int &&
+        request.resource.data.nextNumber == resource.data.nextNumber + 1 &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextNumber']);
+    }
+
+    // Validates customer support ticket creation payload.
+    function isValidTicketCreate() {
+      let data = request.resource.data;
+      return hasRequiredFields(['authUid', 'customerId', 'status', 'history']) &&
+        data.authUid is string &&
+        data.authUid == request.auth.uid &&
+        data.customerId is string &&
+        data.customerId == request.auth.uid &&
+        data.status is string &&
+        data.status == 'PENDING' &&
+        data.history is list &&
+        data.history.size() == 0;
     }
 
     // ============================================================
@@ -30,46 +174,32 @@ service cloud.firestore {
     // ============================================================
     // Customer registry profiles (legacy — retained for backward compatibility)
     match /customers/{customerId} {
-      allow read: if request.auth != null && 
-        (request.auth.uid == customerId || isAdmin());
+      allow read: if isOwner(customerId) || isAdmin();
       allow write: if isAdmin();
     }
 
     // ============================================================
-    //  LANZAR Auth Hub — User Profiles (Multi-Tenant)
+    //  LANZAR Auth Hub — User Profiles (Production & Shared Client)
     // ============================================================
-    // User profiles (new multi-tenant model)
     match /users/{userId} {
-      allow read: if request.auth != null && 
-        (request.auth.uid == userId || isAdmin());
+      allow read: if isOwner(userId) || isAdmin();
       allow write: if isAdmin();
-      
-      // Validates schema and fields for client writes to pythos_chats (LOW-01)
-      function isValidChatDoc() {
-        let data = request.resource.data;
-        let allowedFields = ['title', 'timestamp', 'updatedAt', 'messages', 'isTest', 'testArtifact'];
-        return data.keys().hasOnly(allowedFields) &&
-          data.title is string &&
-          data.title.size() > 0 &&
-          data.title.size() <= 300 &&
-          data.messages is list &&
-          data.messages.size() <= 500 &&
-          (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is string) &&
-          (!('timestamp' in data) || data.timestamp is timestamp || data.timestamp is string) &&
-          (!('isTest' in data) || data.isTest is bool) &&
-          (!('testArtifact' in data) || data.testArtifact is bool);
-      }
 
-      // Pythos AI Chat History — owned by authenticated user with strict schema validation
+      // Pythos AI Chat History (Production & Browser Client) — strict schema validation
       match /pythos_chats/{chatId} {
         allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
-        allow delete: if request.auth != null && request.auth.uid == userId;
-        allow create, update: if request.auth != null &&
-          request.auth.uid == userId &&
-          isValidChatDoc();
+        allow create, update: if isOwner(userId) && isValidChatDoc();
+        allow delete: if isOwner(userId);
       }
 
-      // Pythos Student Personal Memory — owned by authenticated student
+      // Pythos AI Chat History (Staging subcollection under users/{userId})
+      match /pythos_chats_staging/{chatId} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow create, update: if isOwner(userId) && isValidChatDoc();
+        allow delete: if isOwner(userId);
+      }
+
+      // Pythos Student Personal Memory (Production) — owned by authenticated student
       // Authenticated user may read only their own memory; client-side writes denied.
       // Server/Admin SDK manages writes. Extraction queue is write-denied to clients.
       match /pythos_memory/{document=**} {
@@ -77,9 +207,49 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // Pythos Student Verified Learning — scoped to authenticated student
+      // Pythos Student Personal Memory (Staging subcollection under users/{userId})
+      match /pythos_memory_staging/{document=**} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow write: if false;
+      }
+
+      // Pythos Student Verified Learning (Production) — scoped to authenticated student
       // Authenticated user may read only their own lessons; client-side writes denied.
       match /pythos_learning/{document=**} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow write: if false;
+      }
+
+      // Pythos Student Verified Learning (Staging subcollection under users/{userId})
+      match /pythos_learning_staging/{document=**} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow write: if false;
+      }
+    }
+
+    // ============================================================
+    //  Pythos Staging — Isolated User Profiles & Subcollections
+    //  Used when PYTHOS_ENV=staging (`users_staging/{userId}`).
+    // ============================================================
+    match /users_staging/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow write: if isAdmin();
+
+      // Pythos Staging AI Chat History — strict schema validation
+      match /pythos_chats_staging/{chatId} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow create, update: if isOwner(userId) && isValidChatDoc();
+        allow delete: if isOwner(userId);
+      }
+
+      // Pythos Staging Student Personal Memory — client writes denied
+      match /pythos_memory_staging/{document=**} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow write: if false;
+      }
+
+      // Pythos Staging Student Verified Learning — client writes denied
+      match /pythos_learning_staging/{document=**} {
         allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
         allow write: if false;
       }
@@ -109,10 +279,10 @@ service cloud.firestore {
     // ============================================================
     //  LANZAR Auth Hub — Administrator Registry
     // ============================================================
-    // Administrator registry — read-only for own document; write denied (out-of-band)
+    // Administrator registry — read-only for own document; write strictly denied (out-of-band)
     match /admins/{uid} {
-      allow read: if request.auth != null && request.auth.uid == uid;
-      // Write access is denied (managed out-of-band/server-side only)
+      allow read: if isOwner(uid);
+      allow write: if false;
     }
 
     // ============================================================
@@ -120,90 +290,91 @@ service cloud.firestore {
     // ============================================================
     // Service counter documents (IT, WEB, THREADLINE counters)
     match /counters/{serviceId} {
-      allow read: if request.auth != null;
+      allow read: if isAuthenticated();
       // Allow customers to increment counter during transaction, but only by exactly 1
-      allow update: if request.auth != null && (
-        isAdmin() || (
-          request.resource.data.nextNumber == resource.data.nextNumber + 1 &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextNumber'])
-        )
-      );
+      allow update: if isAuthenticated() && (isAdmin() || isValidCounterIncrement());
       allow create, delete: if isAdmin();
     }
 
     // ============================================================
     //  LANZAR / Threadline — Support Tickets
     // ============================================================
-    // Support tickets
     match /tickets/{ticketId} {
       // Validate ticket schema and owner on creation
-      allow create: if request.auth != null && (
-        isAdmin() || (
-          request.resource.data.authUid == request.auth.uid &&
-          request.resource.data.customerId == request.auth.uid &&
-          request.resource.data.status == 'PENDING' &&
-          request.resource.data.history.size() == 0
-        )
-      );
+      allow create: if isAuthenticated() && (isAdmin() || isValidTicketCreate());
       // Read access isolated to owners and admins
-      allow read: if request.auth != null && 
+      allow read: if isAuthenticated() &&
         (resource.data.authUid == request.auth.uid || isAdmin());
       // Updates (approvals, more info status changes) restricted to admins only
       allow update: if isAdmin();
       // Deletions are completely denied
+      allow delete: if false;
     }
 
     // ============================================================
-    //  PYTHOS — Dedicated Namespace
+    //  PYTHOS — Dedicated Namespace (Production & Staging)
     //
-    //  All Pythos data lives under: pythos/app/{subcollection}
+    //  Pythos app data lives under: pythos/{anchor}/{subcollection}
+    //  where {anchor} is strictly 'app' (production) or 'app_staging' (staging):
     //
     //  pythos/
-    //    └── app                    ← anchor document (app identity)
-    //          ├── bug_reports/     ← student-submitted error reports
-    //          └── config/          ← feature flags & admin settings
+    //    ├── app                    ← production anchor document
+    //    └── app_staging            ← staging anchor document
+    //          ├── bug_reports/          ← student-submitted error reports
+    //          ├── lanzar_id_accounts/   ← LANZAR ID account records (Admin SDK only)
+    //          ├── mailing_list_consents/← consent ledger (Admin SDK only)
+    //          └── config/               ← feature flags & admin settings
     //
     //  Server (Firebase Admin SDK) bypasses these rules entirely for writes.
     //  These rules govern what browser clients can do directly.
     // ============================================================
+
     // Explicitly deny client access to top-level learning_data
     match /learning_data/{document=**} {
       allow read, write: if false;
     }
 
     match /pythos/{anchor} {
-      // Anchor document: readable by admins, writable server-side only.
-      allow read: if isAdmin();
+      // Anchor document: readable by admins for valid anchors, writable server-side only.
+      allow read: if isValidPythosAnchor(anchor) && isAdmin();
       allow write: if false; // Managed exclusively by the Pythos server via Admin SDK
 
       // ── Bug Reports ────────────────────────────────────────────
       // All student bug reports are submitted via Pythos API (POST /api/report)
       // which enforces PII sanitization and writes via the Firebase Admin SDK.
-      // Direct client writes from browsers are strictly denied.
+      // Direct client writes from non-admin browsers are strictly denied.
       match /bug_reports/{reportId} {
-        allow read, write: if isAdmin();
+        allow read, write: if isValidPythosAnchor(anchor) && isAdmin();
       }
 
-      // ── Config / Feature Flags ─────────────────────────────────
-      // Admin read/write only. No browser client should write config.
       // ── LANZAR ID Accounts ─────────────────────────────────────
       // Managed exclusively by the Pythos server via Firebase Admin SDK.
-      // Contains password hashes/salts; direct browser access is denied.
+      // Contains password hashes/salts; direct browser writes are strictly denied.
       match /lanzar_id_accounts/{uid} {
-        allow read: if isAdmin();
+        allow read: if isValidPythosAnchor(anchor) && isAdmin();
         allow write: if false;
       }
 
       // ── Mailing List Consents ──────────────────────────────────
       // Managed exclusively by the Pythos server via Firebase Admin SDK.
       match /mailing_list_consents/{consentId} {
-        allow read: if isAdmin();
+        allow read: if isValidPythosAnchor(anchor) && isAdmin();
         allow write: if false;
       }
 
+      // ── Config / Feature Flags ─────────────────────────────────
+      // Admin read/write only. No non-admin browser client may read or write config.
       match /config/{key} {
-        allow read, write: if isAdmin();
+        allow read, write: if isValidPythosAnchor(anchor) && isAdmin();
       }
+    }
+
+    // ============================================================
+    //  Default Deny Fallback
+    //  Any collection or document not explicitly matched above is denied.
+    // ============================================================
+    match /{document=**} {
+      allow read, write: if false;
     }
 
   }

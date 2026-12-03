@@ -693,7 +693,7 @@ const BLOCKED_STATIC_PREFIXES = [
 ];
 const BLOCKED_STATIC_FILES = new Set([
   '/package.json', '/package-lock.json', '/dockerfile', '/railway.toml',
-  '/netlify.toml', '/firestore.rules', '/verifier.py', '/server.js',
+  '/netlify.toml', '/firebase.json', '/firestore.rules', '/verifier.py', '/server.js',
   '/dev-server.js', '/staticserver.js', '/.env', '/.env.example', '/.dockerignore'
 ]);
 
