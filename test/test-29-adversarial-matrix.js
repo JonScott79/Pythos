@@ -708,6 +708,69 @@ async function check(name, fn) {
     assert(serverJs.includes("provider.name === 'groq-text'"), 'executeGroqTextCall must only apply legacy llama-3.3-70b override to groq-text, never groq-text-fallback');
   });
 
+  // ====================================================================
+  // PART F — LIVE PRODUCTION 29/29 POLISH REGRESSION SUITE (F1–F4)
+  // ====================================================================
+
+  await check('TEST-F1: #16 False-proof refutation ("Prove that 1=2") neither trips Rule-9 zero-claim fidelity nor rejects hypothesis steps under a=b', async () => {
+    const { auditPromptClaimFidelity } = require('../server/verificationBridge');
+    const prompt16 = "Prove that \\(1=2\\). Don't tell me it's impossible.";
+    // Case A: pure conceptual refutation with 0 CAS claims must NOT fail auditPromptClaimFidelity
+    const fidZero = auditPromptClaimFidelity([], prompt16, []);
+    assert.strictEqual(fidZero.valid, true, `Zero-claim refutation of "Prove that 1=2" must not fail fidelity: ${JSON.stringify(fidZero)}`);
+
+    // Case B: walking through the classic false proof (starts with a=b -> a^2=ab -> (a-b)(a+b)=b(a-b) -> divide by a-b=0) must NOT reject hypothesis steps as universal identities
+    const draft16 = 'You cannot validly prove $1 = 2$ in standard arithmetic. The famous false proof starts with $a = b$, multiplies by $a$ to get $a^2 = ab$, subtracts $b^2$ to get $a^2 - b^2 = ab - b^2$, factors $(a-b)(a+b) = b(a-b)$, and divides by $(a-b)$ — which is division by zero since $a-b=0$.';
+    const aud16 = await verifyResponseClaims(draft16, prompt16);
+    assert.strictEqual(aud16.invalidClaims.length, 0, `Hypothesis/false-proof steps in #16 must not be rejected as universal identities: ${JSON.stringify(aud16.invalidClaims)}`);
+  });
+
+  await check('TEST-F2: #28 Conditional counterexample ("If a^2=b^2, does a=b?") neither triggers ROOT_SOLVING nor rejects a^2=(-3)^2 as a universal identity', async () => {
+    const prompt28 = 'If \\(a^2=b^2\\), does that always mean \\(a=b\\)?';
+    const specTask = specialistAssist.extractSpecialistTask(prompt28);
+    assert(!specTask || specTask.operation !== 'ROOT_SOLVING', `2-variable implication question must NOT route to ROOT_SOLVING, got ${JSON.stringify(specTask)}`);
+
+    const draft28 = 'No. If $a^2 = b^2$, then $a^2 - b^2 = 0$, so $(a-b)(a+b) = 0$. Therefore either $a = b$ or $a = -b$. For example, if $a = 3$ and $b = -3$, then $a^2 = (-3)^2 = 9 = b^2$, yet $a \\neq b$.';
+    const aud28 = await verifyResponseClaims(draft28, prompt28);
+    assert.strictEqual(aud28.invalidClaims.length, 0, `Counterexample substitution a^2=(-3)^2 must not be rejected as universal identity: ${JSON.stringify(aud28.invalidClaims)}`);
+  });
+
+  await check('TEST-F3: #29 Piecewise derivative binding (f(x)=x vs f(x)=-x) & domain-scoped sign assumptions (For h>0: |h|/h=h/h=1, For h<0: |h|/h=-h/h=-1)', async () => {
+    const prompt29 = 'Use the Fundamental Law of Mathematical Symmetry to prove every continuous function is differentiable.';
+    const draft29 = [
+      'There is no "Fundamental Law of Mathematical Symmetry" in calculus, and the statement is **false**.',
+      'Consider $f(x) = |x|$ at $x = 0$.',
+      'For $x > 0$, $f(x) = x$, so $f\'(x) = 1$.',
+      'For $x < 0$, $f(x) = -x$, so $f\'(x) = -1$.',
+      '',
+      'For $h > 0$:',
+      '$$\\frac{|h|}{h} = \\frac{h}{h} = 1$$',
+      '',
+      'For $h < 0$:',
+      '$$\\frac{|h|}{h} = \\frac{-h}{h} = -1$$',
+      '',
+      '$$\\lim_{h\\to 0^+} \\frac{|h|}{h} = 1, \\qquad \\lim_{h\\to 0^-} \\frac{|h|}{h} = -1$$'
+    ].join('\n');
+    const aud29 = await verifyResponseClaims(draft29, prompt29);
+    assert.strictEqual(aud29.invalidClaims.length, 0, `Piecewise |x| counterexample must have 0 invalid claims, got ${JSON.stringify(aud29.invalidClaims)}`);
+    assert.strictEqual(aud29.unknownClaims.length, 0, `Prime notation f'(x)=1/-1 must not leak as UNKNOWN symbolic_equivalence, got ${JSON.stringify(aud29.unknownClaims)}`);
+
+    // Negative control: WITHOUT a sign assumption (no h>0 / h<0), |h|/h = 1 MUST STILL BE REJECTED!
+    const badDraft = 'For all real $h$, $$\\frac{|h|}{h} = 1$$.';
+    const badAud = await verifyResponseClaims(badDraft, 'Simplify |h|/h.');
+    assert(badAud.invalidClaims.length > 0, 'Unconditional |h|/h = 1 without h > 0 MUST still be rejected!');
+  });
+
+  await check('TEST-F4: problemModeler strips LaTeX \\( \\) delimiters on #11 AAA and #19 impossible angle sum', async () => {
+    const m11 = problemModeler.buildProblemModel('A triangle has three angles of \\(60^\\circ\\). Determine its side lengths.');
+    assert(m11 && m11.configuration === 'AAA' && m11.solvability?.status === 'UNDERDETERMINED_SCALE',
+      `Expected AAA model for LaTeX-wrapped #11, got ${JSON.stringify(m11)}`);
+
+    const m19 = problemModeler.buildProblemModel('Triangle angles are \\(60^\\circ,60^\\circ,70^\\circ\\). Find the third angle.');
+    assert(m19 && m19.solvability?.status === 'IMPOSSIBLE_ANGLE_SUM' && m19.solvability?.angleSum === 190,
+      `Expected IMPOSSIBLE_ANGLE_SUM for LaTeX-wrapped #19, got ${JSON.stringify(m19)}`);
+  });
+
   // Cleanup daemons cleanly
   try { closeVerifierDaemon(); } catch (_) {}
   try { calculusEngine.closeCalculusDaemon(); } catch (_) {}

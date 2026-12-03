@@ -595,9 +595,12 @@ function normalizeEquationForRootSolver(rawEq) {
 function extractRootSolvingTask(cleanText) {
   if (!cleanText || !cleanText.includes('=')) return null;
   const normalizedInput = normalizeUnicodeSuperscriptsForSolver(cleanText);
-  // Avoid hijacking inequality, graphing prompts, or multi-equation systems unless single equation
+  // Avoid hijacking inequality, graphing prompts, conceptual implication questions (e.g. "If a^2=b^2, does that always mean a=b?"), or multi-equation systems
   if (/[<>≤≥]/.test(normalizedInput)) return null;
   if (/\b(?:graph|plot|sketch|draw)\b/i.test(normalizedInput)) return null;
+  if (/^\s*if\b[\s\S]*\b(?:does\s+(?:that|it|this)\s+(?:always\s+)?mean|is\s+it\s+(?:always\s+)?true|must\s+(?:it|that)|always\s+imply)\b/i.test(normalizedInput) && !/\bsolve\s+for\b/i.test(normalizedInput)) {
+    return null;
+  }
 
   // Find candidate equation substring containing '=' (non-greedy \(...\) so inner parens like sin(2x) work!)
   let eqCandidate = normalizedInput;

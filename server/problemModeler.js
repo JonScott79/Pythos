@@ -37,7 +37,7 @@ function extractGeneralTriangleParams(rawText) {
     .replace(/\\triangle\s*/g, '△')
     .replace(/\\angle\s*/g, '∠')
     .replace(/\\(?:text|mathrm)\{([^}]*)\}/g, '$1')
-    .replace(/\$/g, ' ');
+    .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ');
 
   const hasTriangleSignal =
     /△\s*[A-Z]{3}|\btriangle\b|\blaw\s+of\s+(?:sines?|cosines?)\b|\boblique\s+triangle\b|\bsolve\s+(?:the\s+)?triangle\b/i.test(text);

@@ -1008,17 +1008,52 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
         norm1 = _split_juxtaposed_vars(norm1)
         norm2 = _split_juxtaposed_vars(norm2)
 
+        # Collect non-contradictory sign assumptions from stated_restrictions / inline condition (e.g. h > 0, h < 0, x >= 0)
+        sign_assumptions = {}
+        sign_sources = [str(sr) for sr in stated_restrictions if isinstance(sr, str)]
+        cond_val = claim.get("condition", "")
+        if isinstance(cond_val, str) and cond_val.strip():
+            sign_sources.append(cond_val)
+        for src in sign_sources:
+            for m_sign in _re.finditer(r'(?<![a-zA-Z0-9_])([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*0(?![0-9.])', src):
+                v_name, op = m_sign.group(1), m_sign.group(2)
+                sign_assumptions.setdefault(v_name, set()).add(op)
+
         # Build symbol table with real=True by default (unless complex domain); strip scientific numbers before scanning identifiers
         ident_src = _re.sub(r'\b\d+(?:\.\d+)?[eE][+-]?\d+\b', '', norm1 + ' ' + norm2)
         all_identifiers = set(_re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', ident_src)) - RESERVED_WORDS
         local_syms = {"e": sp.E, "pi": sp.pi, "ln": sp.log, "Abs": sp.Abs, "abs": sp.Abs, "real_root": sp.real_root}
+        signed_local_syms = dict(local_syms)
+        has_sign_assumptions = False
+        strict_nonzero_vars = set()
         for ident in all_identifiers:
             if ident == 'I':
                 local_syms[ident] = sp.I
+                signed_local_syms[ident] = sp.I
             elif use_real_domain:
                 local_syms[ident] = sp.Symbol(ident, real=True)
+                ops = sign_assumptions.get(ident, set())
+                has_pos = '>' in ops or '>=' in ops
+                has_neg = '<' in ops or '<=' in ops
+                if '>' in ops and not has_neg:
+                    signed_local_syms[ident] = sp.Symbol(ident, positive=True)
+                    strict_nonzero_vars.add(ident)
+                    has_sign_assumptions = True
+                elif '<' in ops and not has_pos:
+                    signed_local_syms[ident] = sp.Symbol(ident, negative=True)
+                    strict_nonzero_vars.add(ident)
+                    has_sign_assumptions = True
+                elif '>=' in ops and not has_neg:
+                    signed_local_syms[ident] = sp.Symbol(ident, nonnegative=True)
+                    has_sign_assumptions = True
+                elif '<=' in ops and not has_pos:
+                    signed_local_syms[ident] = sp.Symbol(ident, nonpositive=True)
+                    has_sign_assumptions = True
+                else:
+                    signed_local_syms[ident] = local_syms[ident]
             else:
                 local_syms[ident] = sp.Symbol(ident)
+                signed_local_syms[ident] = local_syms[ident]
 
         def _apply_real_negative_odd_roots(sym_expr):
             if not use_real_domain:
@@ -1278,6 +1313,24 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
             except Exception:
                 pass
 
+        # Piecewise / branch sign-scoped conditional equivalence (e.g. For h > 0: |h|/h = h/h; For h < 0: |h|/h = -h/h)
+        if diff != 0 and use_real_domain and has_sign_assumptions:
+            try:
+                e1_signed = _apply_real_negative_odd_roots(safe_sympify(norm1, locals=signed_local_syms))
+                e2_signed = _apply_real_negative_odd_roots(safe_sympify(norm2, locals=signed_local_syms))
+                if sp.simplify(sp.trigsimp(e1_signed - e2_signed)) == 0:
+                    return {
+                        "verified": True,
+                        "status": "CONDITIONALLY_EQUIVALENT",
+                        "conditional": True,
+                        "domain_assumptions": domain_policy,
+                        "stated_restrictions": sorted(list(stated_restrictions), key=str),
+                        "domain_restrictions": sorted_restr,
+                        "details": f"Conditional symbolic equivalence verified under stated sign assumption(s): {expr1_str} ≡ {expr2_str}."
+                    }
+            except Exception:
+                pass
+
         if diff == 0:
             # Fundamental Pythagorean trigonometric square-difference identities:
             # sec^2(u) - tan^2(u) = 1 and csc^2(u) - cot^2(u) = 1
@@ -1356,6 +1409,9 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                         if any(isinstance(s, str) and _re.search(r'\b(?:r_s|rs|2\s*G\s*M|Schwarzschild|black\s+hole|radius)\b', s, _re.IGNORECASE) for s in extra_condSources):
                             return True
                     if isinstance(r, (int, float)):
+                        # Strict sign assumption (e.g. h > 0 or h < 0) strictly implies h != 0
+                        if abs(float(r)) < 1e-9 and primary_sym is not None and str(primary_sym) in strict_nonzero_vars:
+                            return True
                         return any(
                             (isinstance(sr, (int, float)) and abs(sr - r) < 1e-9) or
                             (isinstance(sr, str) and sr.endswith(f"!= {r:g}"))
