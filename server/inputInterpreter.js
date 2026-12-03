@@ -496,9 +496,9 @@ function transpileSpokenMath(text, provenanceOut = null) {
     '$1^$2'
   );
 
-  // 4. Spoken binary operators between mathematical tokens
-  const mathTokenLeft = /(\b\d+(?:\.\d+)?(?:[a-zA-Z](?:\^\d+)?)?|\b[a-zA-Z](?:\^\d+)?|\)|sqrt\([^()]+\))/;
-  const mathTokenRight = /(\b\d+(?:\.\d+)?(?:[a-zA-Z](?:\^\d+)?)?|\b[a-zA-Z](?:\^\d+)?|\(|±?\s*sqrt\([^()]+\))/;
+  // 4. Spoken binary operators between mathematical tokens (strict word boundaries so English words like 'the' never match)
+  const mathTokenLeft = /(\b\d+(?:\.\d+)?(?:[a-zA-Z](?:\^\d+)?)?\b|\b[a-zA-Z](?:\^\d+)?\b|\)|sqrt\([^()]+\))/;
+  const mathTokenRight = /(\b\d+(?:\.\d+)?(?:[a-zA-Z](?:\^\d+)?)?\b|\b[a-zA-Z](?:\^\d+)?\b|\(|±?\s*sqrt\([^()]+\))/;
 
   for (let pass = 0; pass < 3; pass++) {
     s = s.replace(new RegExp(`${mathTokenLeft.source}\\s+minus\\s+${mathTokenRight.source}`, 'gi'), '$1 - $2');

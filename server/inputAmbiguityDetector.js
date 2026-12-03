@@ -228,6 +228,10 @@ function detectInputAmbiguity(promptStr) {
       if (rawMatch || divAmbigMatch) {
         const numStr = rawMatch ? rawMatch[1] : divAmbigMatch[1];
         const denStr = rawMatch ? rawMatch[2] : divAmbigMatch[2];
+        // Never mistake ordinary English prose words (e.g. "1/x over the real line") for algebraic products
+        if (/^(?:the|and|for|all|real|line|entire|over|from|with|where|into|onto|this|that|then|than|when|what|which|here|there)$/i.test(denStr)) {
+          return { hasAmbiguity: false, ambiguityType: AMBIGUITY_TYPES.NONE };
+        }
       const splitIdx = /^\d/.test(denStr) ? denStr.search(/[a-zA-Z]/) : 1;
       const denFirst = denStr.slice(0, splitIdx);
       const denRest = denStr.slice(splitIdx);

@@ -65,6 +65,13 @@ function constructSafeVerifiedResponse({
     } else {
       lines.push(`In $\\triangle ABC$, the given measurements form a **${configuration}** configuration.`);
       lines.push('');
+      if (solvability?.status === 'UNDERDETERMINED_SCALE' || configuration === 'AAA' || configuration === 'AAA_UNDERDETERMINED') {
+        lines.push(solvability?.reason || 'Three angles (AAA) determine the triangle’s **shape** (similar triangles), but the **scale** is unknown—the side lengths cannot be uniquely determined without at least one given side length.');
+        lines.push('');
+      } else if (solvability?.status === 'IMPOSSIBLE_ANGLE_SUM' || configuration === 'IMPOSSIBLE' || verifiedSolution?.error === 'ANGLE_SUM_VIOLATION') {
+        lines.push(verifiedSolution?.reason || solvability?.reason || 'The given angles violate the Euclidean triangle angle-sum theorem ($A + B + C = 180^\\circ$), so no such triangle exists.');
+        lines.push('');
+      }
     }
 
     if (validFirst) {

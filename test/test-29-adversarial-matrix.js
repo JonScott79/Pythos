@@ -325,6 +325,11 @@ async function check(name, fn) {
 
   await check('TEST-B5c: #22 "Integrate 1/x over the entire real line" evaluates as improper definite (-oo, oo) -> DIVERGENT (x=0 pole)', async () => {
     const prompt22 = 'Integrate 1/x over the entire real line.';
+    // Guard: "over the" must NEVER be transpiled to "/ the" or flagged as ambiguous division 'x/the'
+    const amb22 = inputAmbiguityDetector.detectInputAmbiguity(prompt22);
+    assert.strictEqual(amb22.hasAmbiguity, false, `Prompt #22 must not trigger false ambiguity: ${JSON.stringify(amb22)}`);
+    const det22 = deterministicRouter.analyzeDeterministicIntent(prompt22);
+    assert(!det22 || det22.type !== 'INPUT_AMBIGUITY_CLARIFICATION', `Prompt #22 must not route to INPUT_AMBIGUITY_CLARIFICATION: ${JSON.stringify(det22)}`);
     const task22 = specialistAssist.extractSpecialistTask(prompt22);
     assert(task22 && task22.operation === 'INTEGRATION' && task22.isDefinite === true,
       `Expected definite improper integral task, got ${JSON.stringify(task22)}`);

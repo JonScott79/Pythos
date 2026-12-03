@@ -4170,9 +4170,12 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         safeResponseRecovered: Boolean(ollamaResponse.safeResponseRecovered)
       });
 
-      // Apply 4-State Trust Delivery Gate classification cleanly when not withheld and not recovered
-      if (!ollamaResponse.withheld && !ollamaResponse.safeResponseRecovered) {
-        if (gateDecision.verificationState === 'UNVERIFIED' || gateDecision.verificationState === 'PARTIALLY_VERIFIED') {
+      // Apply 4-State Trust Delivery Gate classification cleanly when not withheld
+      if (!ollamaResponse.withheld) {
+        if (ollamaResponse.safeResponseRecovered) {
+          // Certified deterministic recovery already passed independent re-verification (recoveredAuditOk)
+          verificationEvaluation.state = 'VERIFIED';
+        } else if (gateDecision.verificationState === 'UNVERIFIED' || gateDecision.verificationState === 'PARTIALLY_VERIFIED') {
           verificationEvaluation.state = gateDecision.verificationState;
         }
       }

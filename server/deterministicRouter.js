@@ -3668,7 +3668,7 @@ If you ever want a tool that isn't here yet, just hit the **🚩 Report** button
     const massNote = intent.distractorMass
       ? `\n\n*(Note: The mass of ${intent.distractorMass} does not affect distance traveled at constant velocity.)*`
       : '';
-    return `✅ Distance calculation:\n\nUsing $d = v \\cdot t$:\n\n$$\nd = (${intent.v}\\text{ ${intent.vUnit}}) \\times (${intent.t}\\text{ ${intent.tUnit}}) = ${intent.result}\\text{ ${intent.distUnit}}\n$${massNote}\n\n**Result:** ${intent.formatted}\n\n$$\\boxed{${intent.result}\\text{ ${intent.distUnit}}}$$`;
+    return `✅ Distance calculation:\n\nUsing $d = v \\cdot t$:\n\n$$\nd = ${intent.v} \\times ${intent.t} = ${intent.result}\n$$${massNote}\n\n**Result:** ${intent.formatted}\n\n$$\\boxed{${intent.result}\\text{ ${intent.distUnit}}}$$`;
   }
 
   if (intent.type === 'COTERMINAL_ANGLE') {
