@@ -361,7 +361,7 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
   // -------------------------------------------------------------
   // 4. CONTINUATION Intent
   // -------------------------------------------------------------
-  const isContinuation = /^(?:ok(?:ay)?,?\s+)?(?:what\s+(?:comes\s+next|is\s+next|next)|next\s+step|where\s+do\s+we\s+go\s+from\s+here|what\s+now|what\s+(?:do|should)\s+i\s+do(?:\s+now)?|how\s+do\s+i\s+start|how\s+do\s+we\s+continue|continue|keep\s+going|go\s+on|next)[.?!]*$/i.test(lower) ||
+  const isContinuation = /^(?:ok(?:ay)?,?\s+)?(?:what\s+(?:comes\s+next|is\s+next|next)|what(?:'?s|\s+is)\s+the\s+(?:first|next)\s+step|next\s+step|where\s+do\s+we\s+go\s+from\s+here|what\s+now|what\s+(?:do|should)\s+i\s+do(?:\s+now|\s+first)?|how\s+do\s+i\s+start|how\s+do\s+we\s+continue|continue|keep\s+going|go\s+on|next)[.?!]*$/i.test(lower) ||
                          (hasActiveProblem && /^(?:yes|yeah|yep|yup|that'?s\s+what\s+i\s+got|so\s+then\.{0,3}|and\s+then\.{0,3}|o+h+h*)[.?!]*$/i.test(lower));
   if (isContinuation) {
     signals.push('continuation_query');

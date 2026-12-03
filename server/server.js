@@ -3877,6 +3877,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         studentIntent.intent === 'PRACTICE_REQUEST' ||
         studentIntent.intent === 'REFRAME_REQUEST' ||
         studentIntent.intent === 'CONFUSION' ||
+        studentIntent.intent === 'CONTINUATION' ||
+        studentIntent.intent === 'HINT_REQUEST' ||
         studentIntent.type === 'CONCEPTUAL_QUESTION' ||
         studentIntent.type === 'PRACTICE_REQUEST'
       )
