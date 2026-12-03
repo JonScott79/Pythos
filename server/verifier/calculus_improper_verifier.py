@@ -32,9 +32,16 @@ def verify_improper_integral(claim: dict) -> dict:
         integrand_str = _normalize_calculus_expr(str(raw_integrand), strip_constant=False, var_name=var_str)
         low_str = _normalize_calculus_expr(str(lower_bound).replace(r"\infty", "oo").replace("∞", "oo"), strip_constant=False, var_name=var_str)
         up_str = _normalize_calculus_expr(str(upper_bound).replace(r"\infty", "oo").replace("∞", "oo"), strip_constant=False, var_name=var_str)
+        prop_raw_final = None
+        if proposed_closed_form is not None:
+            # When a definite integral has chained steps like "(e*1 - e) - (1*0 - 1) = 0 - (-1) = 1.", take the final RHS value
+            p_str = str(proposed_closed_form).strip().rstrip(".,;:")
+            if "=" in p_str:
+                p_str = p_str.split("=")[-1].strip().rstrip(".,;:")
+            prop_raw_final = p_str
         prop_norm_str = (
-            _normalize_calculus_expr(str(proposed_closed_form), strip_constant=False, var_name=var_str)
-            if proposed_closed_form is not None else None
+            _normalize_calculus_expr(prop_raw_final, strip_constant=False, var_name=var_str)
+            if prop_raw_final is not None else None
         )
         x = sp.Symbol(var_str, positive=True)
         local_base = {var_str: x, "pi": sp.pi, "e": sp.E, "oo": sp.oo, "ln": sp.log}

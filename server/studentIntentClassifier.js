@@ -155,12 +155,19 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
   // -------------------------------------------------------------
   // 1. CORRECTION Intent (Includes Disambiguation & Premise Rejections)
   // -------------------------------------------------------------
-  const isConversationalDisambiguation = /^(?:nope|nah|no|not\s+quite)[,.\s]+(?:future|actually|i\s+mean|it'?s|i\s+meant|not\s+that|another|next)\b/i.test(lower) ||
+  const counterMathMatch =
+    clean.match(/\b([a-zA-Z]|theta)\s*(?:=|\bis(?:\s+(?:actually|definitely|really|clearly|obviously))?|\bequals?)\s*((?:±|\\pm|\+-)?\s*[-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\b/i) ||
+    clean.match(/\b(?:the\s+)?(?:answer|solution|root|result|value)\s+(?:is|should\s+be|must\s+be|=)\s+(?:actually\s+|definitely\s+|really\s+|clearly\s+|obviously\s+)?((?:(?:[a-zA-Z]|theta)\s*=\s*)?(?:±|\\pm|\+-)?\s*[-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\b/i) ||
+    clean.match(/\b(?:it'?s|it\s+is)\s+(?:actually\s+|definitely\s+|really\s+|clearly\s+|obviously\s+)?((?:(?:[a-zA-Z]|theta)\s*=\s*)?(?:±|\\pm|\+-)?\s*[-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\b/i);
+
+  const isConversationalDisambiguation = !counterMathMatch && (
+                                         /^(?:nope|nah|no|not\s+quite)[,.\s]+(?:future|actually|i\s+mean|it'?s|i\s+meant|not\s+that|another|next)\b/i.test(lower) ||
                                          /^(?:nope|nah)[,.\s!]*$/i.test(lower) ||
                                          /^(?:(?:nope|nah|no)[,.\s]+)?(?:that'?s|that\s+is)\s+not\s+what\s+i\s+(?:meant|said|asked|was\s+saying)\b/i.test(lower) ||
                                          /^(?:(?:nope|nah|no)[,.\s]+)?you\s+misunderstood\b/i.test(lower) ||
                                          /^(?:i\s+don'?t\s+mean\s+that|not\s+what\s+i\s+mean|not\s+what\s+i\s+asked)\b/i.test(lower) ||
-                                         /^(?:no[,.\s]+)?i\s+meant\s+(?:the\s+)?(?:other|all|rest|remaining|different)\b/i.test(lower);
+                                         /^(?:no[,.\s]+)?i\s+meant\s+(?:the\s+)?(?:other|all|rest|remaining|different)\b/i.test(lower)
+                                         );
 
   const isPremiseOrCorrection = 
     /\b(?:i\s+think\s+)?(?:you\s+have|you\s+got|you'?re\s+using|you\s+used)\s+(?:the|teh|a)\s+(?:wrong|incorrect)\s+([a-zA-Z\s]+)/i.test(lower) ||
@@ -176,8 +183,12 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
     /\b(?:double\s*[- ]?check|re-?check|re-?calculate|check\s+your\s+(?:math|work|calculation|arithmetic))\b/i.test(lower) ||
     /\bare\s+you\s+sure\s+(?:that|the|this|it'?s|it\s+is)\b/i.test(lower);
 
+  const isDirectPushback = /^(?:(?:no|nope|nah)[,.\s]+)?(?:you'?re|you\s+are|that'?s|that\s+is)\s+(?:wrong|incorrect|mistaken|off)\b/i.test(lower) ||
+                           (Boolean(counterMathMatch) && /^(?:no|nope|nah|not\s+quite)[,.\s]+/i.test(lower));
+
   const isCorrection = isConversationalDisambiguation ||
                        isPremiseOrCorrection ||
+                       isDirectPushback ||
                        (isTutorChallengeOrRecheck && /\b(?:isn'?t|is\s+not|not\s+[-+]?\d|instead\s+of|should\s+be)\b/i.test(lower)) ||
                        /\b(?:wait|sorry|actually|correction|oops|no\s*wait)\b.*?\b(?:i\s+meant|i\s+mean|i\s+said|instead\s+of)\b/i.test(lower) ||
                        /\b(?:i\s+meant|meant\s+to\s+say|my\s+bad,?\s+i\s+meant|typo,?\s+meant)\b/i.test(lower) ||
@@ -185,13 +196,14 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
                        /^(?:no,?\s+)?(?:that'?s\s+not\s+what\s+i\s+got|i\s+got\s+something\s+else|that'?s\s+wrong|i\s+didn'?t\s+get\s+that)\b/i.test(lower);
   if (isCorrection) {
     signals.push(isConversationalDisambiguation ? 'conversational_disambiguation_marker' : 'correction_linguistic_marker');
-    if (isTutorChallengeOrRecheck || /\b(?:isn'?t|is\s+not)\s+[-+]?\d|\bnot\s+[-+]?\d/i.test(lower)) {
+    if (isTutorChallengeOrRecheck || isDirectPushback || /\b(?:isn'?t|is\s+not)\s+[-+]?\d|\bnot\s+[-+]?\d/i.test(lower)) {
       signals.push('tutor_calculation_challenge');
     }
     const correctionExprMatch = 
       clean.match(/(?:i\s+meant|meant\s+to\s+say|meant|said|instead\s+of)\s+([a-zA-Z0-9+\-*/^().\s=θ?-]+)$/i) ||
       clean.match(/:\s*([0-9+\-*/^().\s]+?)\s+is\s+([-+]?\d+(?:\.\d+)?)\s*,\s*not\s+[-+]?\d+/i) ||
       clean.match(/\b(?:that|it)\s+(?:isn'?t|is\s+not)\s+[-+]?\d+(?:\.\d+)?[;,.\s]+(?:it'?s|it\s+is)\s+([-+]?\d+(?:\.\d+)?)/i) ||
+      counterMathMatch ||
       clean.match(/(?:(?:the|teh)\s+)?([a-zA-Z\s]+?)\s+(?:would|should|is|must)\s+be\s+([0-9.]+|[a-zA-Z0-9+\-*/^()]+)/i) ||
       clean.match(/(?:(?:the|teh)\s+)?([a-zA-Z\s]+?)\s*=\s*([0-9.]+|[a-zA-Z0-9+\-*/^()]+)/i);
     let extractedExpr = null;

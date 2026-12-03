@@ -1640,7 +1640,8 @@ function extractClaims(text, userPrompt = '') {
         }
       }
     }
-    if (cleaned && isSingleVarEq(cleaned.equation)) {
+    const isComplexConjugateEq = /\\(?:overline|bar)\b/.test(promptStr || '');
+    if (cleaned && isSingleVarEq(cleaned.equation) && !isComplexConjugateEq) {
       const v = cleaned.variable;
       let sols = [];
       let rawMatchStr = null;
@@ -1678,15 +1679,40 @@ function extractClaims(text, userPrompt = '') {
           !hasExplicitBoxedVarAssign &&
           (/\b(?:substitute|plug\b[^.?!]*\binto|evaluate)\b|\.\s+Then\s+(?:subtract|add|multiply|divide|plus|minus|times)\b/i.test(cleanPromptForEq));
         const isIntermediateEquation = rawBoxed.includes('=') && !hasExplicitBoxedVarAssign;
-        const isParametricFamily = /\b[nk]\s*(?:\*?\s*(?:\\pi|pi)|\\in)|(?:\\pi|pi)\s*\*?\s*[nk]\b|\\in\s*\\(?:mathbb\{Z\}|Z\b)|(?:[+-]\s*2?\s*[nk]\s*\\?pi|\+\s*2?\\?pi\s*[nk])/i.test(rawBoxed);
+        const isParametricFamily = /\b[nk]\s*(?:\*?\s*(?:\\pi|pi)|\\in)|(?:\\pi|pi)\s*\*?\s*[nk]\b|\\in\s*\\(?:mathbb\{[ZR]\}|[ZR]\b)|(?:[+-]\s*2?\s*[nk]\s*\\?pi|\+\s*2?\\?pi\s*[nk])|e\s*\^\s*\{?\s*i\\?(?:theta|phi|t)\b/i.test(rawBoxed);
         if (isParametricFamily) boxedWasParametric = true;
         if (hasUnboundVar || isIntermediateEquation || isParametricFamily || isFollowUpSubstitutionOrSeqPrompt) {
           return null;
         }
-        const cleanBoxedForComp = cleanLatexUnits(rawBoxed).replace(/\\pi\b|\bpi\b/gi, '').replace(/^[a-zA-Z]\s*=/, '');
-        const compMatches = cleanBoxedForComp.match(/(?<![a-zA-Z\\])[-+]?(?:\d*(?:\.\d+)?)?i\b(?![a-zA-Z])/g);
-        if (compMatches && compMatches.length > 0) {
-          return { sols: compMatches, raw: bm.raw };
+        const cleanBoxedForComp = cleanLatexUnits(rawBoxed).replace(/\\pi\b|\bpi\b/gi, '').replace(/\b[a-zA-Z]\s*=/g, ' ');
+        if (/(?<![a-zA-Z\\])i\b(?![a-zA-Z])/.test(cleanBoxedForComp)) {
+          const complexList = [];
+          // Expand a \pm bi / a ± bi into both conjugate roots
+          const pmMatches = [...cleanBoxedForComp.matchAll(/([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)?\s*(?:\\pm|±|\+-)\s*(\d*(?:\.\d+)?)?\s*i\b(?![a-zA-Z])/g)];
+          if (pmMatches.length > 0) {
+            for (const pm of pmMatches) {
+              const realPart = (pm[1] || '').replace(/\s+/g, '');
+              const imagMag = (pm[2] || '').replace(/\s+/g, '');
+              const imagTok = imagMag ? `${imagMag}i` : 'i';
+              complexList.push(realPart ? `${realPart} + ${imagTok}` : imagTok);
+              complexList.push(realPart ? `${realPart} - ${imagTok}` : `-${imagTok}`);
+            }
+            return { sols: complexList, raw: bm.raw };
+          }
+          // Capture full complex binomials (e.g. "-2 + 3i", "-2 - 3i") OR pure imaginary ("3i", "-i")
+          const fullCompMatches = [...cleanBoxedForComp.matchAll(/(?<![a-zA-Z\\])(?:([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*([+-])\s*(\d*(?:\.\d+)?)?\s*i\b|([-+]?(?:\d*(?:\.\d+)?)?)\s*i\b)(?![a-zA-Z])/g)];
+          if (fullCompMatches.length > 0) {
+            for (const cm of fullCompMatches) {
+              if (cm[1] !== undefined) {
+                const imagMag = (cm[3] || '').replace(/\s+/g, '');
+                complexList.push(`${cm[1].replace(/\s+/g, '')} ${cm[2]} ${imagMag ? `${imagMag}i` : 'i'}`);
+              } else {
+                const imagCoeff = (cm[4] || '').replace(/\s+/g, '');
+                complexList.push(`${imagCoeff}i`);
+              }
+            }
+            return { sols: complexList, raw: bm.raw };
+          }
         }
         const boxedSols = parseSolutionNumbers(rawBoxed);
         if (boxedSols && boxedSols.length > 0) {
@@ -1828,7 +1854,8 @@ function extractClaims(text, userPrompt = '') {
       const promptEqStr = extractPromptEqRaw(promptStr);
       if (promptEqStr) {
         const cleaned = cleanAndNormalizeEquation(promptEqStr);
-        if (cleaned && isSingleVarEq(cleaned.equation)) {
+        const isComplexConjugateEq = /\\(?:overline|bar)\b/.test(promptStr || '');
+    if (cleaned && isSingleVarEq(cleaned.equation) && !isComplexConjugateEq) {
           const v = cleaned.variable;
           const approxSols = extractSubscriptedOrApprox(v, text);
           if (approxSols.length > 0) {
@@ -1857,7 +1884,8 @@ function extractClaims(text, userPrompt = '') {
     let peMatch;
     while ((peMatch = polyEqRegex.exec(text)) !== null) {
       const cleaned = cleanAndNormalizeEquation(peMatch[1]);
-      if (cleaned && isSingleVarEq(cleaned.equation)) {
+      const isComplexConjugateEq = /\\(?:overline|bar)\b/.test(promptStr || '');
+    if (cleaned && isSingleVarEq(cleaned.equation) && !isComplexConjugateEq) {
         const v = cleaned.variable;
         const polySols = extractSubscriptedOrApprox(v, text);
         if (polySols.length > 0) {
@@ -2052,7 +2080,7 @@ function extractClaims(text, userPrompt = '') {
     .trim();
 
   const explicitResponseRestrictions = [];
-  const domDeclRegex = /(?:domain\s+restrictions?|excluded\s+values?|restrictions?|valid\s+(?:for|where|when|whenever)|provided(?:\s+that)?|assuming|subject\s+to|note\s+that|for\s+all\s+[a-zA-Z]\s+(?:where|with|such\s+that)|whenever|where|\bfor(?=\s+[^=\n.;]*(?:!=|\\neq|≠|<>|>=|<=|>|<|≥|≤)))\s*[:,\s]*([^\n.;]{3,240}(?:\s*(?:,|and)\s*[^\n.;]{3,160})*)/gi;
+  const domDeclRegex = /(?:domain\s+(?:restrictions?|requires?)|excluded\s+values?|restrictions?|valid\s+(?:for|where|when|whenever)|provided(?:\s+that)?|assuming|subject\s+to|note\s+that|for\s+all\s+[a-zA-Z]\s+(?:where|with|such\s+that)|whenever|where|\bfor(?=\s+[^=\n.;]*(?:!=|\\neq|≠|<>|>=|<=|>|<|≥|≤)))\s*[:,\s]*([^\n.;]{3,240}(?:\s*(?:,|and)\s*[^\n.;]{3,160})*)/gi;
   let domDeclMatch;
   while ((domDeclMatch = domDeclRegex.exec(text)) !== null) {
     const lineStartIdx = text.lastIndexOf('\n', domDeclMatch.index) + 1;
@@ -2156,7 +2184,7 @@ function extractClaims(text, userPrompt = '') {
       lhsRaw = lhsRaw.replace(/^[*•]+\s*/, '').trim();
       lhsRaw = lhsRaw.replace(/^(?:.*?\b(?:gives?|yields?|is|equals?|becomes?|have|get|find|that|as|using|also)\s+)+/i, '').trim();
       lhsRaw = lhsRaw.replace(/^(?:for\s+all\s+real\s+(?:numbers?\s*)?(?:[a-zA-Z]\s*)?,?\s*)+/i, '').trim();
-      lhsRaw = lhsRaw.replace(/^(?:(?:notice|observe|note|using|applying|recalling|remembering|simplifying|writing|rewriting|substituting|replacing|expanding|factoring|multiplying|dividing|combining|canceling|cancelling|we\s+(?:have|see|get|find|use|know)|factors?|factorizations?|yields?|gives?|since|because|from|by|with|that|so|then|therefore|thus|hence|here|first|second|third|step\s*\d*|term\s*\d*|rhs|lhs)\s+[:,-]?\s*)+/i, '').trim();
+      lhsRaw = lhsRaw.replace(/^(?:(?:notice|observe|note|using|applying|recalling|remembering|simplifying|writing|rewriting|substituting|replacing|expanding|factoring|multiplying|dividing|combining|canceling|cancelling|we\s+(?:have|see|get|find|use|know)|they\s+(?:satisfy|obey|must\s+satisfy)|these\s+(?:satisfy|obey)|satisfy|satisfies|obey|obeys|factors?|factorizations?|yields?|gives?|since|because|from|by|with|that|so|then|therefore|thus|hence|here|first|second|third|step\s*\d*|term\s*\d*|rhs|lhs)\s+[:,-]?\s*)+/i, '').trim();
       // Strip trailing conversational/prose suffixes and em-dash glosses from RHS
       rhsRaw = rhsRaw.replace(/\s+[–—]\s+[A-Za-z][\s\S]*$/, '').trim();
       rhsRaw = rhsRaw.replace(/[.,;:]+$/, '').trim();
@@ -2165,8 +2193,8 @@ function extractClaims(text, userPrompt = '') {
 
       if (pi === 0 && lhsRaw.includes(':')) lhsRaw = lhsRaw.slice(lhsRaw.lastIndexOf(':') + 1).trim();
       if (/[,;?]/.test(lhsRaw) || /[,;?]/.test(rhsRaw) || /\*\*/.test(lhsRaw) || /\*\*/.test(rhsRaw)) continue;
-      // Skip function/model/derivative definitions like f(x) = ..., f'(x) = 1, g''(t) = ..., or P(t) = P_0 + kt (not algebraic identities)
-      if (/^[a-zA-Z](?:(?:'+|\^\s*\{?\s*(?:\\prime\s*)+\}?)?(?:_\{?[a-zA-Z0-9]+\}?)?(?:'+|\^\s*\{?\s*(?:\\prime\s*)+\}?)?)\s*\([a-zA-Z0-9,\s]+\)$/.test(lhsRaw) &&
+      // Skip function/model/derivative/functional-equation definitions like f(x) = ..., f(-x) = f(x), f(x+y) = ..., f'(x) = 1, g''(t) = ..., or P(t) = P_0 + kt (not algebraic identities)
+      if (/^[a-zA-Z](?:(?:'+|\^\s*\{?\s*(?:\\prime\s*)+\}?)?(?:_\{?[a-zA-Z0-9]+\}?)?(?:'+|\^\s*\{?\s*(?:\\prime\s*)+\}?)?)\s*\([-+a-zA-Z0-9,\s]+\)$/.test(lhsRaw) &&
           !/^(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|ln|exp|sqrt|abs)\s*\(/i.test(lhsRaw)) continue;
       if (/\b(?:the|solutions?|roots?|are|is|and|or|if|when|where|with|for|from|into|by|to|of|in|on|at|as|be|have|has|can|will|let|set|check|substitute|plug|solve|solving|factor|factoring|setting|each|zero|equals?|equal|both|either|neither|none|no|not|all|any|some|gives?|yields?|means?|implies?|produces?|leaves?|shows?|becomes?|gets?|finds?)\b/i.test(lhsRaw) || /\b(?:the|solutions?|roots?|are|is|and|or|if|when|where|with|for|from|into|by|to|of|in|on|at|as|be|have|has|can|will|let|set|check|substitute|plug|solve|solving|factor|factoring|setting|each|zero|equals?|equal|both|either|neither|none|no|not|all|any|some|gives?|yields?|means?|implies?|produces?|leaves?|shows?|becomes?|gets?|finds?)\b/i.test(rhsRaw)) continue;
       if (/^\s*[a-zA-Z]\s*$/.test(lhsRaw) && /^\s*[a-zA-Z]\s*$/.test(rhsRaw)) continue;
@@ -2589,10 +2617,14 @@ function extractClaims(text, userPrompt = '') {
 
       for (let sIdx = 0; sIdx < segments.length; sIdx++) {
         // If this is an earlier segment in a chained equality, ensure intermediate segments are pure math
+        // and NEVER bridge across comma/semicolon-separated independent equations (e.g. "2(6)-3(5)=-3, 3(4)-1(6)=6")
         if (sIdx < segments.length - 1) {
           const intermediateSegments = segments.slice(sIdx + 1);
-          const hasProse = intermediateSegments.some(seg => /[a-zA-Z]{2,}/.test(seg.replace(/\b(?:sin|cos|tan|sec|csc|cot|log|ln|sqrt|cbrt|exp|abs|pi|deg)\b/gi, '')));
-          if (hasProse) continue;
+          const hasProseOrSeparator = intermediateSegments.some(seg =>
+            /[,;]/.test(seg) ||
+            /[a-zA-Z]{2,}/.test(seg.replace(/\b(?:sin|cos|tan|sec|csc|cot|log|ln|sqrt|cbrt|exp|abs|pi|deg)\b/gi, ''))
+          );
+          if (hasProseOrSeparator) continue;
         }
         const seg = segments[sIdx];
         const suffixMatch = seg.match(/(?:^|[=:,;]|\b(?:is|as|to|of|because|gives|gives\s+us|equals?|we\s+have|so|then|that|therefore|thus|hence|calculate|calculating|compute|computing|find|yields?|get|got)\s+|[a-zA-Z\\]+\s*=)\s*((?:[-+]?[\s0-9.()+\-*/^]+|\bpi\b|\bsqrt\([^\)]+\)|\b(?:log10|log|ln)\s*\([^\)]+\)|\b(?:sin|cos|tan|sec|csc|cot)\s*\([^\)]+\))+)$/i);
@@ -3045,12 +3077,21 @@ function extractClaims(text, userPrompt = '') {
       }
 
       // 10e. Physics Kinematics: Final velocity from acceleration and time from rest
-      const kinMatch = cleanPrompt.match(/final\s+velocity\s+for\s+an\s+object\s+accelerating\s+at\s+([\d.]+)\s*m\/s\^?2\s+for\s+([\d.]+)\s*seconds?(?:\s+from\s+rest)?/i) ||
-                       cleanPrompt.match(/accelerat(?:es?|ing)\s+at\s+([\d.]+)\s*m\/s\^?2.*?([\d.]+)\s*seconds?/i);
+      const cleanPromptForKin = cleanPrompt
+        .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, '$1')
+        .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
+        .replace(/\s+/g, ' ');
+      const kinMatch = cleanPromptForKin.match(/final\s+velocity\s+for\s+an\s+object\s+accelerating\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2\s+for\s+([\d.]+)\s*seconds?(?:\s+from\s+rest)?/i) ||
+                       cleanPromptForKin.match(/accelerat(?:es?|ing)\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2.*?([\d.]+)\s*seconds?/i);
       if (kinMatch) {
         const a = parseFloat(kinMatch[1]);
         const t = parseFloat(kinMatch[2]);
-        const propVal = parseFloat(candidateBoxed);
+        let propVal = parseFloat(candidateBoxed);
+        if (isNaN(propVal)) {
+          const vAssignM = candidateBoxed.match(/\bv(?:_f)?\s*=\s*([-+]?\d+(?:\.\d+)?)/i) ||
+                           text.match(/\bv(?:_f)?\s*=\s*[^=\n]*?=\s*([-+]?\d+(?:\.\d+)?)\s*(?:\\text\{)?\s*m\/s/i);
+          if (vAssignM) propVal = parseFloat(vAssignM[1]);
+        }
         if (!isNaN(a) && !isNaN(t) && !isNaN(propVal) && !claims.some(c => c.domain === 'physics' && c.claim_type === 'kinematics_velocity')) {
           claims.push({
             domain: 'physics',
@@ -5156,12 +5197,22 @@ function auditPromptClaimFidelity(claims, prompt, verificationResults = null) {
   const isTheoreticalPhysicsPrompt =
     /(?:^|[^a-zA-Z])ds\s*(?:\^\s*\{?2\}?|²)\s*=/.test(prompt) ||
     /\b(?:schwarzschild|geodesics?|lagrangian|hamilton[-\s]*jacobi|christoffel|killing\s+vectors?|line\s+element)\b/i.test(prompt);
-  if (!isTheoreticalPhysicsPrompt && /\bsolve\b/i.test(promptForSolveCheck) && prompt.includes('=')) {
+  const isDifferentialEqPrompt =
+    /\b(?:dy\s*\/\s*dx|dx\s*\/\s*dt|d\^2y\s*\/\s*dx\^2|differential\s+equation)\b/i.test(prompt) ||
+    /\\(?:d|t)?frac\{d(?:\^\s*\{?\d+\}?)?y\}\{dx(?:\^\s*\{?\d+\}?)?\}/i.test(prompt) ||
+    /\by'\s*=/i.test(prompt);
+  const isComplexConjugateLocusPrompt = /\\(?:overline|bar)\b/.test(prompt);
+  if (!isTheoreticalPhysicsPrompt && !isDifferentialEqPrompt && !isComplexConjugateLocusPrompt && /\bsolve\b/i.test(promptForSolveCheck) && prompt.includes('=')) {
     const isContextualSubstitutionPrompt = /\b(?:substitute|plug)\s+(?:that\s+(?:value|result|answer)|[a-zA-Z]\s+from\s+the\s+previous)\b/i.test(prompt);
+    const isParametricOrIdentitySolve =
+      /\b(?:all\s+real\s+values\s+of|in\s+terms\s+of|parameter|repeated\s+roots?)\b/i.test(prompt) ||
+      safeClaims.some((c, idx) => c && c.claim_type === 'symbolic_equivalence' && (!hasVerifications || isVerifiedStatus(verificationResults[idx])) &&
+        c.data?.expr1 && c.data?.expr2 && prompt.replace(/\s+/g, '').includes('='));
     const check = hasAffirmativelyVerifiedClaim(
       c => c.claim_type === 'equation_solution' ||
            c.claim_type === 'system_solution' ||
-           (isContextualSubstitutionPrompt && c.claim_type === 'substitution_evaluation')
+           (isContextualSubstitutionPrompt && c.claim_type === 'substitution_evaluation') ||
+           (isParametricOrIdentitySolve && c.claim_type === 'symbolic_equivalence')
     );
     if (!check.ok) {
       return {

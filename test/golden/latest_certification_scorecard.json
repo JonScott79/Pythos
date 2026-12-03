@@ -1,8 +1,8 @@
 {
-  "startedAt": "2026-12-03T03:18:26.746Z",
-  "completedAt": "2026-12-03T03:20:00.197Z",
-  "timestamp": "2026-12-03T03:20:00.197Z",
-  "durationMs": 93448.47,
+  "startedAt": "2026-12-03T14:55:24.755Z",
+  "completedAt": "2026-12-03T15:00:08.155Z",
+  "timestamp": "2026-12-03T15:00:08.155Z",
+  "durationMs": 283397.42,
   "branch": "staging/trig-notation-diagnostics-fix",
   "productionMasterCommit": "fb3d3d1c08e77cc2ec905b3b0560cf708d231f33",
   "seed": 20261126,
@@ -26,30 +26,30 @@
     "solverAndAlternativeMethodRoutingAccuracyPct": 100,
     "metamorphicInvarianceAccuracyPct": 100,
     "seededRandomizedCorpusAccuracyPct": 100,
-    "medianLatencyMs": 2.84,
-    "p95LatencyMs": 39.66
+    "medianLatencyMs": 19.21,
+    "p95LatencyMs": 220.89
   },
   "latencyBoundaries": {
     "canonicalParserAndDualOracle": {
       "sampleCount": 25,
-      "p50Ms": 0.15,
-      "p95Ms": 0.25,
-      "minMs": 0.08,
-      "maxMs": 0.89
+      "p50Ms": 1.33,
+      "p95Ms": 2.44,
+      "minMs": 0.67,
+      "maxMs": 6.45
     },
     "deterministicCasSolvers": {
       "sampleCount": 9,
-      "p50Ms": 15.43,
-      "p95Ms": 307.26,
-      "minMs": 0.18,
-      "maxMs": 307.26
+      "p50Ms": 75.62,
+      "p95Ms": 1420.43,
+      "minMs": 1.11,
+      "maxMs": 1420.43
     },
     "independentVerificationPipeline": {
       "sampleCount": 534,
-      "p50Ms": 2.84,
-      "p95Ms": 39.66,
-      "minMs": 0.01,
-      "maxMs": 1182.27
+      "p50Ms": 19.21,
+      "p95Ms": 220.89,
+      "minMs": 0.07,
+      "maxMs": 4162.92
     },
     "endToEndHostedLlmResponse": {
       "sampleCount": 7,
@@ -859,84 +859,84 @@
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 59.02
+        "durationMs": 111.75
       },
       {
         "suite": "test/test-trig-notation-diagnostics.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 3007.98
+        "durationMs": 13509.09
       },
       {
         "suite": "test/test-alternative-method-context.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 2499.87
+        "durationMs": 10057.57
       },
       {
         "suite": "test/test-schwarzschild-photon-sphere.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 3183.73
+        "durationMs": 11905.82
       },
       {
         "suite": "test/test-equivalence-authority-audit.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 26240.29
+        "durationMs": 80333.98
       },
       {
         "suite": "test/test-final-architectural-qualification.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 19400.09
+        "durationMs": 42832.14
       },
       {
         "suite": "test/test-conversational-intent-routing.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 5852.05
+        "durationMs": 10361.73
       },
       {
         "suite": "test/test-problem-model-and-challenge-audit.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 2094.21
+        "durationMs": 5947.84
       },
       {
         "suite": "test/test-truth-first-recovery.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 4362.87
+        "durationMs": 13919.51
       },
       {
         "suite": "test/test-trick-math-and-multi-turn-isolation.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 6964.88
+        "durationMs": 20280.19
       },
       {
         "suite": "test/test-29-adversarial-matrix.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 5997.02
+        "durationMs": 20650.26
       },
       {
         "suite": "test/runner.js",
         "exitCode": 0,
         "hasPassEvidence": true,
         "passed": true,
-        "durationMs": 4204.09
+        "durationMs": 9766.5
       }
     ]
   },

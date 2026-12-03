@@ -418,9 +418,10 @@ function extractSpecialistTask(userText) {
     }
   }
 
-  // 5. Circle Geometry (Area, Circumference, Equation)
+  // 5. Circle Geometry (Area, Circumference, Equation) — never hijack related-rates calculus problems!
   // e.g. "circle with radius 5", "circle with diameter 10"
-  if (/\bcircle\b/i.test(clean) && !isSector) {
+  const isRelatedRatesPrompt = /\b(?:increases?|increasing|decreases?|decreasing|rate\s+of|how\s+fast|expanding|shrinking|growing|changing\s+at|per\s+second|per\s+minute|cm\/s|m\/s)\b/i.test(clean);
+  if (/\bcircle\b/i.test(clean) && !isSector && !isRelatedRatesPrompt) {
     const rMatch = clean.match(/(?:radius|r)\s*(?:=|is)?\s*([-+]?\d+(?:\.\d+)?)/i);
     const dMatch = clean.match(/(?:diameter|d)\s*(?:=|is)?\s*([-+]?\d+(?:\.\d+)?)/i);
     if (rMatch || dMatch) {
@@ -595,9 +596,12 @@ function normalizeEquationForRootSolver(rawEq) {
 function extractRootSolvingTask(cleanText) {
   if (!cleanText || !cleanText.includes('=')) return null;
   const normalizedInput = normalizeUnicodeSuperscriptsForSolver(cleanText);
-  // Avoid hijacking inequality, graphing prompts, conceptual implication questions (e.g. "If a^2=b^2, does that always mean a=b?"), or multi-equation systems
+  // Avoid hijacking inequality, graphing prompts, implicit differentiation, logical quantifiers, physics constant assignments, complex-conjugate loci, or conceptual implication questions
   if (/[<>≤≥]/.test(normalizedInput)) return null;
   if (/\b(?:graph|plot|sketch|draw)\b/i.test(normalizedInput)) return null;
+  if (/\b(?:dy\s*\/\s*dx|dx\s*\/\s*dt|implicit(?:ly)?\s+differenti|differential\s+equation)\b/i.test(normalizedInput)) return null;
+  if (/\b(?:is\s+the\s+statement|for\s+every\s+real|there\s+exists\s+a\s+real|counterexample|prove\s+that|is\s+.*?\s+true\??)\b/i.test(normalizedInput)) return null;
+  if (/\\(?:overline|bar)\b/.test(normalizedInput)) return null;
   if (/^\s*if\b[\s\S]*\b(?:does\s+(?:that|it|this)\s+(?:always\s+)?mean|is\s+it\s+(?:always\s+)?true|must\s+(?:it|that)|always\s+imply)\b/i.test(normalizedInput) && !/\bsolve\s+for\b/i.test(normalizedInput)) {
     return null;
   }
@@ -623,6 +627,9 @@ function extractRootSolvingTask(cleanText) {
   }
 
   if (!eqCandidate || !eqCandidate.includes('=')) return null;
+  // Skip physics/unit constant assignments like "g = 9.8 \text{ m/s}^2" or "v_0 = 30 m/s"
+  if (/\\(?:text|mathrm)\s*\{[^}]*(?:m\/s|cm|km|kg|N|J|W|Hz|Pa|rad|deg|sec|s\b)/i.test(eqCandidate)) return null;
+  if (/^\s*[a-zA-Z](?:_\{?[0-9a-zA-Z]+\}?)?\s*=\s*[-+]?\d+(?:\.\d+)?(?:\s*(?:\\text\{[^}]*\}|[a-zA-Z/^\d]+))?\s*$/.test(eqCandidate)) return null;
   const normalized = normalizeEquationForRootSolver(eqCandidate);
   const parts = normalized.split('=');
   if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) return null;
@@ -630,8 +637,10 @@ function extractRootSolvingTask(cleanText) {
 
   const hasTrig = /\b(sin|cos|tan|csc|sec|cot)\s*\(/i.test(normalized);
   const hasHighDegPoly = /\^[2-9]|\*\*[2-9]/.test(normalized);
-  const hasNonPoly = /\b(?:sqrt|log|ln|abs)\s*\(/i.test(normalized) || normalized.includes('|');
+  const hasNonPoly = /\b(?:sqrt|log|ln|abs)\s*\(/i.test(normalized) || normalized.includes('|') || /\^\s*\(?\s*[-+]?\d+\s*\/\s*\d+\s*\)?/.test(normalized);
   if (!hasTrig && !hasHighDegPoly && !hasNonPoly) return null;
+
+  const complexDomain = /\b(?:over\s+the\s+complex|complex\s+(?:numbers?|roots?|solutions?)|in\s+\\?mathbb\{?C\}?)\b/i.test(normalizedInput);
 
   // Extract optional bounded interval (e.g. "on [0, 2\pi)", "in [0, 2pi]", "for x \in (0, pi)")
   const unwrappedForInt = normalizedInput
@@ -642,7 +651,7 @@ function extractRootSolvingTask(cleanText) {
   const intMatch = unwrappedForInt.match(/(?:\bon\b|\bin\b|\\in\b|∈)\s*([(\[]\s*[^,\)\]]+\s*,\s*[^,\)\]]+\s*[)\]])/i);
   const interval = intMatch ? intMatch[1].replace(/\\pi\b|π/g, 'pi').trim() : null;
 
-  // Detect primary variable (strip function names first)
+  // Detect primary variable (strip function names first; prefer x/z/t over parameter k/a/b/c/m/n)
   const strippedFns = normalized.replace(/\b(sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|asin|acos|atan|sqrt|log|ln|exp|abs|pi)\b/gi, '');
   const varMatches = strippedFns.match(/(?<![a-zA-Z])([a-zA-Z])(?![a-zA-Z])/g) || [];
   const filteredVars = varMatches.filter(v => !['e', 'i', 'k', 'n'].includes(v));
@@ -653,7 +662,8 @@ function extractRootSolvingTask(cleanText) {
     operation: 'ROOT_SOLVING',
     equation: normalized,
     variable,
-    ...(interval ? { interval } : {})
+    ...(interval ? { interval } : {}),
+    ...(complexDomain ? { complexDomain: true } : {})
   };
 }
 
@@ -728,6 +738,7 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
     return await rootSolver.solveEquationRoots(task.equation, {
       variable: task.variable,
       ...(task.interval ? { interval: task.interval } : {}),
+      ...(task.complexDomain ? { complexDomain: true } : {}),
       timeoutMs
     });
   }

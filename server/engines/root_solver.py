@@ -166,8 +166,9 @@ def solve_equation_roots(payload: dict) -> dict:
                 break
             norm = next_norm
         lhs_s, rhs_s = [part.strip() for part in norm.split("=", 1)]
-        x = sp.Symbol(var_name, real=True)
-        local_map = {var_name: x, "pi": sp.pi, "e": sp.E, "ln": sp.log, "log": sp.log, "Abs": sp.Abs, "abs": sp.Abs}
+        complex_domain = bool(payload.get("complexDomain", False))
+        x = sp.Symbol(var_name) if complex_domain else sp.Symbol(var_name, real=True)
+        local_map = {var_name: x, "pi": sp.pi, "e": sp.E, "ln": sp.log, "log": sp.log, "Abs": sp.Abs, "abs": sp.Abs, "I": sp.I}
         lhs_expr = safe_sympify(lhs_s, locals=local_map)
         rhs_expr = safe_sympify(rhs_s, locals=local_map)
         diff_expr = sp.simplify(lhs_expr - rhs_expr)
@@ -175,6 +176,76 @@ def solve_equation_roots(payload: dict) -> dict:
         return {"status": "FAILED", "error": f"UNSAFE_EXPRESSION: {sec_err}"}
     except Exception as e:
         return {"status": "FAILED", "error": f"Parse error: {e}"}
+
+    # 0a. Algebraic Identity Equation (LHS - RHS ≡ 0 on its domain, e.g. (x^2-1)/(x-1) = x+1 -> all real x != 1)
+    if diff_expr == 0:
+        raw_dens_id = _extract_raw_denominators(lhs_s, x) + _extract_raw_denominators(rhs_s, x)
+        id_poles = []
+        for d_expr in raw_dens_id:
+            if not d_expr.has(x):
+                continue
+            try:
+                for sol in sp.solve(d_expr, x):
+                    val = complex(sol.evalf(20))
+                    if abs(val.imag) < 1e-9 and abs(val.real) < 1e12:
+                        rv = round(float(val.real), 8)
+                        if not any(abs(rv - ep) < 1e-7 for ep in id_poles):
+                            id_poles.append(rv)
+            except Exception:
+                pass
+        id_poles.sort()
+        pole_strs = [str(int(round(p))) if abs(p - round(p)) < 1e-9 else f"{p:g}" for p in id_poles]
+        if pole_strs:
+            excl_txt = ", ".join(f"{var_name} != {p}" for p in pole_strs)
+            excl_ltx = ",\\; ".join(f"{var_name} \\neq {p}" for p in pole_strs)
+            return {
+                "status": "VERIFIED",
+                "operation": "IDENTITY_EQUATION",
+                "isIdentity": True,
+                "excluded_poles": id_poles,
+                "exactResult": f"ALL_REAL_EXCEPT: {excl_txt}",
+                "latexResult": f"\\text{{All real }} {var_name} \\text{{ with }} {excl_ltx}",
+                "formattedResult": f"All real {var_name} ({excl_txt})",
+            }
+        return {
+            "status": "VERIFIED",
+            "operation": "IDENTITY_EQUATION",
+            "isIdentity": True,
+            "excluded_poles": [],
+            "exactResult": "ALL_REAL",
+            "latexResult": f"\\text{{All real }} {var_name}",
+            "formattedResult": f"All real {var_name}",
+        }
+
+    # 0b. Complex-Domain Root Solving when explicitly requested (e.g. "Solve z^2 + 4z + 13 = 0 over the complex numbers")
+    if complex_domain:
+        try:
+            comp_sols = sp.solve(sp.Eq(lhs_expr, rhs_expr), x)
+            valid_comp = []
+            for cs in comp_sols:
+                try:
+                    chk = complex(sp.N(lhs_expr.subs(x, cs) - rhs_expr.subs(x, cs), 25))
+                    if math.isfinite(chk.real) and math.isfinite(chk.imag) and abs(chk) < 1e-7:
+                        valid_comp.append(sp.simplify(cs))
+                except Exception:
+                    continue
+            if valid_comp:
+                def _fmt_complex(s_expr):
+                    txt = str(s_expr).replace("*I", "i").replace("I", "i")
+                    ltx = sp.latex(s_expr).replace(" i", "i")
+                    return txt, ltx
+                pairs = [_fmt_complex(c) for c in valid_comp]
+                return {
+                    "status": "VERIFIED",
+                    "operation": "COMPLEX_ROOTS",
+                    "complexDomain": True,
+                    "symbolic_roots": [p[0] for p in pairs],
+                    "exactResult": ", ".join(p[0] for p in pairs),
+                    "latexResult": ",\\; ".join(f"{var_name} = {p[1]}" for p in pairs),
+                    "formattedResult": ", ".join(f"{var_name} = {p[0]}" for p in pairs),
+                }
+        except Exception:
+            pass
 
     # Parse optional bounded real interval (e.g. "[0, 2*pi)", "(0, pi]")
     bounded_interval = None
@@ -344,12 +415,32 @@ def solve_equation_roots(payload: dict) -> dict:
             "exactResult": ", ".join(g["formatted"] for g in general_solutions) if general_solutions else "NO_REAL_SOLUTION",
         }
 
-    # 2. Direct polynomial / rational equation (strict pole exclusion)
+    # 2. Direct polynomial / rational equation (strict pole exclusion + parametric symbolic fallback)
     try:
         raw_dens = _extract_raw_denominators(lhs_s, x) + _extract_raw_denominators(rhs_s, x)
         num, den = sp.fraction(sp.together(diff_expr))
         if den != 1:
             raw_dens.append(den)
+        extra_params = sorted([s for s in num.free_symbols if s != x], key=lambda s: s.name)
+        if extra_params:
+            param_sols = sp.solve(sp.expand(num), x)
+            valid_param_sols = []
+            for ps in param_sols:
+                try:
+                    if sp.simplify(diff_expr.subs(x, ps)) == 0:
+                        valid_param_sols.append(sp.simplify(ps))
+                except Exception:
+                    continue
+            if valid_param_sols:
+                return {
+                    "status": "VERIFIED",
+                    "operation": "PARAMETRIC_SYMBOLIC_ROOTS",
+                    "parameters": [p.name for p in extra_params],
+                    "symbolic_roots": [str(s) for s in valid_param_sols],
+                    "exactResult": ", ".join(str(s) for s in valid_param_sols),
+                    "latexResult": ",\\; ".join(f"{var_name} = {sp.latex(s)}" for s in valid_param_sols),
+                    "formattedResult": ", ".join(f"{var_name} = {s}" for s in valid_param_sols),
+                }
         all_roots = _solve_polynomial_real_roots(sp.expand(num), x)
         roots = []
         excluded_poles = []

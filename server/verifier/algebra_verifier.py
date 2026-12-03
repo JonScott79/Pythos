@@ -693,9 +693,12 @@ def verify_algebra(claim: dict) -> dict:
 
         for prop in proposed_solutions:
             try:
-                # Support complex roots like i, -i
-                if isinstance(prop, str) and prop.strip().lower() in ('i', '-i'):
-                    val_sym = sp.I if prop.strip().lower() == 'i' else -sp.I
+                # Support general complex roots like i, -i, -2 + 3i, -2 - 3i, 3i
+                if isinstance(prop, str) and variable_str.lower() != 'i' and _re.search(r'(?<![a-zA-Z])i(?![a-zA-Z])', prop.strip()):
+                    comp_norm = prop.strip()
+                    comp_norm = _re.sub(r'(\d)\s*i\b', r'\1*I', comp_norm)
+                    comp_norm = _re.sub(r'(?<![a-zA-Z])i(?![a-zA-Z])', 'I', comp_norm)
+                    val_sym = safe_sympify(comp_norm, locals={"I": sp.I, "pi": sp.pi, "sqrt": sp.sqrt})
                     lhs_val = lhs.subs(var, val_sym)
                     rhs_val = rhs.subs(var, val_sym)
                     if (lhs_val == sp.zoo or lhs_val == sp.nan or lhs_val == sp.oo or lhs_val == -sp.oo or
