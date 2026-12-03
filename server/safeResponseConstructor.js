@@ -398,7 +398,15 @@ function constructSafeVerifiedResponse({
   }
 
   // 3. SPECIALIST ASSIST CAS GROUND TRUTH (Derivatives, Integrals, Root Solving, Simplifications, Geometry, Divergent Improper Integrals)
-  if (specialistEval && specialistEval.matched && specialistEval.outcomeCategory === 'DIVERGENT_INTEGRAL' && specialistEval.result) {
+  const isDivergentSpecialist = Boolean(
+    specialistEval && specialistEval.matched && specialistEval.result && (
+      specialistEval.outcomeCategory === 'DIVERGENT_INTEGRAL' ||
+      specialistEval.result.outcomeCategory === 'DIVERGENT_INTEGRAL' ||
+      specialistEval.result.error === 'DIVERGENT_INTEGRAL' ||
+      specialistEval.result.error === 'NON_CONVERGENT_INTEGRAL'
+    )
+  );
+  if (isDivergentSpecialist) {
     const task = specialistEval.task || {};
     const expr = toCleanMathDisplay(task.expression || specialistEval.result.integrand || '');
     const v = task.variable || specialistEval.result.variable || 'x';

@@ -1516,8 +1516,11 @@ function extractClaims(text, userPrompt = '') {
     if (/\b(?:with|where|given|for)\s+[a-zA-Z0-9_]+\s*=/i.test(rawEq)) continue;
     if (/\b(?:determinant|cramer|matrix|D_[a-zA-Z]|D\s*=)/i.test(rawEq)) continue;
     if (/\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal|reject(?:ed|ing)?|exclud(?:ed|ing)?|discard(?:ed|ing)?|extraneous|not\s+allowed)\b/i.test(rawEq) || /\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal|reject(?:ed|ing)?|exclud(?:ed|ing)?|discard(?:ed|ing)?|extraneous|not\s+allowed)\b/i.test(eqVarMatch[0])) continue;
-    // Also guard Pattern 5b against harvesting rejected candidates from prose like "Setting x + 3 = 6 gives x = 3. However, x = 3 is excluded..."
+    // Also guard Pattern 5b against harvesting rejected candidates or truncated repeating decimals (e.g. x = 0.\overline{9} -> truncated to 0)
     const afterEqVar = text.slice(eqVarMatch.index + eqVarMatch[0].length, eqVarMatch.index + eqVarMatch[0].length + 140);
+    if (/^\s*(?:\.\\(?:overline|bar)\b|\\(?:ldots|dots|cdots)\b|\.\.\.)/.test(afterEqVar)) {
+      continue;
+    }
     if (/\b(?:however|but)\b[^.\n]{0,80}\b(?:excluded|extraneous|rejected|invalid|undefined|denominator\s+(?:is\s+)?zero|no\s+(?:real\s+)?solution)\b/i.test(afterEqVar) ||
         /\b(?:excluded|extraneous|rejected|not\s+a\s+solution|makes?\s+the\s+denominator\s+zero)\b/i.test(afterEqVar.split(/\r?\n/)[0])) {
       continue;
@@ -1733,7 +1736,7 @@ function extractClaims(text, userPrompt = '') {
               /\b(?:is\s+(?:excluded|extraneous|rejected|invalid|undefined|not\s+a\s+solution|not\s+in\s+the\s+domain)|extraneous|rejected|excluded\s+from\s+the\s+domain|makes?\s+the\s+denominator\s+zero|violates?\s+the\s+domain|does\s+not\s+satisfy|fails?\s+the\s+check)\b/i.test(afterClause) ||
               /(?:\\|\b)(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|ln|exp|sqrt)\s*(?:\^\s*\{?\d+\}?\s*)?$/i.test(prefix) ||
               /(?:[\^*\/+\-)]|\\(?:cdot|times|div))\s*$/i.test(prefix) ||
-              /^(?:[a-zA-Z√⁰¹²³⁴⁵⁶⁷⁸⁹]|\\(?![)\],;!\s]|q?quad\b|text\b|mathrm\b|right\b)|\s*\*?\s*(?:pi|π|k|n|e|i|theta|θ|\\pi|\\sqrt|\\frac)\b)/i.test(afterMatch)) {
+              /^(?:\s*\.\s*\\(?:overline|bar)\b|\s*(?:\\(?:ldots|dots|cdots)\b|\.\.\.)|[a-zA-Z√⁰¹²³⁴⁵⁶⁷⁸⁹]|\\(?![)\],;!\s]|q?quad\b|text\b|mathrm\b|right\b)|\s*\*?\s*(?:pi|π|k|n|e|i|theta|θ|\\pi|\\sqrt|\\frac)\b)/i.test(afterMatch)) {
             continue;
           }
           const parsedVals = parseSolutionNumbers(m[1]);
@@ -2859,7 +2862,13 @@ function extractClaims(text, userPrompt = '') {
       }
 
       // 10c-2. Calculus Indefinite Integrals / Antiderivatives: Evaluate \int <expr> dx, Integrate <expr>, Antiderivative of <expr>
-      if (!/\bfrom\s+[-\d.a-zA-Z\\]+\s+to\s+[-\d.a-zA-Z\\]+/i.test(cleanPrompt) && !/\\int_/.test(cleanPrompt)) {
+      // Exclude definite / improper real-line integrals ("from a to b", "over the entire real line") and divergence status boxes ("Diverges").
+      const isImproperOrDefiniteIntegralPrompt =
+        /\bfrom\s+[-\d.a-zA-Z\\]+\s+to\s+[-\d.a-zA-Z\\]+/i.test(cleanPrompt) ||
+        /\\int_/.test(cleanPrompt) ||
+        /\b(?:over|on|across)\s+(?:the\s+(?:entire\s+|whole\s+)?real\s+line|all\s+real\s+numbers|\(\s*(?:-\\infty|-∞|-inf|-oo)|\\mathbb\{R\}|ℝ|\bR\b)/i.test(cleanPrompt);
+      const isDivergenceStatusBox = /^(?:diverges?|divergent|does\s+not\s+converge|undefined|dne)$/i.test(String(candidateBoxed || '').trim());
+      if (!isImproperOrDefiniteIntegralPrompt && !isDivergenceStatusBox) {
         const intPromptMatch = cleanPrompt.match(/^(?:evaluate|compute|calculate|find)?\s*(?:the\s+)?(?:(?:indefinite\s+)?integral\s+of|antiderivative\s+of|integrate|\\int|∫)\s*(.+?)(?:\s+with\s+respect\s+to\s+([a-zA-Z])|(?:\s|\\,|\\;|\\!|\*)+d([a-zA-Z]))?$/i);
         if (intPromptMatch) {
           const intExpr = intPromptMatch[1]
