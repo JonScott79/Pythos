@@ -33,7 +33,8 @@ const inputInterpreter = require('./inputInterpreter');
 const {
   classifyDeliveryGateOutcome,
   buildTrustBannerSpec,
-  shouldBufferDraftTokens
+  shouldBufferDraftTokens,
+  syncRecoveredVerificationEvaluation
 } = require('./deliveryGate');
 const PORT = process.env.PORT || 3006;
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 180000; // 180s timeout for vision models
@@ -1203,6 +1204,16 @@ async function executeGroqVisionCall(provider, { messages, visionSystemPrompt, o
           err.body = gBody;
           if (gRes.headers['retry-after']) {
             err.retryAfter = parseInt(gRes.headers['retry-after'], 10);
+          } else {
+            // Parse Groq body durations like "Please try again in 6m36.939s" or "1h2m10s"
+            const durMatch = String(gBody || '').match(/try\s+again\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+            if (durMatch) {
+              const hrs = parseInt(durMatch[1] || '0', 10);
+              const mins = parseInt(durMatch[2] || '0', 10);
+              const secs = Math.ceil(parseFloat(durMatch[3] || '0'));
+              const totalSec = hrs * 3600 + mins * 60 + secs;
+              if (totalSec > 0) err.retryAfter = Math.min(totalSec, 3600);
+            }
           }
           return rejectGroq(err);
         }
@@ -1733,6 +1744,16 @@ ${m.content.slice(PYTHOS_SYSTEM_PROMPT.length).trim()}`;
           err.body = gBody;
           if (gRes.headers['retry-after']) {
             err.retryAfter = parseInt(gRes.headers['retry-after'], 10);
+          } else {
+            // Parse Groq body durations like "Please try again in 6m36.939s" or "1h2m10s"
+            const durMatch = String(gBody || '').match(/try\s+again\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+            if (durMatch) {
+              const hrs = parseInt(durMatch[1] || '0', 10);
+              const mins = parseInt(durMatch[2] || '0', 10);
+              const secs = Math.ceil(parseFloat(durMatch[3] || '0'));
+              const totalSec = hrs * 3600 + mins * 60 + secs;
+              if (totalSec > 0) err.retryAfter = Math.min(totalSec, 3600);
+            }
           }
           return rejectGroq(err);
         }
@@ -2135,7 +2156,7 @@ async function executeRevisionCall(candidateResult, { revisionPrompt, effectiveO
         }))
       ];
       try {
-        const revRes = textSelection.provider.name === 'gemini-text'
+        const revRes = textSelection.provider.name.startsWith('gemini-text')
           ? await executeGeminiTextCall(textSelection.provider, { messages: textOnlyMessages, options: revisionOpts, timeoutMs, signal })
           : await executeGroqTextCall(textSelection.provider, { messages: textOnlyMessages, options: revisionOpts, timeoutMs, signal });
         return revRes?.content || '';
@@ -2146,9 +2167,9 @@ async function executeRevisionCall(candidateResult, { revisionPrompt, effectiveO
     return '';
   }
 
-  if (candidateResult.provider === 'groq-text') {
+  if (candidateResult.provider && candidateResult.provider.startsWith('groq-text')) {
     const groqSelection = providerPolicy.selectProvider({ capability: 'text', exclude: ['ollama-text'] });
-    if (groqSelection.provider && groqSelection.provider.name === 'groq-text') {
+    if (groqSelection.provider && groqSelection.provider.name.startsWith('groq-text')) {
       try {
         const revRes = await executeGroqTextCall(groqSelection.provider, {
           messages: revisionPrompt,
@@ -2164,9 +2185,9 @@ async function executeRevisionCall(candidateResult, { revisionPrompt, effectiveO
     }
   }
 
-  if (candidateResult.provider === 'gemini-text') {
-    const geminiSelection = providerPolicy.selectProvider({ capability: 'text', exclude: ['ollama-text', 'groq-text'] });
-    if (geminiSelection.provider && geminiSelection.provider.name === 'gemini-text') {
+  if (candidateResult.provider && candidateResult.provider.startsWith('gemini-text')) {
+    const geminiSelection = providerPolicy.selectProvider({ capability: 'text', exclude: ['ollama-text', 'groq-text', 'groq-text-fallback'] });
+    if (geminiSelection.provider && geminiSelection.provider.name.startsWith('gemini-text')) {
       try {
         const revRes = await executeGeminiTextCall(geminiSelection.provider, {
           messages: revisionPrompt,
@@ -3414,11 +3435,11 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             truncated: resOllama.truncated === true
           };
           break;
-        } else if (selectedProvider.name === 'groq-text') {
+        } else if (selectedProvider.name.startsWith('groq-text')) {
           if (isPrimary) {
-            console.log(`[PRIMARY BRAIN] Invoking primary reasoning provider 'groq-text' (model: ${selectedProvider.model})...`);
+            console.log(`[PRIMARY BRAIN] Invoking primary reasoning provider '${selectedProvider.name}' (model: ${selectedProvider.model})...`);
           } else {
-            console.warn(`[BACKUP BRAIN] Primary reasoning failed. Invoking backup reasoning provider 'groq-text' (model: ${selectedProvider.model})...`);
+            console.warn(`[BACKUP BRAIN] Primary reasoning failed. Invoking backup reasoning provider '${selectedProvider.name}' (model: ${selectedProvider.model})...`);
           }
           const resGroq = await executeGroqTextCall(selectedProvider, {
             messages: ollamaMessages,
@@ -3433,7 +3454,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             throw emptyErr;
           }
 
-          console.log(`[${isPrimary ? 'PRIMARY' : 'BACKUP'} BRAIN] ${isPrimary ? 'Primary' : 'Backup'} candidate generated by 'groq-text' (${resGroq.content.length} chars). Forwarding to Verification Bridge.`);
+          console.log(`[${isPrimary ? 'PRIMARY' : 'BACKUP'} BRAIN] ${isPrimary ? 'Primary' : 'Backup'} candidate generated by '${selectedProvider.name}' (${resGroq.content.length} chars). Forwarding to Verification Bridge.`);
           if (isStreaming && !res.writableEnded) {
             if (!res.headersSent) {
               res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -3457,11 +3478,11 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             ...(isPrimary ? {} : { backupTriggerReason: primaryFailureError ? (primaryFailureError.code || primaryFailureError.message) : 'PRIMARY_UNAVAILABLE' })
           };
           break;
-        } else if (selectedProvider.name === 'gemini-text') {
+        } else if (selectedProvider.name.startsWith('gemini-text')) {
           if (isPrimary) {
-            console.log(`[PRIMARY BRAIN] Invoking primary reasoning provider 'gemini-text' (model: ${selectedProvider.model})...`);
+            console.log(`[PRIMARY BRAIN] Invoking primary reasoning provider '${selectedProvider.name}' (model: ${selectedProvider.model})...`);
           } else {
-            console.warn(`[BACKUP BRAIN] Primary reasoning failed. Invoking backup reasoning provider 'gemini-text' (model: ${selectedProvider.model})...`);
+            console.warn(`[BACKUP BRAIN] Primary reasoning failed. Invoking backup reasoning provider '${selectedProvider.name}' (model: ${selectedProvider.model})...`);
           }
           const resGemini = await executeGeminiTextCall(selectedProvider, {
             messages: ollamaMessages,
@@ -3476,7 +3497,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             throw emptyErr;
           }
 
-          console.log(`[${isPrimary ? 'PRIMARY' : 'BACKUP'} BRAIN] ${isPrimary ? 'Primary' : 'Backup'} candidate generated by 'gemini-text' (${resGemini.content.length} chars). Forwarding to Verification Bridge.`);
+          console.log(`[${isPrimary ? 'PRIMARY' : 'BACKUP'} BRAIN] ${isPrimary ? 'Primary' : 'Backup'} candidate generated by '${selectedProvider.name}' (${resGemini.content.length} chars). Forwarding to Verification Bridge.`);
           if (isStreaming && !res.writableEnded) {
             if (!res.headersSent) {
               res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -3504,11 +3525,21 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       } catch (callErr) {
         if (abortController.signal.aborted) throw callErr;
 
+        const errMsgStr = String(callErr.message || '');
+        const isPaymentRequired = callErr.statusCode === 402 || /\b402\b|payment\s+required|insufficient\s+credits|out\s+of\s+credits/i.test(errMsgStr);
+        const isRateLimitErr = callErr.statusCode === 429 || /rate_limit|rate limit|quota/i.test(errMsgStr);
+        const isTransientOverload = callErr.statusCode === 503 || /high\s+demand|overloaded|UNAVAILABLE/i.test(errMsgStr);
+
         if (isPrimary) {
           primaryFailureError = callErr;
           console.warn(`[BACKUP BRAIN] Primary text reasoning failed (${selectedProvider.name}): ${callErr.message}. Checking backup recovery...`);
-          if (callErr.statusCode === 429 || (callErr.message && /rate_limit|rate limit|quota/i.test(callErr.message))) {
-            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 30);
+          if (isPaymentRequired) {
+            console.warn(`[PROVIDER COOLDOWN] '${selectedProvider.name}' returned HTTP 402 (credits/payment required); placing on 1-hour automatic cooldown.`);
+            providerPolicy.recordRateLimit(selectedProvider.name, 3600);
+          } else if (isRateLimitErr) {
+            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
+          } else if (isTransientOverload) {
+            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
           }
           if (res.headersSent) {
             console.error('[BACKUP BRAIN] Primary failed after HTTP stream headers already sent; cannot recover across stream boundary.');
@@ -3517,10 +3548,13 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         } else {
           backupFailureError = callErr;
           console.error(`[BACKUP BRAIN] Backup provider '${selectedProvider.name}' failed:`, callErr.message);
-          const isRateLimit = callErr.statusCode === 429 || (callErr.message && /rate_limit|rate limit|quota/i.test(callErr.message));
-          if (isRateLimit) {
-            const retrySec = callErr.retryAfter || 60;
-            providerPolicy.recordRateLimit(selectedProvider.name, retrySec);
+          if (isPaymentRequired) {
+            console.warn(`[PROVIDER COOLDOWN] '${selectedProvider.name}' returned HTTP 402 (credits/payment required); placing on 1-hour automatic cooldown.`);
+            providerPolicy.recordRateLimit(selectedProvider.name, 3600);
+          } else if (isRateLimitErr) {
+            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
+          } else if (isTransientOverload) {
+            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
           }
         }
       }
@@ -4175,8 +4209,9 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       // Apply 4-State Trust Delivery Gate classification cleanly when not withheld
       if (!ollamaResponse.withheld) {
         if (ollamaResponse.safeResponseRecovered) {
-          // Certified deterministic recovery already passed independent re-verification (recoveredAuditOk)
-          verificationEvaluation.state = 'VERIFIED';
+          // Certified deterministic recovery already passed independent re-verification (recoveredAuditOk):
+          // synchronize counts/state before building trustReport so UI badges never render stale draft counts.
+          Object.assign(verificationEvaluation, syncRecoveredVerificationEvaluation(verificationEvaluation));
         } else if (gateDecision.verificationState === 'UNVERIFIED' || gateDecision.verificationState === 'PARTIALLY_VERIFIED') {
           verificationEvaluation.state = gateDecision.verificationState;
         }

@@ -568,16 +568,21 @@ function normalizeEquationForRootSolver(rawEq) {
   s = s.replace(/\\left|\\right/g, '');
   s = s.replace(/\\boxed\{([^}]*)\}/g, '$1');
   // Replace LaTeX fractions \frac{a}{b} -> ((a)/(b)) and radicals \sqrt{a} / √(a) -> sqrt(a)
+  // Loop 3 passes so nested structures like \frac{\sqrt{3}}{2} or \sqrt{\frac{x}{2}} expand completely!
   s = s.replace(/\\√/g, '√').replace(/\\∛/g, '∛');
-  s = s.replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)');
-  s = s.replace(/√\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
-  s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
-  s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
-  s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
+  for (let pass = 0; pass < 3; pass++) {
+    s = s.replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)');
+    s = s.replace(/√\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
+    s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
+    s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
+  }
   // Replace \sin^2 x, sin^2 x, \sin^{2}(x) -> (sin(x))^2
   s = s.replace(/\\?(sin|cos|tan|csc|sec|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*\(?\s*([a-zA-Z])\s*\)?/g, '($1($3))^$2');
+  // Replace spaceless LaTeX functions (\ln5 -> ln(5), \sin2x -> sin(2x), \cos3x -> cos(3x))
+  s = s.replace(/\\(sin|cos|tan|csc|sec|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '$1($2)');
   // Replace \sin x, \csc x, sin x, \ln x, \ln 5 -> fn(arg)
-  s = s.replace(/\\?(sin|cos|tan|csc|sec|cot|log|ln)\s+(\d+(?:\.\d+)?|[a-zA-Z])\b/g, '$1($2)');
+  s = s.replace(/\\?(sin|cos|tan|csc|sec|cot|log|ln)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?!\s*\()/g, '$1($2)');
   s = s.replace(/\\(sin|cos|tan|csc|sec|cot|log|ln)\b/g, '$1');
   s = s.replace(/\bln\b/g, 'log');
   s = s.replace(/\\pi\b|π/g, 'pi');

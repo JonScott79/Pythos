@@ -105,10 +105,12 @@ function extractGeneralTriangleParams(rawText) {
   }
 
   // Also support unlabeled three-angle statements:
-  // - "three angles of 60°", "three equal angles of 60 degrees", "all three angles are 60°"
+  // - "three angles of 60°", "three 60° angles", "three equal 60° angles", "all angles are 60°", "all three angles are 60°"
   // - "angles are 60°, 60°, 70°", "angles of 60°, 60°, and 70°"
   if (Object.values(angles).every(v => v === null)) {
-    const threeEqualAngles = text.match(/(?:three\s+(?:equal\s+)?angles\s+(?:of|measuring|are|=)\s*|all\s+three\s+angles\s+(?:are|equal|measure)\s*)([0-9]+(?:\.[0-9]+)?)\s*(?:°|\^\{\\circ\}|\^\\circ|deg(?:rees?)?)?/i);
+    const threeEqualAngles =
+      text.match(/(?:three\s+(?:equal\s+)?angles\s+(?:of|measuring|are|=)\s*|all\s+(?:three\s+)?angles\s+(?:are|equal|measure)\s*)([0-9]+(?:\.[0-9]+)?)\s*(?:°|\^\{\\circ\}|\^\\circ|deg(?:rees?)?)?/i) ||
+      text.match(/three\s+(?:equal\s+|congruent\s+)?([0-9]+(?:\.[0-9]+)?)\s*(?:°|\^\{\\circ\}|\^\\circ|deg(?:rees?)?)\s+angles\b/i);
     if (threeEqualAngles) {
       const angVal = parseFloat(threeEqualAngles[1]);
       if (Number.isFinite(angVal) && angVal > 0) {

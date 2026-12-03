@@ -380,6 +380,15 @@ function constructSafeVerifiedResponse({
     // 2e. Preflight Student Work Evaluation
     if (preflightToolResult.tool === 'evaluate_student_work') {
       const { status, isEqual, feedback } = preflightToolResult;
+      // Never wrap indeterminate / unknown / unparseable evaluations as a verified ❌ failure!
+      if (
+        status === 'STEP_INDETERMINATE' ||
+        status === 'UNKNOWN' ||
+        status === 'UNPARSEABLE' ||
+        status === 'AMBIGUOUS'
+      ) {
+        return null;
+      }
       const isCorrect = status === 'STEP_VERIFIED_CORRECT' || status === 'ANSWER_VERIFIED_CORRECT' || isEqual === true;
       const lines = [
         isCorrect ? `✅ **Your step is verified correct!**` : `❌ **Let's check this step carefully.**`,

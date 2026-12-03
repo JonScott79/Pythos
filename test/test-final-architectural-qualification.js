@@ -690,8 +690,13 @@ async function runFinalArchitecturalQualification() {
         const sel1 = providerPolicy.selectProvider({ capability: 'text' });
         assert.strictEqual(sel1.provider.name, 'groq-text');
 
-        // When groq-text is rate-limited in staging and no GEMINI_API_KEY is set:
+        // When groq-text is rate-limited in staging, it automatically fails over to groq-text-fallback (separate free-tier quota bucket):
         providerPolicy.recordRateLimit('groq-text', 17);
+        const sel1b = providerPolicy.selectProvider({ capability: 'text' });
+        assert.strictEqual(sel1b.provider.name, 'groq-text-fallback');
+
+        // When BOTH groq-text and groq-text-fallback are rate-limited and no GEMINI_API_KEY is set:
+        providerPolicy.recordRateLimit('groq-text-fallback', 17);
         const sel2 = providerPolicy.selectProvider({ capability: 'text' });
         assert.strictEqual(sel2.provider, null);
         assert.strictEqual(sel2.reason, 'ALL_RATE_LIMITED');

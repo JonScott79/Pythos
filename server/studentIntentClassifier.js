@@ -664,9 +664,41 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
     };
   }
 
-  if (hasActiveProblem && strippedFillerClean.includes('=') && strippedFillerClean.length <= 50) {
+  if (hasActiveProblem && strippedFillerClean.includes('=') && strippedFillerClean.length <= 80) {
     const eqSides = strippedFillerClean.split('=');
     if (eqSides.length === 2 && isMathematicalExpression(eqSides[0].trim()) && isMathematicalExpression(eqSides[1].trim())) {
+      const canonicalizeForEqCompare = (raw) => String(raw || '')
+        .replace(/^(?:please\s+)?(?:solve|find|evaluate)\s*/i, '')
+        .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, '')
+        .replace(/\\(ln|log|sin|cos|tan|sec|csc|cot)\s*(\d+(?:\.\d+)?)/g, '$1($2)')
+        .replace(/\\(ln|log|sin|cos|tan|sec|csc|cot)\b/g, '$1')
+        .replace(/[.,;?!]+$/g, '')
+        .replace(/\s+/g, '')
+        .toLowerCase();
+      const candNorm = canonicalizeForEqCompare(strippedFillerClean);
+      const activeExprNorm = canonicalizeForEqCompare(activeProblemState?.active?.activeExpression || '');
+      const origPromptNorm = canonicalizeForEqCompare(activeProblemState?.active?.originalPrompt || '');
+      const lastAssistantMsg = Array.isArray(conversationHistory)
+        ? [...conversationHistory].reverse().find(m => m && m.role === 'assistant')?.content || ''
+        : '';
+      const lastTurnWasWithheld = /\b(?:hit\s+a\s+snag|couldn'?t\s+(?:independently\s+)?verify|unable\s+to\s+verify|try\s+re-?entering|re-?enter(?:ing)?\s+the\s+equation|check\s+failed|withheld)\b/i.test(lastAssistantMsg);
+
+      const isIdenticalResubmit =
+        Boolean(candNorm) && (
+          (activeExprNorm && candNorm === activeExprNorm) ||
+          (origPromptNorm && (candNorm === origPromptNorm || origPromptNorm.includes(candNorm)))
+        );
+
+      if (isIdenticalResubmit || lastTurnWasWithheld) {
+        signals.push(isIdenticalResubmit ? 'identical_active_equation_resubmit' : 'post_withheld_equation_resubmit');
+        return {
+          intent: INTENTS.NEW_PROBLEM,
+          confidence: 'high',
+          signals,
+          extractedExpression: strippedFillerClean
+        };
+      }
+
       signals.push('contextual_equation_step');
       return {
         intent: INTENTS.PROPOSED_STEP,

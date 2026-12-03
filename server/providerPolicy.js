@@ -124,11 +124,33 @@ function getProviderRegistry() {
       }
     },
     {
+      name: 'groq-text-fallback',
+      capability: 'text',
+      model: process.env.GROQ_TEXT_FALLBACK_MODEL || 'llama-3.3-70b-versatile',
+      freeEligible: true, // Separate Groq free-tier TPM/TPD quota bucket ($0 cost guardrail)
+      enabled: () => process.env.GROQ_TEXT_ENABLED !== 'false' && process.env.GROQ_TEXT_FALLBACK_ENABLED !== 'false',
+      isConfigured: () => {
+        const key = getGroqApiKey();
+        return Boolean(key && key.length > 0);
+      }
+    },
+    {
       name: 'gemini-text',
       capability: 'text',
       model: process.env.GEMINI_TEXT_MODEL || 'gemini-3.8-flash',
       freeEligible: process.env.GEMINI_FREE_TIER === 'true',
       enabled: () => process.env.GEMINI_ENABLED !== 'false',
+      isConfigured: () => {
+        const key = getGeminiApiKey();
+        return Boolean(key && key.length > 0);
+      }
+    },
+    {
+      name: 'gemini-text-fallback',
+      capability: 'text',
+      model: process.env.GEMINI_TEXT_FALLBACK_MODEL || 'gemini-2.5-flash-lite',
+      freeEligible: process.env.GEMINI_FREE_TIER === 'true',
+      enabled: () => process.env.GEMINI_ENABLED !== 'false' && process.env.GEMINI_FALLBACK_ENABLED !== 'false',
       isConfigured: () => {
         const key = getGeminiApiKey();
         return Boolean(key && key.length > 0);
@@ -141,6 +163,13 @@ function getProviderRegistry() {
     if (primaryIdx > 0) {
       const [prov] = textProviders.splice(primaryIdx, 1);
       textProviders.unshift(prov);
+    }
+    // Keep family fallback immediately behind hoisted primary so a per-model TPD/503 spike fails over cleanly
+    const fallbackName = `${primaryText}-fallback`;
+    const fbIdx = textProviders.findIndex(p => p.name === fallbackName);
+    if (fbIdx > 1) {
+      const [fbProv] = textProviders.splice(fbIdx, 1);
+      textProviders.splice(1, 0, fbProv);
     }
   }
 

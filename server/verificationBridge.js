@@ -1333,6 +1333,8 @@ function extractClaims(text, userPrompt = '') {
       .replace(/\\\(|\\\)/g, '')
       .replace(/\\log_\{?([a-zA-Z0-9]+)\}?\s*(?:\*|\s)*\(([^()]+)\)/g, '(log($2)/log($1))')
       .replace(/\\log_\{?([a-zA-Z0-9]+)\}?\s*(?:\*|\s)*([a-zA-Z0-9]+)/g, '(log($2)/log($1))')
+      .replace(/(?<=[a-zA-Z0-9)])\\(sin|cos|tan|sec|csc|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '*$1($2)')
+      .replace(/\\(sin|cos|tan|sec|csc|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '$1($2)')
       .replace(/(?<=[a-zA-Z0-9)])\\(arcsin|arccos|arctan|asin|acos|atan|sin|cos|tan|sec|csc|cot|log|ln|exp|sqrt)\b/g, '*$1')
       .replace(/\\(arcsin|arccos|arctan|asin|acos|atan|sin|cos|tan|sec|csc|cot|log|ln|exp|sqrt)\b/g, '$1')
       .replace(/\bln\b/g, 'log')
@@ -2045,14 +2047,15 @@ function extractClaims(text, userPrompt = '') {
       .replace(/\\begin\{aligned\}|\\end\{aligned\}|&/g, ' ')
       .replace(/\$\s*(?:[,;:]|\b(?:and|or|so|then|gives?|yields?|means?|implies?|produces?|leaves?|shows?|becomes?|which|where|while)\b)[^$\n]*\$/gi, '\n')
       .split(/\r?\n|\\\\|\\\]|\$\$|\\qquad|\\quad|\\implies|\\Longrightarrow|\\Rightarrow|⇒|==>|\.\s+(?=[A-Z\\$])|\b(?:Final\s+Answer|Answer|Solution)\s*:?/i)
-      .flatMap(b => (/\s+\|\s+|^\s*\|/.test(b)) ? b.split(/\s+\|\s+|^\s*\||\|\s*$/).filter(Boolean) : [b])
+      // Split Markdown table rows (`| col1 | col2 |`) WITHOUT chopping leading absolute-value bars (`|x|^2 = x^2`)!
+      .flatMap(b => (/\s+\|\s+/.test(b) || (/^\s*\|/.test(b) && /\|\s*$/.test(b) && (b.match(/\|/g) || []).length >= 3)) ? b.split(/\s+\|\s+|^\s*\||\|\s*$/).filter(Boolean) : [b])
   ];
 
   for (let block of rawEquivBlocks) {
     let cleanBlock = block
       .replace(/\\tag\s*\{[^{}]*\}/g, ' ')
       .replace(/\\(?:,|;|!|:)\s*/g, ' ')
-      .replace(/\\text\{\s*(for(?:\s+all)?|where|when|whenever|if|with|and|or|assuming|provided(?:\s+that)?|valid(?:\s+for)?)\s*\}/gi, ' $1 ')
+      .replace(/\\text\{\s*(for(?:\s+(?:all|every|any))?(?:\s+(?:real|positive|negative|non-?negative|non-?zero|nonzero|integer|natural)\s*(?:numbers?|values?)?)?|where|when|whenever|if|with|and|or|assuming|provided(?:\s+that)?|valid(?:\s+for)?)\s*\}/gi, ' $1 ')
       .replace(/\\\[|\\\]|\\\(|\\\)|\\text\{[^}]*\}|\$/g, ' ')
       .replace(/\(\s*(?:since|because|as)\s+[^()\n]*\)/gi, ' ')
       .replace(/\s*(?:<|>|\\lt|\\gt)\s*0\s*\.?\s*$/g, '')
@@ -2093,7 +2096,7 @@ function extractClaims(text, userPrompt = '') {
       // Strip trailing conversational/prose suffixes and em-dash glosses from RHS
       rhsRaw = rhsRaw.replace(/\s+[–—]\s+[A-Za-z][\s\S]*$/, '').trim();
       rhsRaw = rhsRaw.replace(/[.,;:]+$/, '').trim();
-      rhsRaw = rhsRaw.replace(/\s+(?:factors?|over|the|integers?|polynomials?|which|is|are|valid|holds?|for|all|identity|identities|where|this|also|using)\b.*$/i, '').trim();
+      rhsRaw = rhsRaw.replace(/\s+(?:factors?|over|the|integers?|polynomials?|which|is|are|valid|holds?|for|every|all|identity|identities|where|this|also|using)\b.*$/i, '').trim();
       rhsRaw = rhsRaw.replace(/[.,;:]+$/, '').trim();
 
       if (pi === 0 && lhsRaw.includes(':')) lhsRaw = lhsRaw.slice(lhsRaw.lastIndexOf(':') + 1).trim();

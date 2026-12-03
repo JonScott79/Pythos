@@ -211,6 +211,7 @@ const releaseQueries = [
   "What's new in Pythos?"
 ];
 
+const CURRENT_VERSION = require('./server/package.json').version;
 for (const q of releaseQueries) {
   runTest(`Release detection for "${q}"`, () => {
     const res = detectProjectKnowledge(q);
@@ -219,7 +220,7 @@ for (const q of releaseQueries) {
     assert(res.sources.includes('CHANGELOG'));
 
     const ctx = buildProjectKnowledgeContext(q);
-    assert(ctx.includes('Pythos 1.9.3'), 'Context must contain latest version');
+    assert(ctx.includes(`Pythos ${CURRENT_VERSION}`), `Context must contain latest version (Pythos ${CURRENT_VERSION})`);
     // Token efficiency check: latest release extracted should be under 500 tokens
     assert(ctx.length < 4500, `Changelog context should be compact (< 4500 chars), got ${ctx.length}`);
   });
@@ -403,7 +404,7 @@ runTest('Authoritative source reads from filesystem, not hardcoded strings', () 
 
   const changelogSource = getAuthoritativeSource('CHANGELOG');
   assert(changelogSource !== null);
-  assert(changelogSource.text.includes('Pythos 1.9.3'));
+  assert(changelogSource.text.includes(`Pythos ${CURRENT_VERSION}`));
 });
 
 runTest('Railway Docker layout (server/site_sources) is synchronized and resolves current sources in isolated container layout', () => {
@@ -438,7 +439,7 @@ runTest('Railway Docker layout (server/site_sources) is synchronized and resolve
     const dockerVal = containerPk.getAuthoritativeSource('VALIDATION');
     assert(dockerVal && dockerVal.text.includes('50,000') && dockerVal.text.includes('100.00%'), 'Docker VALIDATION source must contain current 50K 100.00% record');
     const dockerChangelog = containerPk.getAuthoritativeSource('CHANGELOG');
-    assert(dockerChangelog && dockerChangelog.text.includes('Pythos 1.9.3'), 'Docker CHANGELOG source must contain current v1.9.3 release');
+    assert(dockerChangelog && dockerChangelog.text.includes(`Pythos ${CURRENT_VERSION}`), `Docker CHANGELOG source must contain current v${CURRENT_VERSION} release`);
   } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }

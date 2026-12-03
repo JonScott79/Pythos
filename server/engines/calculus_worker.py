@@ -207,6 +207,8 @@ def sanitize_expr_str(expr_str: str) -> str:
     s = _expand_latex_structures(s)
     s = _normalize_abs_bars(s)
 
+    # Normalize spaceless LaTeX functions (\ln5 -> log(5), \sin2x -> sin(2x)) before stripping backslash
+    s = re.sub(r'\\(sin|cos|tan|sec|csc|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()', r'\1(\2)', s)
     s = re.sub(r'\\(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|sqrt)\b', lambda m: m.group(0)[1:], s)
     s = re.sub(r'\b(arcsin|arccos|arctan)\b', lambda m: {'arcsin': 'asin', 'arccos': 'acos', 'arctan': 'atan'}[m.group(1)], s)
     s = re.sub(r'\\ln\b', 'log', s)

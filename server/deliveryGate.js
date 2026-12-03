@@ -31,6 +31,18 @@ function classifyDeliveryGateOutcome({
   const invalidCount = Array.isArray(uncorrectedInvalidClaims) ? uncorrectedInvalidClaims.length : 0;
   const contradictionCount = Array.isArray(internalContradictions) ? internalContradictions.length : 0;
   const fidelityValid = promptFidelity ? promptFidelity.valid !== false : true;
+  // Pure CAS coverage uncertainty (matching primary claim extracted, 0 disproven, status === 'UNKNOWN')
+  // routes to UNVERIFIED / PARTIALLY_VERIFIED (amber banner), whereas genuine prompt mismatches
+  // (primaryClaimStatus === 'MISSING' | 'INVALID' or !isUncertainty) stay strictly WITHHELD.
+  const isPureFidelityUncertainty = Boolean(
+    promptFidelity &&
+    promptFidelity.valid === false &&
+    promptFidelity.isUncertainty === true &&
+    promptFidelity.primaryClaimStatus === 'UNKNOWN' &&
+    unknownClaimCount > 0 &&
+    invalidCount === 0
+  );
+  const hasHardPromptFidelityMismatch = !fidelityValid && !isPureFidelityUncertainty;
   const isMalformed = Boolean(preDeliveryFormattingAnomaly && preDeliveryFormattingAnomaly.isWeird);
 
   // Strict Hard-Failure Gate: NEVER leak disproven, contradictory, off-prompt (!promptFidelity.valid),
@@ -39,7 +51,7 @@ function classifyDeliveryGateOutcome({
     invalidCount > 0 ||
     contradictionCount > 0 ||
     Boolean(isCandidateIncomplete) ||
-    !fidelityValid ||
+    hasHardPromptFidelityMismatch ||
     isMalformed;
 
   if (hasHardVerificationFailure) {
@@ -160,8 +172,29 @@ function shouldBufferDraftTokens({ isPureGreetingOrSmalltalk = false } = {}) {
   return !Boolean(isPureGreetingOrSmalltalk);
 }
 
+/**
+ * Synchronizes verificationEvaluation counts/state after a certified deterministic recovery
+ * (safeResponseRecovered === true && !withheld) so trustReport and UI badges never display
+ * stale draft counts like "0 verified, 1 unknown, 0 rejected".
+ */
+function syncRecoveredVerificationEvaluation(evaluation) {
+  const base = (evaluation && typeof evaluation === 'object') ? { ...evaluation } : {};
+  const syncedVerified = Math.max(1, Number(base.verifiedCount) || 0);
+  return {
+    ...base,
+    state: 'VERIFIED',
+    verifiedCount: syncedVerified,
+    unknownCount: 0,
+    rejectedCount: 0,
+    totalCount: syncedVerified,
+    primaryClaimVerified: true,
+    disclosure: null
+  };
+}
+
 module.exports = {
   classifyDeliveryGateOutcome,
   buildTrustBannerSpec,
-  shouldBufferDraftTokens
+  shouldBufferDraftTokens,
+  syncRecoveredVerificationEvaluation
 };

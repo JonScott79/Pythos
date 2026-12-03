@@ -19,6 +19,34 @@
  *      or verifier possesses a proven answer (UNKNOWN / missing info / malformed / outage).
  */
 
+function convertParenExponentsToLatexBraces(expr) {
+  let s = String(expr || '');
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '^' && s[i + 1] === '(') {
+      let depth = 0;
+      let j = i + 1;
+      for (; j < s.length; j++) {
+        if (s[j] === '(') depth++;
+        else if (s[j] === ')') {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      if (depth === 0 && j < s.length) {
+        const inner = convertParenExponentsToLatexBraces(s.slice(i + 2, j));
+        out += `^{${inner}}`;
+        i = j + 1;
+        continue;
+      }
+    }
+    out += s[i];
+    i++;
+  }
+  return out;
+}
+
 function toCleanMathDisplay(str) {
   if (str === null || str === undefined) return '';
   let s = String(str)
@@ -33,6 +61,7 @@ function toCleanMathDisplay(str) {
   while (/\bAbs\(([^()]+)\)/.test(s)) {
     s = s.replace(/\bAbs\(([^()]+)\)/g, '|$1|');
   }
+  s = convertParenExponentsToLatexBraces(s);
   return s;
 }
 
@@ -542,6 +571,17 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
       if (primary.domainRestrictions && primary.domainRestrictions.length > 0) {
         lines.push('');
         lines.push(`Domain restrictions: ${primary.domainRestrictions.map(r => `$${r.replace(/!=/g, '\\neq')}$`).join(' and ')}.`);
+      }
+    } else if (op === 'ROOT_SOLVING' && expr) {
+      lines.push(`Solving $${toCleanMathDisplay(expr)}$ for $${v}$:`);
+      if (primary.derivationSteps && primary.derivationSteps.length > 0) {
+        lines.push('');
+        for (const st of primary.derivationSteps) {
+          lines.push(`- ${st}`);
+        }
+      } else if (primary.formattedResult && primary.formattedResult !== primary.exactAnswer) {
+        lines.push('');
+        lines.push(`- ${primary.formattedResult}`);
       }
     } else if (primary.derivationSteps && primary.derivationSteps.length > 0) {
       for (const st of primary.derivationSteps) {

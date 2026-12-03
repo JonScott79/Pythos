@@ -50,10 +50,10 @@
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "headline": "Pythos 1.9.3 Release Notes and Changelog",
-    "description": "Authoritative release history for Pythos: specialized problem routing, two-stage reasoning, and CAS ground-truth verification.",
+    "headline": "Pythos 1.9.5 Release Notes and Changelog",
+    "description": "Authoritative release history for Pythos: transparent 4-state trust verification, multi-model free-tier resilience, and CAS ground-truth verification.",
     "datePublished": "2026-08-26",
-    "dateModified": "2026-12-02",
+    "dateModified": "2026-12-03",
     "author": {
       "@type": "Person",
       "name": "Jon Scott",
@@ -532,7 +532,7 @@
         <a href="nonprofit.html" class="nav-link">Mission &amp; Roadmap</a>
         <a href="license.html" class="nav-link">License</a>
         <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" class="nav-link">Facebook</a>
-        <a href="changelog.html#pythos-1-9-3" class="nav-link active" aria-current="page">v1.9.3</a>
+        <a href="changelog.html#pythos-1-9-5" class="nav-link active" aria-current="page">v1.9.5</a>
       </div>
     </div>
 
@@ -556,6 +556,52 @@
       <h1>Pythos Changelog</h1>
       <p>Authoritative release notes, verification engine milestones, and mathematical system updates.</p>
     </header>
+
+                <!-- ==================== RELEASE 1.9.5 ==================== -->
+        <article class="release-card" id="pythos-1-9-5">
+            <header class="release-header">
+                <div>
+                    <h2 class="release-version">Pythos 1.9.5</h2>
+                    <div class="release-meta">
+                        <time datetime="2026-12-03"><i class="far fa-calendar-alt"></i> December 3, 2026</time>
+                        <span><i class="fas fa-shield-alt"></i> Multi-Model Free-Tier Failover &amp; 402 Cooldown</span>
+                        <span><i class="fas fa-check-double"></i> Spaceless LaTeX Normalization, |x|&sup2; Verification &amp; Recovery Badge Sync</span>
+                    </div>
+                </div>
+                <span class="release-badge badge-major">Latest</span>
+            </header>
+            <div class="release-body">
+                <p><strong>Pythos 1.9.5</strong> hardens upstream provider resilience, symbolic parsing, and verification telemetry across every edge case observed during live adversarial testing:</p>
+                <ul>
+                    <li><strong>Multi-Model Free-Tier Failover &amp; Automatic 402/503 Cooldowns:</strong> Adds separate free-tier fallback quota buckets (<code>groq-text-fallback</code> and <code>gemini-text-fallback</code> under the $0 guardrail), parses exact Groq retry durations, places HTTP 402 exhausted-credit providers on automatic 1-hour cooldown, and broadens deterministic AAA triangle parsing (e.g., <em>&ldquo;three 60&deg; angles&rdquo;</em>) so geometric problems resolve without needing an LLM.</li>
+                    <li><strong>Spaceless LaTeX Normalization &amp; Anti-Self-Comparison Guard:</strong> Normalizes spaceless LaTeX function tokens (<code>\ln5 &rarr; \ln(5)</code>, <code>\sin2x &rarr; \sin(2x)</code>) across solver, verifier, and step evaluator pipelines; routes re-submitted active equations as fresh solves instead of student steps; and prevents <code>STEP_INDETERMINATE</code> evaluations from ever formatting as verified failure messages.</li>
+                    <li><strong>Trust Badge Sync, Balanced LaTeX Exponents &amp; Absolute-Value Identity Parsing:</strong> Synchronizes recovered verification counts before constructing trust badges (eliminating stale <code>0 verified, 1 unknown</code> badges on certified recoveries), converts parenthesized exponents <code>x^(x) &rarr; x^{x}</code> for clean KaTeX rendering, preserves leading absolute-value bars (<code>|x|&sup2; = x&sup2;</code>) and real-domain <code>\text{for all real}</code> qualifiers during symbolic verification, separates pure CAS uncertainty from hard prompt-fidelity mismatches, and adds versioned frontend asset cache-busting.</li>
+                </ul>
+            </div>
+        </article>
+
+                <!-- ==================== RELEASE 1.9.4 ==================== -->
+        <article class="release-card" id="pythos-1-9-4">
+            <header class="release-header">
+                <div>
+                    <h2 class="release-version">Pythos 1.9.4</h2>
+                    <div class="release-meta">
+                        <time datetime="2026-12-02"><i class="far fa-calendar-alt"></i> December 2, 2026</time>
+                        <span><i class="fas fa-balance-scale"></i> Transparent 4-State Trust System &amp; Verified-Before-Reveal Streaming</span>
+                        <span><i class="fas fa-vial"></i> 29-Problem Adversarial Matrix &amp; SymPy Limit/Divergence Engines</span>
+                    </div>
+                </div>
+                <span class="release-badge badge-major">Release</span>
+            </header>
+            <div class="release-body">
+                <p><strong>Pythos 1.9.4</strong> introduces the transparent 4-State Trust Delivery Gate, Verified-Before-Reveal streaming, and full remediation across the 29-problem adversarial test matrix:</p>
+                <ul>
+                    <li><strong>4-State Trust System &amp; Amber Warning Banner:</strong> Explicitly distinguishes <em>Verified</em>, <em>Partially Verified</em>, <em>Unverified</em> (0 disproven claims, valid prompt fidelity, outside CAS scope — displayed with a clear amber double-check banner), and <em>Withheld</em> (disproven claims, contradictions, prompt-fidelity mismatches, or malformed syntax).</li>
+                    <li><strong>Verified-Before-Reveal Streaming:</strong> Buffers unverified math draft tokens on the server while displaying live pipeline status so disproven drafts never flash on screen and disappear.</li>
+                    <li><strong>Deterministic Limits, Real-Domain Logarithms &amp; Improper Integral Divergence:</strong> Adds deterministic SymPy limit evaluation, clean <code>\ln|x| + C</code> notation, real-line improper integral divergence detection, AAA/impossible-triangle modeling, distractor-tolerant kinematics, and ambiguity detection for <code>6/2(1+2)</code>.</li>
+                </ul>
+            </div>
+        </article>
 
                 <!-- ==================== RELEASE 1.9.3 ==================== -->
         <article class="release-card" id="pythos-1-9-3">

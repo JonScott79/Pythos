@@ -111,6 +111,10 @@ function normalizeExpression(rawExpr) {
     .replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)')
     .replace(/√\s*(\d+(?:\.\d+)?)/g, 'sqrt($1)')
     .replace(/\bsqrt\s*\(/gi, 'sqrt(')
+    .replace(/\\(sin|cos|tan|sec|csc|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '$1($2)')
+    .replace(/\\(sin|cos|tan|sec|csc|cot|log|ln)\b/g, '$1')
+    .replace(/\bln\s*\(/gi, 'log(')
+    .replace(/\bln\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?!\s*\()/gi, 'log($1)')
     .replace(/\\times/g, '*')
     .replace(/\\cdot/g, '*')
     .replace(/\\div/g, '/')
@@ -873,6 +877,24 @@ function evaluateEquationCandidate(targetExpr, activeEq, originalEq = null, opti
         const normARhs = normalizeExpression(aParts[1]);
         const normOLhs = oParts.length === 2 ? normalizeExpression(oParts[0]) : normALhs;
         const normORhs = oParts.length === 2 ? normalizeExpression(oParts[1]) : normARhs;
+
+        // Reflexive equation identity check (e.g. A = B vs A = B or B = A) before numerical probing
+        const compactEqSide = (e) => String(e || '').replace(/\s+/g, '');
+        const isReflexiveIdentity =
+          (compactEqSide(normTLhs) === compactEqSide(normALhs) && compactEqSide(normTRhs) === compactEqSide(normARhs)) ||
+          (compactEqSide(normTLhs) === compactEqSide(normARhs) && compactEqSide(normTRhs) === compactEqSide(normALhs));
+        if (isReflexiveIdentity && !studentCond) {
+          return {
+            status: 'STEP_VERIFIED_CORRECT',
+            evaluationCategory: 'EQUIVALENT_TRANSFORMATION',
+            verificationCategory: VERIFICATION_CATEGORIES.SYMBOLICALLY_VERIFIED,
+            isExactSymbolicProof: true,
+            target: targetExpr.trim(),
+            details: `${targetExpr.trim()} is identically the same equation as ${activeEq}.`,
+            affirmation: 'This matches the active equation identically.',
+            preferredResponse: `✅ That is the exact active equation \`${targetExpr.trim()}\`.`
+          };
+        }
 
         const varMatch = (`${normALhs} ${normARhs}`.replace(/\b(?:sqrt|cbrt|sin|cos|tan|log|ln|exp|abs|pi)\b/gi, '').match(/\b([a-zA-Z])\b/));
         const v = varMatch ? varMatch[1] : 'x';

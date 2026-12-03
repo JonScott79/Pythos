@@ -526,6 +526,177 @@ async function check(name, fn) {
     }
   });
 
+  // ====================================================================
+  // PART E — LIVE TEST 2 REMEDIATION REGRESSION SUITE (E1–E8)
+  // ====================================================================
+
+  await check('TEST-E1: AAA Triangle phrasing "three 60° angles" resolves deterministically (zero-LLM survival)', async () => {
+    const prompts = [
+      'A triangle has three 60° angles. Determine its side lengths.',
+      'Triangle has three equal 60° angles. Find the sides.',
+      'A triangle where all angles are 60°. What are the side lengths?'
+    ];
+    for (const p of prompts) {
+      const model = problemModeler.buildProblemModel(p);
+      assert(model && model.configuration === 'AAA', `Expected AAA ProblemModel for "${p}", got ${JSON.stringify(model)}`);
+      assert.strictEqual(model.solvability?.status, 'UNDERDETERMINED_SCALE', `Expected UNDERDETERMINED_SCALE for "${p}"`);
+    }
+  });
+
+  await check('TEST-E2: Multi-model free-tier fallback (groq-text-fallback, gemini-text-fallback) & 402 cooldown', async () => {
+    const providerPolicy = require('../server/providerPolicy');
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGeminiFree = process.env.GEMINI_FREE_TIER;
+    const prevOllamaEn = process.env.OLLAMA_ENABLED;
+    try {
+      process.env.GROQ_API_KEY = 'test-groq-key';
+      process.env.GEMINI_API_KEY = 'test-gemini-key';
+      process.env.GEMINI_FREE_TIER = 'true';
+      process.env.OLLAMA_ENABLED = 'false';
+      providerPolicy.clearRateLimits();
+
+      const reg = providerPolicy.getProviderRegistry();
+      const names = reg.map(p => p.name);
+      assert(names.includes('groq-text-fallback'), `Missing groq-text-fallback in registry: ${names.join(', ')}`);
+      assert(names.includes('gemini-text-fallback'), `Missing gemini-text-fallback in registry: ${names.join(', ')}`);
+
+      // Rate-limit primary groq-text -> must fail over to groq-text-fallback under free_only
+      providerPolicy.recordRateLimit('groq-text', 300);
+      const sel1 = providerPolicy.selectProvider({ capability: 'text', budgetMode: 'free_only' });
+      assert(sel1.provider && sel1.provider.name === 'groq-text-fallback',
+        `Expected failover to groq-text-fallback when groq-text is rate-limited, got ${JSON.stringify(sel1)}`);
+
+      // Rate-limit groq-text-fallback & gemini-text -> must fail over to gemini-text-fallback under free_only
+      providerPolicy.recordRateLimit('groq-text-fallback', 300);
+      providerPolicy.recordRateLimit('gemini-text', 300);
+      const sel2 = providerPolicy.selectProvider({ capability: 'text', budgetMode: 'free_only' });
+      assert(sel2.provider && sel2.provider.name === 'gemini-text-fallback',
+        `Expected failover to gemini-text-fallback, got ${JSON.stringify(sel2)}`);
+    } finally {
+      providerPolicy.clearRateLimits();
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = prevGroq;
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevGeminiFree === undefined) delete process.env.GEMINI_FREE_TIER; else process.env.GEMINI_FREE_TIER = prevGeminiFree;
+      if (prevOllamaEn === undefined) delete process.env.OLLAMA_ENABLED; else process.env.OLLAMA_ENABLED = prevOllamaEn;
+    }
+  });
+
+  await check('TEST-E3: Spaceless LaTeX functions (\\ln5, \\sin2x) normalize and solve cleanly', async () => {
+    const evalLn = await specialistAssist.evaluateSpecialistAssist('Solve \\(\\ln(x-2)+\\ln(x+2)=\\ln5\\).', []);
+    assert(evalLn && evalLn.matched && evalLn.result && evalLn.result.status === 'VERIFIED',
+      `Spaceless \\ln5 must solve cleanly, got ${JSON.stringify(evalLn)}`);
+    assert.strictEqual(String(evalLn.result.exactResult).trim(), '3', `Expected exact root 3, got ${evalLn.result.exactResult}`);
+
+    const evalSin = await specialistAssist.evaluateSpecialistAssist('Solve \\sin2x = \\frac{\\sqrt{3}}{2} on [0, 2\\pi).', []);
+    assert(evalSin && evalSin.matched && evalSin.result && evalSin.result.status === 'VERIFIED',
+      `Spaceless \\sin2x must solve cleanly, got ${JSON.stringify(evalSin)}`);
+    assert.strictEqual((evalSin.result.symbolic_roots || []).length, 4, `Expected 4 roots for \\sin2x, got ${JSON.stringify(evalSin.result.symbolic_roots)}`);
+  });
+
+  await check('TEST-E4: Bare re-submission of active equation routes to NEW_PROBLEM & STEP_INDETERMINATE never produces ❌ ✓ Verified', async () => {
+    const history = [
+      { role: 'user', content: 'Solve \\(\\ln(x-2)+\\ln(x+2)=\\ln5\\).' },
+      { role: 'assistant', content: 'I hit a snag trying to independently verify this step. Try re-entering the equation.' }
+    ];
+    const activeState = contextManager.extractActiveProblemState(history);
+    const intent = studentIntentClassifier.classifyStudentIntent('\\ln(x-2)+\\ln(x+2) = \\ln5', history, activeState);
+    assert.strictEqual(intent.intent, studentIntentClassifier.INTENTS.NEW_PROBLEM,
+      `Re-submitting the active equation must classify as NEW_PROBLEM, not ${intent.intent}`);
+
+    // safeResponseConstructor must NEVER turn STEP_INDETERMINATE into ❌ Let's check this step carefully!
+    const recovered = safeResponseConstructor.constructSafeVerifiedResponse({
+      userPrompt: '\\ln(x-2)+\\ln(x+2) = \\ln5',
+      preflightToolResult: {
+        tool: 'evaluate_student_work',
+        status: 'STEP_INDETERMINATE',
+        isEqual: false,
+        feedback: 'I cannot conclusively establish whether A is equivalent to A.'
+      },
+      tutorMode: false
+    });
+    assert(!recovered || !/❌/.test(recovered.content || ''),
+      `STEP_INDETERMINATE must NEVER produce a ❌ failure recovery, got: ${JSON.stringify(recovered)}`);
+  });
+
+  await check('TEST-E5: toCleanMathDisplay converts parenthesized exponents x^(x) -> x^{x} for KaTeX', async () => {
+    const { toCleanMathDisplay } = require('../server/verifiedTruthSynthesizer');
+    assert.strictEqual(toCleanMathDisplay('x^(x)'), 'x^{x}', `Expected x^{x}, got ${toCleanMathDisplay('x^(x)')}`);
+    assert.strictEqual(toCleanMathDisplay('e^(2x + 1)'), 'e^{2x + 1}', `Expected e^{2x + 1}, got ${toCleanMathDisplay('e^(2x + 1)')}`);
+    assert.strictEqual(toCleanMathDisplay('x^(sin(x))'), 'x^{sin(x)}', `Expected nested parens preserved: ${toCleanMathDisplay('x^(sin(x))')}`);
+  });
+
+  await check('TEST-E6: |x|^2 = x^2 and \\sqrt{x^2} = |x| with \\text{ for all real } x verify 2/2 (0 unknown, 0 invalid)', async () => {
+    const draft = [
+      'Moreover,',
+      '$$|x|^2 = x^2 \\text{ for every real } x.$$',
+      'Therefore:',
+      '$$\\boxed{\\sqrt{x^2} = |x| \\text{ for all real } x.}$$'
+    ].join('\n');
+    const audit = await verifyResponseClaims(draft, 'Simplify $\\sqrt{x^2}$ for all real $x$.');
+    assert.strictEqual(audit.invalidClaims.length, 0, `Expected 0 invalid claims, got ${JSON.stringify(audit.invalidClaims)}`);
+    assert.strictEqual(audit.unknownClaims.length, 0, `Expected 0 unknown claims, got ${JSON.stringify(audit.unknownClaims)}`);
+    assert(audit.claims.length >= 2, `Expected at least 2 verified claims, got ${audit.claims.length}`);
+  });
+
+  await check('TEST-E7: Delivery gate separates pure fidelity uncertainty (UNVERIFIED) from hard prompt mismatch (WITHHELD) & syncs recovered badge counts', async () => {
+    const { classifyDeliveryGateOutcome, syncRecoveredVerificationEvaluation } = require('../server/deliveryGate');
+
+    // Pure CAS uncertainty: primary claim UNKNOWN, 0 disproven, isUncertainty: true -> UNVERIFIED (amber banner), NOT WITHHELD
+    const uncOutcome = classifyDeliveryGateOutcome({
+      uncorrectedInvalidClaims: [],
+      internalContradictions: [],
+      promptFidelity: { valid: false, primaryClaimStatus: 'UNKNOWN', isUncertainty: true },
+      isCandidateIncomplete: false,
+      preDeliveryFormattingAnomaly: { isWeird: false },
+      claims: [{ claim_type: 'equation_solution' }],
+      verifiedClaimCount: 0,
+      unknownClaimCount: 1,
+      hasMathContent: true
+    });
+    assert.strictEqual(uncOutcome.shouldWithhold, false, 'Pure CAS uncertainty (isUncertainty: true, 0 invalid) should NOT withhold');
+    assert.strictEqual(uncOutcome.verificationState, 'UNVERIFIED', `Expected UNVERIFIED, got ${uncOutcome.verificationState}`);
+
+    // Genuine prompt-fidelity mismatch (isUncertainty: false / omitted) -> MUST remain WITHHELD
+    const mismatchOutcome = classifyDeliveryGateOutcome({
+      uncorrectedInvalidClaims: [],
+      internalContradictions: [],
+      promptFidelity: { valid: false, primaryClaimStatus: 'INVALID', isUncertainty: false, reason: 'Solved wrong equation' },
+      isCandidateIncomplete: false,
+      preDeliveryFormattingAnomaly: { isWeird: false },
+      claims: [{ claim_type: 'arithmetic' }],
+      verifiedClaimCount: 1,
+      unknownClaimCount: 0,
+      hasMathContent: true
+    });
+    assert.strictEqual(mismatchOutcome.shouldWithhold, true, 'Genuine prompt-fidelity mismatch MUST remain WITHHELD');
+    assert.strictEqual(mismatchOutcome.verificationState, 'WITHHELD');
+
+    // Certified recovery badge sync eliminates bogus "0 verified, 1 unknown, 0 rejected"
+    const synced = syncRecoveredVerificationEvaluation({
+      state: 'UNVERIFIED',
+      verifiedCount: 0,
+      unknownCount: 1,
+      rejectedCount: 0,
+      totalCount: 1,
+      primaryClaimVerified: false
+    });
+    assert.strictEqual(synced.state, 'VERIFIED');
+    assert(synced.verifiedCount >= 1, `Expected verifiedCount >= 1, got ${synced.verifiedCount}`);
+    assert.strictEqual(synced.unknownCount, 0, `Expected unknownCount === 0, got ${synced.unknownCount}`);
+    assert.strictEqual(synced.rejectedCount, 0);
+    assert.strictEqual(synced.primaryClaimVerified, true);
+  });
+
+  await check('TEST-E8: Frontend index.html & package.json versioned cleanly with cache-busted JS assets', async () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'package.json'), 'utf8'));
+    const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(indexHtml.includes(`"softwareVersion": "${pkg.version}"`), `index.html softwareVersion must match package.json (${pkg.version})`);
+    assert(indexHtml.includes(`app.js?v=${pkg.version}`), `index.html must cache-bust app.js?v=${pkg.version}`);
+    assert(indexHtml.includes(`mathInputEngine.js?v=${pkg.version}`), `index.html must cache-bust mathInputEngine.js?v=${pkg.version}`);
+    assert(!indexHtml.includes('v1.9.3'), 'Stale v1.9.3 badges must not remain in index.html');
+  });
+
   // Cleanup daemons cleanly
   try { closeVerifierDaemon(); } catch (_) {}
   try { calculusEngine.closeCalculusDaemon(); } catch (_) {}
