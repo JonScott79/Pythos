@@ -937,8 +937,18 @@ const MathJSVerifier = {
         } else {
           // Two distinct roots
           const userPrompt = claim.userPrompt || claim.data?.userPrompt || '';
-          // Allow single root selection when user explicitly asked
-          const hasSingleRootCondition = /\b(?:which(?:\s+of\s+the\s+following)?(?:\s+numbers?)?\s+is\s+a\s+root|is\s+a\s+root|find\s+a\s+root|one\s+root|a\s+root)\b/i.test(userPrompt) || /\b(?:positive|negative|non-?zero|smaller|larger|greater|only|single)\s+(?:root|roots|solution|solutions|value|values)\b/i.test(userPrompt) || /\b(?:root|solution|value|x)\s*[><]\s*0\b/i.test(userPrompt) || /\b(?:circle|radius|diameter|area|triangle|perimeter|length|width|height|distance|hypotenuse|side)\b/i.test(userPrompt);
+          // Allow single root selection when user explicitly asked OR when solving a derived
+          // intermediate quadratic (e.g. x^2 = 9) inside a domain-restricted log/radical/projectile prompt
+          // (the original log/radical equation is independently verified for full root completeness by SymPy).
+          const isDerivedQuadOfDomainRestrictedPrompt =
+            /(?:\\?(?:log(?:_\{?\d+\}?|\d+)?|ln)\b|\\?sqrt\b|√|\b(?:time\s+to\s+hit|hit\s+the\s+ground|projectile)\b)/i.test(userPrompt) &&
+            !/(?:log|ln|sqrt)/i.test(equation);
+          const hasSingleRootCondition =
+            isDerivedQuadOfDomainRestrictedPrompt ||
+            /\b(?:which(?:\s+of\s+the\s+following)?(?:\s+numbers?)?\s+is\s+a\s+root|is\s+a\s+root|find\s+a\s+root|one\s+root|a\s+root)\b/i.test(userPrompt) ||
+            /\b(?:positive|negative|non-?zero|smaller|larger|greater|only|single)\s+(?:root|roots|solution|solutions|value|values)\b/i.test(userPrompt) ||
+            /\b(?:root|solution|value|x)\s*[><]\s*0\b/i.test(userPrompt) ||
+            /\b(?:circle|radius|diameter|area|triangle|perimeter|length|width|height|distance|hypotenuse|side)\b/i.test(userPrompt);
 
           if (uniqueValid.length < 2 && !hasSingleRootCondition) {
             return {

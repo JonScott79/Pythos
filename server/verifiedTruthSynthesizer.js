@@ -230,9 +230,16 @@ function extractVerifiedGroundTruth({
     }
 
     // 4b. Integral / Antiderivative disproven with exact actual_integral (or omitted + C on valid antiderivative!)
+    // Guard: never recover an auxiliary substitution integral (e.g. \int e^u du in variable u)
+    // as the final answer when the user prompt requests an integral in a different variable (e.g. dx).
+    const promptIntVarMatch = String(cData.userPrompt || userPrompt || '').match(/(?:\\[,;! ]|\s)*d([a-zA-Z])\b/);
+    const promptIntVar = promptIntVarMatch ? promptIntVarMatch[1] : null;
     if (verification.actual_integral && (status === 'INCORRECT_INTEGRAL' || errType === 'INCORRECT_INTEGRAL')) {
       const integrand = cData.integrand || cData.expression || cData.function || '';
       const variable = cData.variable || 'x';
+      if (promptIntVar && variable !== promptIntVar) {
+        continue;
+      }
       const rawInt = String(verification.actual_integral).trim();
       const latexInt = verification.actual_integral_latex || toCleanMathDisplay(rawInt);
       truthItems.push({
@@ -249,6 +256,9 @@ function extractVerifiedGroundTruth({
     if (status === 'MISSING_INTEGRATION_CONSTANT' && cData.proposed_antiderivative) {
       const integrand = cData.integrand || cData.expression || '';
       const variable = cData.variable || 'x';
+      if (promptIntVar && variable !== promptIntVar) {
+        continue;
+      }
       const fixedAnti = `${String(cData.proposed_antiderivative).trim()} + C`;
       truthItems.push({
         source: 'VERIFIER_CAS',

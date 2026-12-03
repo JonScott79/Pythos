@@ -1052,7 +1052,10 @@ function extractClaims(text, userPrompt = '') {
         .replace(/\s*&\s*=\s*/g, ' = ');
 
     const namedFunctions = new Map();
-    const combinedFnSource = normalizeAlignedContinuations(`${promptStr || ''}\n${text}`);
+    const namedFunctionDefs = new Map();
+    const promptPrefix = promptStr ? `${normalizeAlignedContinuations(promptStr)}\n` : '';
+    const textForNamedDeriv = normalizeAlignedContinuations(text);
+    const combinedFnSource = `${promptPrefix}${textForNamedDeriv}`;
     const fnDefRe = /(?<![a-zA-Z\\'])([a-zA-Z](?:_\{?[a-zA-Z0-9\\{}\s]+\}?|_[a-zA-Z0-9]+)?)\s*(?:\(\s*([a-zA-Z])\s*\))?\s*=\s*([^$\n]+?)(?=\s*(?:,\s*\\q?quad\b|\\q?quad\b|\$|\\\)|\\\]|\\\\|\n|;\s|$))/g;
     let fnm;
     while ((fnm = fnDefRe.exec(combinedFnSource)) !== null) {
@@ -1068,13 +1071,32 @@ function extractClaims(text, userPrompt = '') {
       const inferredVar = explicitVar || (/\br\b/.test(normBody) ? 'r' : (/\bx\b/.test(normBody) ? 'x' : (/\bt\b/.test(normBody) ? 't' : null)));
       if (!inferredVar || (!explicitVar && !/^(?:V|U|f|g|h|y)(?:_|$)/i.test(rawFnName))) continue;
       if (new RegExp(`\\b${inferredVar}\\b`).test(normBody)) {
+        const defEntry = { index: fnm.index, variable: inferredVar, expr: normBody, hasExplicitVar: Boolean(explicitVar) };
+        if (!namedFunctionDefs.has(rawFnName)) {
+          namedFunctionDefs.set(rawFnName, []);
+        }
+        namedFunctionDefs.get(rawFnName).push(defEntry);
         if (!namedFunctions.has(rawFnName) || (explicitVar && !namedFunctions.get(rawFnName).hasExplicitVar)) {
-          namedFunctions.set(rawFnName, { variable: inferredVar, expr: normBody, hasExplicitVar: Boolean(explicitVar) });
+          namedFunctions.set(rawFnName, defEntry);
         }
       }
     }
+    const resolveNearestNamedFunction = (fnKey, textMatchIndex) => {
+      const defs = namedFunctionDefs.get(fnKey);
+      if (!defs || defs.length === 0) return namedFunctions.get(fnKey) || null;
+      const absIdx = promptPrefix.length + textMatchIndex;
+      let best = null;
+      for (const d of defs) {
+        if (d.index < absIdx) {
+          // Prefer nearest preceding definition (supports piecewise branches like "For x>0, f(x)=x, f'(x)=1; For x<0, f(x)=-x, f'(x)=-1")
+          if (!best || d.index >= best.index) {
+            best = d;
+          }
+        }
+      }
+      return best || namedFunctions.get(fnKey) || defs[0];
+    };
     if (namedFunctions.size > 0) {
-      const textForNamedDeriv = normalizeAlignedContinuations(text);
       // 2a. Leibniz notation on named function: \frac{d V_eff}{dr} = ..., \frac{d^2 V_eff}{dr^2} = ...
       const namedDerivRe = /\\(?:d|t)?frac\{d(?:\^\s*\{?(\d+)\}?)?\s*([a-zA-Z](?:_\{?[a-zA-Z0-9\\{}\s]+\}?|_[a-zA-Z0-9]+)?)\s*(?:\(\s*([a-zA-Z])\s*\))?\}\{d([a-zA-Z])(?:\^\s*\{?\d+\}?)?\}\s*=\s*([^$\n]+?)(?=\s*(?:\\quad|\\qquad|\$|\\\)|\\\]|\\\\|\n|\\end|$))/g;
       let ndm;
@@ -1082,7 +1104,7 @@ function extractClaims(text, userPrompt = '') {
         const order = ndm[1] ? parseInt(ndm[1], 10) : 1;
         const fnKey = normalizeSymbolicSide(ndm[2]).replace(/\s+/g, '');
         const dVar = ndm[4].trim();
-        const fnEntry = namedFunctions.get(fnKey);
+        const fnEntry = resolveNearestNamedFunction(fnKey, ndm.index);
         if (!fnEntry || (fnEntry.hasExplicitVar && fnEntry.variable !== dVar)) continue;
         if (!new RegExp(`\\b${dVar}\\b`).test(fnEntry.expr)) continue;
         const rawProp = extractFirstDerivativeRhsSegment(ndm[5]);
@@ -1128,7 +1150,7 @@ function extractClaims(text, userPrompt = '') {
         if (order < 1 || order > 4) continue;
 
         const fnKey = normalizeSymbolicSide(`${baseLetter}${subscriptPart}`).replace(/\s+/g, '');
-        const fnEntry = namedFunctions.get(fnKey);
+        const fnEntry = resolveNearestNamedFunction(fnKey, pdm.index);
         if (!fnEntry) continue;
         const dVar = explicitArgVar || fnEntry.variable;
         if (!dVar || (fnEntry.hasExplicitVar && explicitArgVar && fnEntry.variable !== explicitArgVar)) continue;
@@ -1566,7 +1588,9 @@ function extractClaims(text, userPrompt = '') {
   const isSystemPrompt = ((cleanPromptForEq.match(/=/g) || []).length >= 2 && !/\b(?:solution|root|roots)\s+(?:to|of|for)\b/i.test(cleanPromptForEq)) || /\bsystem\b/i.test(cleanPromptForEq);
   const isGraphPrompt = /\b(?:graph|plot|draw|sketch)\b/i.test(cleanPromptForEq);
   const isSolutionCheckPrompt = /\b(?:solution|solutions|root|roots)\s+(?:to|of|for)\b/i.test(cleanPromptForEq);
-  const isIdentityPrompt = (!isSolutionCheckPrompt && /\b(?:does|is|whether|prove|verify|show)\b.*?[=≈]/i.test(cleanPromptForEq)) || /\b(?:identity|identities)\b/i.test(cleanPromptForEq);
+  const isConditionalImplicationPrompt = /^\s*if\b[\s\S]*\b(?:does\s+(?:that|it|this)\s+(?:always\s+)?mean|is\s+it\s+(?:always\s+)?true|must\s+(?:it|that)|always\s+imply)\b/i.test(cleanPromptForEq);
+  const isFalseTheoremProofPrompt = /\bprove\s+(?:that\s+)?(?:\\?\(?\s*)?1\s*=\s*2\b/i.test(cleanPromptForEq);
+  const isIdentityPrompt = (!isSolutionCheckPrompt && !isConditionalImplicationPrompt && !isFalseTheoremProofPrompt && /\b(?:does|is|whether|prove|verify|show)\b.*?[=≈]/i.test(cleanPromptForEq)) || /\b(?:identity|identities)\b/i.test(cleanPromptForEq);
   const extractPromptEqRaw = (p) => {
     const cleanP = (p || '').replace(/\(\s*(?:User\s+claims|Student\s+proposes\s+answer):[^)]*\)/gi, '').trim();
     if (!cleanP) return null;
@@ -1616,7 +1640,8 @@ function extractClaims(text, userPrompt = '') {
         }
       }
     }
-    if (cleaned && isSingleVarEq(cleaned.equation)) {
+    const isComplexConjugateEq = /\\(?:overline|bar)\b/.test(promptStr || '');
+    if (cleaned && isSingleVarEq(cleaned.equation) && !isComplexConjugateEq) {
       const v = cleaned.variable;
       let sols = [];
       let rawMatchStr = null;
@@ -1654,15 +1679,40 @@ function extractClaims(text, userPrompt = '') {
           !hasExplicitBoxedVarAssign &&
           (/\b(?:substitute|plug\b[^.?!]*\binto|evaluate)\b|\.\s+Then\s+(?:subtract|add|multiply|divide|plus|minus|times)\b/i.test(cleanPromptForEq));
         const isIntermediateEquation = rawBoxed.includes('=') && !hasExplicitBoxedVarAssign;
-        const isParametricFamily = /\b[nk]\s*(?:\*?\s*(?:\\pi|pi)|\\in)|(?:\\pi|pi)\s*\*?\s*[nk]\b|\\in\s*\\(?:mathbb\{Z\}|Z\b)|(?:[+-]\s*2?\s*[nk]\s*\\?pi|\+\s*2?\\?pi\s*[nk])/i.test(rawBoxed);
+        const isParametricFamily = /\b[nk]\s*(?:\*?\s*(?:\\pi|pi)|\\in)|(?:\\pi|pi)\s*\*?\s*[nk]\b|\\in\s*\\(?:mathbb\{[ZR]\}|[ZR]\b)|(?:[+-]\s*2?\s*[nk]\s*\\?pi|\+\s*2?\\?pi\s*[nk])|e\s*\^\s*\{?\s*i\\?(?:theta|phi|t)\b/i.test(rawBoxed);
         if (isParametricFamily) boxedWasParametric = true;
         if (hasUnboundVar || isIntermediateEquation || isParametricFamily || isFollowUpSubstitutionOrSeqPrompt) {
           return null;
         }
-        const cleanBoxedForComp = cleanLatexUnits(rawBoxed).replace(/\\pi\b|\bpi\b/gi, '').replace(/^[a-zA-Z]\s*=/, '');
-        const compMatches = cleanBoxedForComp.match(/(?<![a-zA-Z\\])[-+]?(?:\d*(?:\.\d+)?)?i\b(?![a-zA-Z])/g);
-        if (compMatches && compMatches.length > 0) {
-          return { sols: compMatches, raw: bm.raw };
+        const cleanBoxedForComp = cleanLatexUnits(rawBoxed).replace(/\\pi\b|\bpi\b/gi, '').replace(/\b[a-zA-Z]\s*=/g, ' ');
+        if (/(?<![a-zA-Z\\])i\b(?![a-zA-Z])/.test(cleanBoxedForComp)) {
+          const complexList = [];
+          // Expand a \pm bi / a ± bi into both conjugate roots
+          const pmMatches = [...cleanBoxedForComp.matchAll(/([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)?\s*(?:\\pm|±|\+-)\s*(\d*(?:\.\d+)?)?\s*i\b(?![a-zA-Z])/g)];
+          if (pmMatches.length > 0) {
+            for (const pm of pmMatches) {
+              const realPart = (pm[1] || '').replace(/\s+/g, '');
+              const imagMag = (pm[2] || '').replace(/\s+/g, '');
+              const imagTok = imagMag ? `${imagMag}i` : 'i';
+              complexList.push(realPart ? `${realPart} + ${imagTok}` : imagTok);
+              complexList.push(realPart ? `${realPart} - ${imagTok}` : `-${imagTok}`);
+            }
+            return { sols: complexList, raw: bm.raw };
+          }
+          // Capture full complex binomials (e.g. "-2 + 3i", "-2 - 3i") OR pure imaginary ("3i", "-i")
+          const fullCompMatches = [...cleanBoxedForComp.matchAll(/(?<![a-zA-Z\\])(?:([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*([+-])\s*(\d*(?:\.\d+)?)?\s*i\b|([-+]?(?:\d*(?:\.\d+)?)?)\s*i\b)(?![a-zA-Z])/g)];
+          if (fullCompMatches.length > 0) {
+            for (const cm of fullCompMatches) {
+              if (cm[1] !== undefined) {
+                const imagMag = (cm[3] || '').replace(/\s+/g, '');
+                complexList.push(`${cm[1].replace(/\s+/g, '')} ${cm[2]} ${imagMag ? `${imagMag}i` : 'i'}`);
+              } else {
+                const imagCoeff = (cm[4] || '').replace(/\s+/g, '');
+                complexList.push(`${imagCoeff}i`);
+              }
+            }
+            return { sols: complexList, raw: bm.raw };
+          }
         }
         const boxedSols = parseSolutionNumbers(rawBoxed);
         if (boxedSols && boxedSols.length > 0) {
@@ -1727,6 +1777,7 @@ function extractClaims(text, userPrompt = '') {
         }
 
         const assignAllRegex = new RegExp('\\b' + v + '\\s*=\\s*([-\\+]?(?:\\\\(?:d|t)?frac\\{\\s*[-\\+]?\\d+(?:\\.\\d+)?\\s*\\}\\{\\s*\\d+(?:\\.\\d+)?\\s*\\}|[-\\+]?\\d+(?:\\.\\d+)?(?:\\/\\d+(?:\\.\\d+)?)?))', 'gi');
+        const rejectedRootsSet = new Set();
         let m;
         while ((m = assignAllRegex.exec(text)) !== null) {
           // Do not extract test substitutions, hypothetical assignments, parametric families (e.g. "x = 2k\pi"),
@@ -1734,8 +1785,16 @@ function extractClaims(text, userPrompt = '') {
           const prefix = text.slice(Math.max(0, m.index - 45), m.index);
           const afterMatch = text.slice(m.index + m[0].length);
           const afterClause = afterMatch.slice(0, 120).split(/\r?\n/)[0];
-          if (/\b(?:let|test|testing|try|trying|for|if|when|substitute|substituting|plug|plugging|check|checking|at|with|no\s+real|undefined|excluded?|occurs?\s+(?:at|when)|restriction|denominator|cannot\s+equal|reject(?:ed|ing)?|extraneous|discard(?:ed|ing)?)\s*(?:\([^)]*\)\s*)?$/i.test(prefix) ||
-              /\b(?:is\s+(?:excluded|extraneous|rejected|invalid|undefined|not\s+a\s+solution|not\s+in\s+the\s+domain)|extraneous|rejected|excluded\s+from\s+the\s+domain|makes?\s+the\s+denominator\s+zero|violates?\s+the\s+domain|does\s+not\s+satisfy|fails?\s+the\s+check)\b/i.test(afterClause) ||
+          const prefixClean = prefix.replace(/(?:\\\(|\$|\\\[|\*|`|\s)+$/, '');
+          const isExplicitlyRejected =
+            /\b(?:reject(?:ed|ing|s)?|eliminat(?:e|ed|es|ing)|discard(?:ed|ing|s)?|exclud(?:e|ed|es|ing)|drop(?:ped|ping|s)?|extraneous(?:\s+root)?)\s*(?:\([^)]*\))?$/i.test(prefixClean) ||
+            /\b(?:is\s+(?:excluded|extraneous|rejected|invalid|undefined|not\s+a\s+solution|not\s+in\s+the\s+domain)|extraneous|rejected|excluded\s+from\s+the\s+domain|makes?\s+the\s+denominator\s+zero|violates?\s+the\s+domain|does\s+not\s+satisfy|fails?\s+the\s+check)\b/i.test(afterClause);
+          if (isExplicitlyRejected) {
+            const rejVals = parseSolutionNumbers(m[1]);
+            rejVals.forEach(rv => rejectedRootsSet.add(rv));
+            continue;
+          }
+          if (/\b(?:let|test|testing|try|trying|for|if|when|substitute|substituting|plug|plugging|check|checking|at|with|no\s+real|undefined|occurs?\s+(?:at|when)|restriction|denominator|cannot\s+equal)\s*(?:\([^)]*\))?$/i.test(prefixClean) ||
               /(?:\\|\b)(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|ln|exp|sqrt)\s*(?:\^\s*\{?\d+\}?\s*)?$/i.test(prefix) ||
               /(?:[\^*\/+\-)]|\\(?:cdot|times|div))\s*$/i.test(prefix) ||
               /^(?:\s*\.\s*\\(?:overline|bar)\b|\s*(?:\\(?:ldots|dots|cdots)\b|\.\.\.)|[a-zA-Z√⁰¹²³⁴⁵⁶⁷⁸⁹]|\\(?![)\],;!\s]|q?quad\b|text\b|mathrm\b|right\b)|\s*\*?\s*(?:pi|π|k|n|e|i|theta|θ|\\pi|\\sqrt|\\frac)\b)/i.test(afterMatch)) {
@@ -1746,6 +1805,13 @@ function extractClaims(text, userPrompt = '') {
             if (!sols.includes(val)) sols.push(val);
           });
           if (!rawMatchStr) rawMatchStr = m[0];
+        }
+        // Remove any candidate root that the response explicitly rejected as extraneous later in the solution
+        if (rejectedRootsSet.size > 0 && sols.length > 0) {
+          const kept = sols.filter(val => !rejectedRootsSet.has(val));
+          if (kept.length > 0) {
+            sols = kept;
+          }
         }
       }
 
@@ -1804,7 +1870,8 @@ function extractClaims(text, userPrompt = '') {
       const promptEqStr = extractPromptEqRaw(promptStr);
       if (promptEqStr) {
         const cleaned = cleanAndNormalizeEquation(promptEqStr);
-        if (cleaned && isSingleVarEq(cleaned.equation)) {
+        const isComplexConjugateEq = /\\(?:overline|bar)\b/.test(promptStr || '');
+    if (cleaned && isSingleVarEq(cleaned.equation) && !isComplexConjugateEq) {
           const v = cleaned.variable;
           const approxSols = extractSubscriptedOrApprox(v, text);
           if (approxSols.length > 0) {
@@ -1833,7 +1900,8 @@ function extractClaims(text, userPrompt = '') {
     let peMatch;
     while ((peMatch = polyEqRegex.exec(text)) !== null) {
       const cleaned = cleanAndNormalizeEquation(peMatch[1]);
-      if (cleaned && isSingleVarEq(cleaned.equation)) {
+      const isComplexConjugateEq = /\\(?:overline|bar)\b/.test(promptStr || '');
+    if (cleaned && isSingleVarEq(cleaned.equation) && !isComplexConjugateEq) {
         const v = cleaned.variable;
         const polySols = extractSubscriptedOrApprox(v, text);
         if (polySols.length > 0) {
@@ -1907,25 +1975,64 @@ function extractClaims(text, userPrompt = '') {
   }
 
   // Pattern 5d: Systems of Linear Equations (Simultaneous Solution Sets)
-  // Extracts multi-variable solution sets e.g. "x = 11, y = 3" or "\boxed{x = 11, y = 3}"
-  const multiVarRegex = /(?:\b([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)\s*(?:,|and|;)\s*([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)|\\boxed\{\s*([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)\s*(?:,|and|;)\s*([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)\s*\})/gi;
+  // Extracts multi-variable solution sets including fractions, LaTeX spacers, and ordered pairs:
+  // e.g. "x = 11, y = 3", "\boxed{x = \frac{11}{7},\; y = \frac{9}{7}}", "(x, y) = (\frac{11}{7}, \frac{9}{7})"
+  const parseSystemNumericToken = (tok) => {
+    if (!tok) return NaN;
+    const s = String(tok).trim();
+    const fracM = s.match(/^([-+]?)\s*\\(?:d|t)?frac\{\s*([-+]?\d+(?:\.\d+)?)\s*\}\{\s*([-+]?\d+(?:\.\d+)?)\s*\}$/);
+    if (fracM) {
+      const sign = fracM[1] === '-' ? -1 : 1;
+      const num = parseFloat(fracM[2]);
+      const den = parseFloat(fracM[3]);
+      return den !== 0 ? (sign * num) / den : NaN;
+    }
+    const slashM = s.match(/^([-+]?\d+(?:\.\d+)?)\s*\/\s*([-+]?\d+(?:\.\d+)?)$/);
+    if (slashM) {
+      const den = parseFloat(slashM[2]);
+      return den !== 0 ? parseFloat(slashM[1]) / den : NaN;
+    }
+    return parseFloat(s);
+  };
+  const extractPromptSystemEquations = (pStr) => {
+    if (!pStr) return [];
+    const unwrapped = String(pStr)
+      .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
+      .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, '$1');
+    const { analyzeDeterministicIntent } = require('./deterministicRouter');
+    try {
+      const intent = analyzeDeterministicIntent(unwrapped);
+      if (intent && intent.type === 'ALGEBRA_SYSTEM_SOLVE' && intent.eq1 && intent.eq2) {
+        return [intent.eq1, intent.eq2];
+      }
+    } catch (_) {}
+    // Direct fallback: find 2 genuine algebraic system equations (NOT bare single-variable parameter assignments like A = 40, b = 7!)
+    const eqMatches = [...unwrapped.matchAll(/([-+]?(?:\d+(?:\.\d+)?)?\s*[a-zA-Z](?:\s*[-+]\s*(?:\d+(?:\.\d+)?)?\s*[a-zA-Z])*\s*=\s*[-+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?)/g)]
+      .map(m => m[1].trim())
+      .filter((e, i, arr) => arr.indexOf(e) === i)
+      .filter(e => !/^\s*[a-zA-Z]\s*=\s*[-+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?\s*$/.test(e));
+    if (eqMatches.length >= 2) {
+      const hasMultiVarEq = eqMatches.slice(0, 2).some(e => new Set((e.split('=')[0].match(/[a-zA-Z]/g) || [])).size >= 2);
+      if (hasMultiVarEq) {
+        return [eqMatches[0], eqMatches[1]];
+      }
+    }
+    return [];
+  };
+  const sysNumPat = '[-+]?(?:\\\\(?:d|t)?frac\\{\\s*[-+]?\\d+(?:\\.\\d+)?\\s*\\}\\{\\s*[-+]?\\d+(?:\\.\\d+)?\\s*\\}|[-+]?\\d+(?:\\.\\d+)?(?:\\/[-+]?\\d+(?:\\.\\d+)?)?)';
+  const sysSepPat = '(?:,|;|\\band\\b|\\\\[,;]|\\\\q?quad|\\\\text\\s*\\{\\s*(?:and|,)\\s*\\})+';
+  const multiVarRegex = new RegExp(
+    `(?:\\b([a-zA-Z])\\s*=\\s*(${sysNumPat})\\s*${sysSepPat}\\s*([a-zA-Z])\\s*=\\s*(${sysNumPat})|\\(\\s*([a-zA-Z])\\s*,\\s*([a-zA-Z])\\s*\\)\\s*=\\s*(?:\\\\left)?\\(\\s*(${sysNumPat})\\s*,\\s*(${sysNumPat})\\s*(?:\\\\right)?\\))`,
+    'gi'
+  );
   let multiVarMatch;
   while ((multiVarMatch = multiVarRegex.exec(text)) !== null) {
     const v1 = multiVarMatch[1] || multiVarMatch[5];
-    const val1 = parseFloat(multiVarMatch[2] || multiVarMatch[6]);
-    const v2 = multiVarMatch[3] || multiVarMatch[7];
-    const val2 = parseFloat(multiVarMatch[4] || multiVarMatch[8]);
-    if (v1 && v2 && !isNaN(val1) && !isNaN(val2)) {
-      let systemEquations = [];
-      if (promptStr) {
-        const { analyzeDeterministicIntent } = require('./deterministicRouter');
-        try {
-          const intent = analyzeDeterministicIntent(promptStr);
-          if (intent && intent.type === 'ALGEBRA_SYSTEM_SOLVE' && intent.eq1 && intent.eq2) {
-            systemEquations = [intent.eq1, intent.eq2];
-          }
-        } catch (_) {}
-      }
+    const val1 = parseSystemNumericToken(multiVarMatch[2] || multiVarMatch[7]);
+    const v2 = multiVarMatch[3] || multiVarMatch[6];
+    const val2 = parseSystemNumericToken(multiVarMatch[4] || multiVarMatch[8]);
+    if (v1 && v2 && v1 !== v2 && !isNaN(val1) && !isNaN(val2)) {
+      let systemEquations = extractPromptSystemEquations(promptStr);
       if (systemEquations.length === 0) {
         const casesMatch = text.match(/\\begin\{cases\}\s*([^&\\}]+)\\?\\\s*([^&\\}]+)\s*\\end\{cases\}/i);
         if (casesMatch) {
@@ -1982,20 +2089,33 @@ function extractClaims(text, userPrompt = '') {
     }
   }
 
-  // Extract inline delimited math spans ($...$ and \(...\)) containing '=', preserving any trailing "for/where/valid for $cond$" restriction!
+  // Extract inline delimited math spans ($...$ and \(...\)) containing '=', preserving both
+  // trailing ("... for $h > 0$") AND leading same-sentence ("For $h > 0$, $|h| = h$ so $\frac{|h|}{h} = 1$.") conditions!
   const inlineDelimitedMathBlocks = [];
+  const extractLeadingSentenceCondition = (srcText, matchIdx) => {
+    const windowStart = Math.max(0, matchIdx - 140);
+    const prefix = srcText.slice(windowStart, matchIdx);
+    // Stop at sentence/paragraph boundaries (newline, semicolon, or period+space) so conditions never bleed across sentences
+    const lastBoundary = Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf(';'), prefix.lastIndexOf('. '));
+    const sameSentencePrefix = lastBoundary >= 0 ? prefix.slice(lastBoundary + 1) : prefix;
+    const leadMatches = [...sameSentencePrefix.matchAll(/\b(?:for|when|if)\s+(?:\$|\\\()?\s*([a-zA-Z_][a-zA-Z0-9_]*\s*(?:>=|<=|>|<|!=|\\neq|≠|≥|≤)\s*[-+]?\d+(?:\.\d+)?)\s*(?:\$|\\\))?/gi)];
+    if (leadMatches.length === 0) return '';
+    return leadMatches[leadMatches.length - 1][1].trim();
+  };
   const trailingCondGroup = '((?:\\s*(?:,|;)?\\s*(?:valid\\s+(?:for|where|when|whenever)|for|where|when|if|assuming|with|provided(?:\\s+that)?)\\s+(?:\\$[^$\\n]+?\\$|\\\\\\([^)\\n]+?\\\\\\)|(?:1\\s*-\\s*)?\\\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\\([^)]*\\))?\\s*(?:!=|\\\\neq|≠|<>|>=|<=|>|<|≥|≤)\\s*[-+]?(?:\\\\?pi|[a-zA-Z0-9_./\\\\^{}(),\\s+-])+(?:\\s*(?:,|and)\\s*(?:\\$[^$\\n]+?\\$|\\\\\\([^)\\n]+?\\\\\\)|(?:1\\s*-\\s*)?\\\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\\([^)]*\\))?\\s*(?:!=|\\\\neq|≠|<>|>=|<=|>|<|≥|≤)\\s*[-+]?(?:\\\\?pi|[a-zA-Z0-9_./\\\\^{}(),\\s+-])+))*))?)';
   const inlineDollarMatches = text.matchAll(new RegExp('(?<!\\$)\\$(?!\\$)([^$\\n]+?=[^$\\n]+?)\\$(?!\\$)' + trailingCondGroup, 'gi'));
   for (const im of inlineDollarMatches) {
     const core = unwrapBoxedLatex(im[1]).trim();
     const trailingCond = (im[2] || '').replace(/\$/g, ' ').trim();
-    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : core);
+    const leadingCond = !trailingCond ? extractLeadingSentenceCondition(text, im.index) : '';
+    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : (leadingCond ? `${core} for ${leadingCond}` : core));
   }
   const inlineParenMatches = text.matchAll(new RegExp('\\\\\\(((?:(?!\\\\\\(|\\\\\\))[\\s\\S])+?=(?:(?!\\\\\\(|\\\\\\))[\\s\\S])+?)\\\\\\)' + trailingCondGroup, 'gi'));
   for (const ip of inlineParenMatches) {
     const core = unwrapBoxedLatex(ip[1]).trim();
     const trailingCond = (ip[2] || '').replace(/\\\(|\\\)/g, ' ').trim();
-    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : core);
+    const leadingCond = !trailingCond ? extractLeadingSentenceCondition(text, ip.index) : '';
+    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : (leadingCond ? `${core} for ${leadingCond}` : core));
   }
 
   // Extract explicit standalone/concluding response-level domain restrictions
@@ -2015,7 +2135,7 @@ function extractClaims(text, userPrompt = '') {
     .trim();
 
   const explicitResponseRestrictions = [];
-  const domDeclRegex = /(?:domain\s+restrictions?|excluded\s+values?|restrictions?|valid\s+(?:for|where|when|whenever)|provided(?:\s+that)?|assuming|subject\s+to|note\s+that|for\s+all\s+[a-zA-Z]\s+(?:where|with|such\s+that)|whenever|where|\bfor(?=\s+[^=\n.;]*(?:!=|\\neq|≠|<>|>=|<=|>|<|≥|≤)))\s*[:,\s]*([^\n.;]{3,240}(?:\s*(?:,|and)\s*[^\n.;]{3,160})*)/gi;
+  const domDeclRegex = /(?:domain\s+(?:restrictions?|requires?)|excluded\s+values?|restrictions?|valid\s+(?:for|where|when|whenever)|provided(?:\s+that)?|assuming|subject\s+to|note\s+that|for\s+all\s+[a-zA-Z]\s+(?:where|with|such\s+that)|whenever|where|\bfor(?=\s+[^=\n.;]*(?:!=|\\neq|≠|<>|>=|<=|>|<|≥|≤)))\s*[:,\s]*([^\n.;]{3,240}(?:\s*(?:,|and)\s*[^\n.;]{3,160})*)/gi;
   let domDeclMatch;
   while ((domDeclMatch = domDeclRegex.exec(text)) !== null) {
     const lineStartIdx = text.lastIndexOf('\n', domDeclMatch.index) + 1;
@@ -2031,13 +2151,40 @@ function extractClaims(text, userPrompt = '') {
       ineqParts.forEach(p => explicitResponseRestrictions.push(p.trim()));
     }
   }
-  const explicitResponseCondition = explicitResponseRestrictions.length > 0
-    ? [...new Set(explicitResponseRestrictions)].join(' and ')
+  // Filter out mutually exclusive piecewise sign branches (e.g. h > 0 AND h < 0 in the same document)
+  // from global response-level conditions so piecewise branch scopes never contradict each other globally.
+  const signOpsByVar = new Map();
+  for (const r of explicitResponseRestrictions) {
+    const sm = r.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<|≥|≤)\s*0$/);
+    if (sm) {
+      if (!signOpsByVar.has(sm[1])) signOpsByVar.set(sm[1], new Set());
+      signOpsByVar.get(sm[1]).add(sm[2]);
+    }
+  }
+  const contradictoryBranchVars = new Set();
+  for (const [vName, ops] of signOpsByVar.entries()) {
+    const hasPos = ops.has('>') || ops.has('>=') || ops.has('≥');
+    const hasNeg = ops.has('<') || ops.has('<=') || ops.has('≤');
+    if (hasPos && hasNeg) contradictoryBranchVars.add(vName);
+  }
+  const nonContradictoryGlobalRestrictions = explicitResponseRestrictions.filter(r => {
+    const sm = r.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<|≥|≤)\s*0$/);
+    return !(sm && contradictoryBranchVars.has(sm[1]));
+  });
+  const explicitResponseCondition = nonContradictoryGlobalRestrictions.length > 0
+    ? [...new Set(nonContradictoryGlobalRestrictions)].join(' and ')
     : null;
+
+  // Bind preceding-line branch scope headers (e.g. "For $h > 0$ (from the right):\n$$\frac{|h|}{h} = \frac{h}{h} = 1$$")
+  // directly onto their immediately following display-math block so each piecewise branch carries ONLY its own sign condition!
+  const textWithBranchScopes = unwrapBoxedLatex(text).replace(
+    /(?:^|\n)[^\n=]{0,50}\b(?:for|when|if)\s+(?:\$|\\\()?\s*([a-zA-Z_][a-zA-Z0-9_]*\s*(?:>=|<=|>|<|!=|\\neq|≠|≥|≤)\s*[-+]?\d+(?:\.\d+)?)\s*(?:\$|\\\))?[^\n=]{0,60}\r?\n\s*(?:\$\$|\\\[)\s*([\s\S]*?)\s*(?:\$\$|\\\])/gi,
+    (full, condRaw, mathBody) => `\n$$${mathBody.trim()} for ${condRaw.trim()}$$\n`
+  );
 
   const rawEquivBlocks = [
     ...inlineDelimitedMathBlocks,
-    ...unwrapBoxedLatex(text)
+    ...textWithBranchScopes
       .replace(/\\tag\s*\{[^{}]*\}/g, ' ')
       .replace(/\\(?:,|;|!|:)\s*/g, ' ')
       .replace(/\}\s*\r?\n\s*\{/g, '}{')
@@ -2058,7 +2205,6 @@ function extractClaims(text, userPrompt = '') {
       .replace(/\\text\{\s*(for(?:\s+(?:all|every|any))?(?:\s+(?:real|positive|negative|non-?negative|non-?zero|nonzero|integer|natural)\s*(?:numbers?|values?)?)?|where|when|whenever|if|with|and|or|assuming|provided(?:\s+that)?|valid(?:\s+for)?)\s*\}/gi, ' $1 ')
       .replace(/\\\[|\\\]|\\\(|\\\)|\\text\{[^}]*\}|\$/g, ' ')
       .replace(/\(\s*(?:since|because|as)\s+[^()\n]*\)/gi, ' ')
-      .replace(/\s*(?:<|>|\\lt|\\gt)\s*0\s*\.?\s*$/g, '')
       .trim();
     if (!cleanBlock || !cleanBlock.includes('=')) continue;
 
@@ -2068,13 +2214,14 @@ function extractClaims(text, userPrompt = '') {
       (m) => normalizeTrigRestrictionText(m)
     );
 
-    // Extract inline domain restrictions BEFORE checking '<' / '>' so "for x > 0" or "for x >= 0" isn't skipped!
+    // Extract inline domain restrictions BEFORE checking '<' / '>' so "for x > 0" or "for h < 0" isn't stripped or skipped!
     let blockInlineCondition = null;
     const condMatch = cleanBlock.match(/(?:(?:[,;]\s*|\s+)(?:valid\s+(?:for|where|when|whenever)|for|where|when|whenever|if|with|assuming|provided(?:\s+that)?)\s+|[,;]\s*(?=(?:1\s*-\s*)?\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\([^()]+\))?\s*(?:!=|\\neq|≠|<>|>=|<=|>|<|\\notin|\\not\\in)))((?:1\s*-\s*)?\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\([^()]+\))?\s*(?:(?:!=|\\neq|≠|<>|>=|<=|>|<)\s*[-+]?(?:\\?pi|[a-zA-Z0-9_.\/\\^{}()\s+-]+)(?:\s*(?:,|and)\s*(?:(?:1\s*-\s*)?\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\([^()]+\))?\s*(?:!=|\\neq|≠|<>|>=|<=|>|<)\s*)?[-+]?(?:\\?pi|[a-zA-Z0-9_.\/\\^{}()\s+-]+))*|(?:\\notin|\\not\\in|not\s+in)\s*\\?\{[^}]+\})).*$/i);
     if (condMatch) {
       blockInlineCondition = condMatch[1].trim();
       cleanBlock = cleanBlock.slice(0, condMatch.index).trim();
     }
+    cleanBlock = cleanBlock.replace(/\s*(?:<|>|\\lt|\\gt)\s*0\s*\.?\s*$/g, '').trim();
 
     if (cleanBlock.includes('<') || cleanBlock.includes('>') || cleanBlock.includes('≈') || cleanBlock.includes('~') || /\\(?:approx|thickapprox)\b/.test(cleanBlock)) continue;
     if (/\b(?:d|dt|dx|dy)\b\s*=\s*/.test(cleanBlock)) continue;
@@ -2092,7 +2239,7 @@ function extractClaims(text, userPrompt = '') {
       lhsRaw = lhsRaw.replace(/^[*•]+\s*/, '').trim();
       lhsRaw = lhsRaw.replace(/^(?:.*?\b(?:gives?|yields?|is|equals?|becomes?|have|get|find|that|as|using|also)\s+)+/i, '').trim();
       lhsRaw = lhsRaw.replace(/^(?:for\s+all\s+real\s+(?:numbers?\s*)?(?:[a-zA-Z]\s*)?,?\s*)+/i, '').trim();
-      lhsRaw = lhsRaw.replace(/^(?:(?:notice|observe|note|using|applying|recalling|remembering|simplifying|writing|rewriting|substituting|replacing|expanding|factoring|multiplying|dividing|combining|canceling|cancelling|we\s+(?:have|see|get|find|use|know)|factors?|factorizations?|yields?|gives?|since|because|from|by|with|that|so|then|therefore|thus|hence|here|first|second|third|step\s*\d*|term\s*\d*|rhs|lhs)\s+[:,-]?\s*)+/i, '').trim();
+      lhsRaw = lhsRaw.replace(/^(?:(?:notice|observe|note|using|applying|recalling|remembering|simplifying|writing|rewriting|substituting|replacing|expanding|factoring|multiplying|dividing|combining|canceling|cancelling|we\s+(?:have|see|get|find|use|know)|they\s+(?:satisfy|obey|must\s+satisfy)|these\s+(?:satisfy|obey)|satisfy|satisfies|obey|obeys|factors?|factorizations?|yields?|gives?|since|because|from|by|with|that|so|then|therefore|thus|hence|here|first|second|third|step\s*\d*|term\s*\d*|rhs|lhs)\s+[:,-]?\s*)+/i, '').trim();
       // Strip trailing conversational/prose suffixes and em-dash glosses from RHS
       rhsRaw = rhsRaw.replace(/\s+[–—]\s+[A-Za-z][\s\S]*$/, '').trim();
       rhsRaw = rhsRaw.replace(/[.,;:]+$/, '').trim();
@@ -2101,8 +2248,8 @@ function extractClaims(text, userPrompt = '') {
 
       if (pi === 0 && lhsRaw.includes(':')) lhsRaw = lhsRaw.slice(lhsRaw.lastIndexOf(':') + 1).trim();
       if (/[,;?]/.test(lhsRaw) || /[,;?]/.test(rhsRaw) || /\*\*/.test(lhsRaw) || /\*\*/.test(rhsRaw)) continue;
-      // Skip function/model definitions like f(x) = ... or P(t) = P_0 + kt (not algebraic identities)
-      if (/^[a-zA-Z](?:_\{?[a-zA-Z0-9]+\}?)?\s*\([a-zA-Z0-9,\s]+\)$/.test(lhsRaw) &&
+      // Skip function/model/derivative/functional-equation definitions like f(x) = ..., f(-x) = f(x), f(x+y) = ..., f'(x) = 1, g''(t) = ..., or P(t) = P_0 + kt (not algebraic identities)
+      if (/^[a-zA-Z](?:(?:'+|\^\s*\{?\s*(?:\\prime\s*)+\}?)?(?:_\{?[a-zA-Z0-9]+\}?)?(?:'+|\^\s*\{?\s*(?:\\prime\s*)+\}?)?)\s*\([-+a-zA-Z0-9,\s]+\)$/.test(lhsRaw) &&
           !/^(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|ln|exp|sqrt|abs)\s*\(/i.test(lhsRaw)) continue;
       if (/\b(?:the|solutions?|roots?|are|is|and|or|if|when|where|with|for|from|into|by|to|of|in|on|at|as|be|have|has|can|will|let|set|check|substitute|plug|solve|solving|factor|factoring|setting|each|zero|equals?|equal|both|either|neither|none|no|not|all|any|some|gives?|yields?|means?|implies?|produces?|leaves?|shows?|becomes?|gets?|finds?)\b/i.test(lhsRaw) || /\b(?:the|solutions?|roots?|are|is|and|or|if|when|where|with|for|from|into|by|to|of|in|on|at|as|be|have|has|can|will|let|set|check|substitute|plug|solve|solving|factor|factoring|setting|each|zero|equals?|equal|both|either|neither|none|no|not|all|any|some|gives?|yields?|means?|implies?|produces?|leaves?|shows?|becomes?|gets?|finds?)\b/i.test(rhsRaw)) continue;
       if (/^\s*[a-zA-Z]\s*$/.test(lhsRaw) && /^\s*[a-zA-Z]\s*$/.test(rhsRaw)) continue;
@@ -2137,23 +2284,30 @@ function extractClaims(text, userPrompt = '') {
       if (lhsVarList.length === 0) continue;
 
       // Handle constant-RHS symbolic identities and variable-cancelling simplifications
-      // (e.g. \sin^2(x) + \cos^2(x) = 1, \sin^2(x) + \cos^2(x) = 2, (x+1)^2 - x^2 - 2x = 1, \frac{x-3}{x-3} = 1)
-      // while continuing to skip algebraic equations-to-solve (e.g. 2x = 8, (x-3)(x-4) = 0, V'_eff(r) = 0).
+      // (e.g. \sin^2(x) + \cos^2(x) = 1, \sin^2(x) + \cos^2(x) = 2, (x+1)^2 - x^2 - 2x = 1, \frac{x-3}{x-3} = 1, \frac{h}{h} = 1, \frac{-h}{h} = -1)
+      // while continuing to skip algebraic equations-to-solve (e.g. 2x = 8, (x-3)(x-4) = 0, V'_eff(r) = 0) and concrete counterexample evaluations (e.g. a^2 = (-3)^2).
       const isConstantRhs = /^[-+]?\d+(?:\.\d+)?$/.test(rhsRaw) || rhsVarList.length === 0;
       if (isConstantRhs) {
+        // Concrete vector evaluations (e.g. \mathbf{u}\cdot\mathbf{v} = 1(3)+2(0)+(-1)(3) or \vec{a}\cdot\vec{b} = 0)
+        // are concrete dot-product / norm evaluations, NEVER universal scalar identities (u*v === 0).
+        if (/\\(?:mathbf|vec|overrightarrow|boldsymbol)\s*\{[^}]+\}/.test(lhsRaw)) continue;
+        // A bare variable power/monomial (e.g. a^2 = (-3)^2 or x^2 = 9) is an evaluation/equation, never a universal identity.
+        const isBareVarMonomial = /^[-+]?\(?[a-zA-Z](?:\s*\^\s*\(?\s*\d+\s*\)?)?\)?$/.test(normLhs);
+        if (isBareVarMonomial) continue;
         const isPythagoreanConstantForm =
           /\(\s*sin\s*\([^()]+\)\s*\)\s*\^\s*2\s*\+\s*\(\s*cos\s*\([^()]+\)\s*\)\s*\^\s*2/i.test(normLhs) ||
           /\(\s*cos\s*\([^()]+\)\s*\)\s*\^\s*2\s*\+\s*\(\s*sin\s*\([^()]+\)\s*\)\s*\^\s*2/i.test(normLhs) ||
           /\(\s*sec\s*\([^()]+\)\s*\)\s*\^\s*2\s*-\s*\(\s*tan\s*\([^()]+\)\s*\)\s*\^\s*2/i.test(normLhs) ||
           /\(\s*csc\s*\([^()]+\)\s*\)\s*\^\s*2\s*-\s*\(\s*cot\s*\([^()]+\)\s*\)\s*\^\s*2/i.test(normLhs);
         const isSelfQuotientCancellation =
-          /^\(\(([^()]+)\)\/\(\1\)\)$/.test(normLhs);
+          /^\(\([-+]?([^()]+)\)\/\(\1\)\)$/.test(normLhs) ||
+          /^\(\(\s*abs\(([^()]+)\)\s*\)\/\(\1\)\)$/.test(normLhs);
         const isSimplificationOrIdentityPrompt =
           (isIdentityPrompt || /\b(?:simplify|expand|factor|verify|prove|show\s+that|identity|identities)\b/i.test(cleanPromptForEq)) &&
           !/\b(?:solve|roots?|solutions?|zeros?|critical\s+points?|optimize|maximum|minimum|extrema|tangent|geodesic|orbit|lagrangian|hamilton|eigenvalues?|characteristic)\b/i.test(cleanPromptForEq);
         const hasRootSolvingContext =
           claims.some(c => c.claim_type === 'equation_solution' || c.claim_type === 'system_solution') ||
-          /\b(?:set|setting|let|when|if|where|roots?|zeros?|solve|solutions?|critical)\b/i.test(block);
+          /\b(?:set|setting|let|when|if|where|roots?|zeros?|solve|solutions?|critical|for\s+example|counterexample)\b/i.test(block);
         if (!isPythagoreanConstantForm && !isSelfQuotientCancellation && !(isSimplificationOrIdentityPrompt && !hasRootSolvingContext)) {
           continue;
         }
@@ -2193,8 +2347,16 @@ function extractClaims(text, userPrompt = '') {
       if (/[\\{}]/.test(normLhs) || /[\\{}]/.test(normRhs)) continue;
       if (!isConstantRhs && (lhsVars.size !== rhsVars.size || [...lhsVars].some(v => !rhsVars.has(v)))) continue;
 
-      // Reject variable assignments / substitution definitions (e.g. let u = sqrt(2x+9))
+      // Reject variable assignments / substitution definitions / hypothesis-bound equations
+      // (e.g. "let u = sqrt(2x+9)", or equations over (a, b) inside a derivation/false-proof that explicitly assumes "a = b")
       if (/\b(?:let|set|assume|suppose)\s+[a-zA-Z]\s*=/i.test(cleanBlock)) continue;
+      const assumedEqPairMatches = [...text.matchAll(/\b(?:starts?\s+with|assum(?:e|ing)|suppos(?:e|ing)|let|given|if)\s+(?:\$|\\\()?\s*([a-zA-Z])\s*=\s*([a-zA-Z])\s*(?:\$|\\\))?(?![a-zA-Z0-9_^])/gi)];
+      const hasMatchingAssumedVarEquality = assumedEqPairMatches.some(m => {
+        const v1 = m[1];
+        const v2 = m[2];
+        return v1 && v2 && v1 !== v2 && lhsVars.has(v1) && lhsVars.has(v2);
+      });
+      if (hasMatchingAssumedVarEquality) continue;
       // Single variable on one side cannot be symbolically equivalent to an expression in another variable
       if (!isConstantRhs && lhsVarList[0] !== rhsVarList[0] && (!normLhs.includes(rhsVarList[0]) || !normRhs.includes(lhsVarList[0]))) continue;
 
@@ -2513,10 +2675,14 @@ function extractClaims(text, userPrompt = '') {
 
       for (let sIdx = 0; sIdx < segments.length; sIdx++) {
         // If this is an earlier segment in a chained equality, ensure intermediate segments are pure math
+        // and NEVER bridge across comma/semicolon-separated independent equations (e.g. "2(6)-3(5)=-3, 3(4)-1(6)=6")
         if (sIdx < segments.length - 1) {
           const intermediateSegments = segments.slice(sIdx + 1);
-          const hasProse = intermediateSegments.some(seg => /[a-zA-Z]{2,}/.test(seg.replace(/\b(?:sin|cos|tan|sec|csc|cot|log|ln|sqrt|cbrt|exp|abs|pi|deg)\b/gi, '')));
-          if (hasProse) continue;
+          const hasProseOrSeparator = intermediateSegments.some(seg =>
+            /[,;]/.test(seg) ||
+            /[a-zA-Z]{2,}/.test(seg.replace(/\b(?:sin|cos|tan|sec|csc|cot|log|ln|sqrt|cbrt|exp|abs|pi|deg)\b/gi, ''))
+          );
+          if (hasProseOrSeparator) continue;
         }
         const seg = segments[sIdx];
         const suffixMatch = seg.match(/(?:^|[=:,;]|\b(?:is|as|to|of|because|gives|gives\s+us|equals?|we\s+have|so|then|that|therefore|thus|hence|calculate|calculating|compute|computing|find|yields?|get|got)\s+|[a-zA-Z\\]+\s*=)\s*((?:[-+]?[\s0-9.()+\-*/^]+|\bpi\b|\bsqrt\([^\)]+\)|\b(?:log10|log|ln)\s*\([^\)]+\)|\b(?:sin|cos|tan|sec|csc|cot)\s*\([^\)]+\))+)$/i);
@@ -2967,30 +3133,46 @@ function extractClaims(text, userPrompt = '') {
           }
         }
       }
+    }
 
-      // 10e. Physics Kinematics: Final velocity from acceleration and time from rest
-      const kinMatch = cleanPrompt.match(/final\s+velocity\s+for\s+an\s+object\s+accelerating\s+at\s+([\d.]+)\s*m\/s\^?2\s+for\s+([\d.]+)\s*seconds?(?:\s+from\s+rest)?/i) ||
-                       cleanPrompt.match(/accelerat(?:es?|ing)\s+at\s+([\d.]+)\s*m\/s\^?2.*?([\d.]+)\s*seconds?/i);
-      if (kinMatch) {
-        const a = parseFloat(kinMatch[1]);
-        const t = parseFloat(kinMatch[2]);
-        const propVal = parseFloat(candidateBoxed);
-        if (!isNaN(a) && !isNaN(t) && !isNaN(propVal) && !claims.some(c => c.domain === 'physics' && c.claim_type === 'kinematics_velocity')) {
-          claims.push({
-            domain: 'physics',
-            claim_type: 'kinematics_velocity',
-            raw_match: `v = ${a} * ${t} = ${candidateBoxed}`,
-            data: {
-              acceleration: a,
-              time: t,
-              initial_velocity: 0,
-              proposed_value: propVal,
-              unit: 'm/s',
-              userPrompt: promptStr
-            },
+    // 10e. Physics Kinematics: Final velocity from acceleration and time from rest (boxed OR unboxed)
+    const cleanPromptForKin = cleanPrompt
+      .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, '$1')
+      .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
+      .replace(/\s+/g, ' ');
+    const kinMatch = cleanPromptForKin.match(/final\s+velocity\s+for\s+an\s+object\s+accelerating\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2\s+for\s+([\d.]+)\s*seconds?(?:\s+from\s+rest)?/i) ||
+                     cleanPromptForKin.match(/accelerat(?:es?|ing)\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2.*?([\d.]+)\s*seconds?/i);
+    if (kinMatch) {
+      const a = parseFloat(kinMatch[1]);
+      const t = parseFloat(kinMatch[2]);
+      let propVal = candidateBoxed ? parseFloat(candidateBoxed) : NaN;
+      if (isNaN(propVal) && candidateBoxed) {
+        const boxVM = candidateBoxed.match(/\bv(?:_f)?\s*=\s*([-+]?\d+(?:\.\d+)?)/i);
+        if (boxVM) propVal = parseFloat(boxVM[1]);
+      }
+      if (isNaN(propVal)) {
+        const unitSp = '(?:\\s|\\\\[,;! ]|~)*';
+        const velUnit = `(?:\\\\(?:text|mathrm)\\{\\s*)?(?:m\\s*(?:\\\\!)?\\/\\s*s(?!\\s*(?:\\}\\s*\\^|\\^|²))|m(?:\\s|\\\\(?:cdot|,|;))*s\\s*\\^\\s*\\{?-1\\}?)`;
+        const vAssignM =
+          text.match(new RegExp(`\\bv(?:_\\{?f\\}?|\\(\\d+\\))?\\s*&?=(?:[\\s\\S]{0,220}?&?=)*\\s*([-+]?\\d+(?:\\.\\d+)?)${unitSp}${velUnit}`, 'i')) ||
+          text.match(new RegExp(`\\bfinal\\s+velocity[^.\\n]{0,120}?([-+]?\\d+(?:\\.\\d+)?)${unitSp}${velUnit}`, 'i'));
+        if (vAssignM) propVal = parseFloat(vAssignM[1]);
+      }
+      if (!isNaN(a) && !isNaN(t) && !isNaN(propVal) && !claims.some(c => c.domain === 'physics' && c.claim_type === 'kinematics_velocity')) {
+        claims.push({
+          domain: 'physics',
+          claim_type: 'kinematics_velocity',
+          raw_match: `v = ${a} * ${t} = ${propVal} m/s`,
+          data: {
+            acceleration: a,
+            time: t,
+            initial_velocity: 0,
+            proposed_value: propVal,
+            unit: 'm/s',
             userPrompt: promptStr
-          });
-        }
+          },
+          userPrompt: promptStr
+        });
       }
     }
   }
@@ -5080,12 +5262,22 @@ function auditPromptClaimFidelity(claims, prompt, verificationResults = null) {
   const isTheoreticalPhysicsPrompt =
     /(?:^|[^a-zA-Z])ds\s*(?:\^\s*\{?2\}?|²)\s*=/.test(prompt) ||
     /\b(?:schwarzschild|geodesics?|lagrangian|hamilton[-\s]*jacobi|christoffel|killing\s+vectors?|line\s+element)\b/i.test(prompt);
-  if (!isTheoreticalPhysicsPrompt && /\bsolve\b/i.test(promptForSolveCheck) && prompt.includes('=')) {
+  const isDifferentialEqPrompt =
+    /\b(?:dy\s*\/\s*dx|dx\s*\/\s*dt|d\^2y\s*\/\s*dx\^2|differential\s+equation)\b/i.test(prompt) ||
+    /\\(?:d|t)?frac\{d(?:\^\s*\{?\d+\}?)?y\}\{dx(?:\^\s*\{?\d+\}?)?\}/i.test(prompt) ||
+    /\by'\s*=/i.test(prompt);
+  const isComplexConjugateLocusPrompt = /\\(?:overline|bar)\b/.test(prompt);
+  if (!isTheoreticalPhysicsPrompt && !isDifferentialEqPrompt && !isComplexConjugateLocusPrompt && /\bsolve\b/i.test(promptForSolveCheck) && prompt.includes('=')) {
     const isContextualSubstitutionPrompt = /\b(?:substitute|plug)\s+(?:that\s+(?:value|result|answer)|[a-zA-Z]\s+from\s+the\s+previous)\b/i.test(prompt);
+    const isParametricOrIdentitySolve =
+      /\b(?:all\s+real\s+values\s+of|in\s+terms\s+of|parameter|repeated\s+roots?)\b/i.test(prompt) ||
+      safeClaims.some((c, idx) => c && c.claim_type === 'symbolic_equivalence' && (!hasVerifications || isVerifiedStatus(verificationResults[idx])) &&
+        c.data?.expr1 && c.data?.expr2 && prompt.replace(/\s+/g, '').includes('='));
     const check = hasAffirmativelyVerifiedClaim(
       c => c.claim_type === 'equation_solution' ||
            c.claim_type === 'system_solution' ||
-           (isContextualSubstitutionPrompt && c.claim_type === 'substitution_evaluation')
+           (isContextualSubstitutionPrompt && c.claim_type === 'substitution_evaluation') ||
+           (isParametricOrIdentitySolve && c.claim_type === 'symbolic_equivalence')
     );
     if (!check.ok) {
       return {
@@ -5265,7 +5457,7 @@ function auditPromptClaimFidelity(claims, prompt, verificationResults = null) {
   // 9. Zero-claim extraction safeguard on explicit calculation, simplification, expansion, factoring, or verification prompts:
   // A missing extraction/verification result on a mathematical computation prompt must never silently become UNVERIFIED_CONCEPTUAL or VERIFIED.
   const isExplicitMathComputationPrompt =
-    /\b(?:simplify|expand|factor|verify|prove|calculate|compute|evaluate|find\s+the\s+(?:determinant|limit|value|sum|product|quotient))\b/i.test(prompt) &&
+    /\b(?:simplify|expand|factor|verify|prove\s+(?:the\s+|that\s+[^\n.?!]{1,60}\s+is\s+an?\s+)?identit(?:y|ies)|calculate|compute|evaluate|find\s+the\s+(?:determinant|limit|value|sum|product|quotient))\b/i.test(prompt) &&
     (/(?:[+\-*/^=]|\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|sec|csc|cot|det|lim|int)\b|\d)/.test(prompt)) &&
     !/\b(?:in\s+the\s+sim\s+lab|concept(?:ual)?|explain\s+why|what\s+is\s+(?:a|an|the)\s+[a-zA-Z]+\s*\??$)/i.test(prompt.trim());
   if (isExplicitMathComputationPrompt && safeClaims.length === 0) {

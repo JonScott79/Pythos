@@ -168,8 +168,10 @@ def _normalize_calculus_expr(raw_str: str, strip_constant: bool = False, var_nam
     s = re.sub(r'\\(?:cdot|times)\b', '*', s)
     s = re.sub(r'\\div\b', '/', s)
     s = re.sub(r'\\pi\b', 'pi', s).replace('π', 'pi')
+    # Preserve implicit multiplication before LaTeX functions (e.g. x\ln(x) -> x*log(x), never xlog(x))
+    s = re.sub(r'(?<=[a-zA-Z0-9)])\\(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|ln|sqrt)\b', r'*\1', s)
     s = re.sub(r'\\(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|sqrt)\b', r'\1', s)
-    s = re.sub(r'\\?ln\b', 'log', s)
+    s = re.sub(r'\\ln\b|\bln\b', 'log', s)
     # Parenthesize bare implicit function arguments (e.g. "log x", "sin x", "cos 2x", "log 5")
     s = re.sub(r'\b(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|sqrt)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])(?![a-zA-Z_(])', lambda m: f"{m.group(1)}({m.group(2).replace(' ', '')})", s)
     s = re.sub(r'\bcbrt\s*\(([^()]+)\)', r'((\1)**(1/3))', s)
@@ -180,6 +182,8 @@ def _normalize_calculus_expr(raw_str: str, strip_constant: bool = False, var_nam
     if can_strip_c:
         s = re.sub(r'\s*[+-]\s*(?:C(?:_\d+)?|c|K|k|constant|const)\b\s*$', '', s).strip()
     s = s.replace('^', '**')
+    # Split single-letter variable concatenated onto Euler's e^... (e.g. xe^{x^2} -> x*e**(x**2), never symbol "xe")
+    s = re.sub(r'(?<![a-zA-Z_])([a-df-zA-DF-Z])e\s*\*\*', r'\1*e**', s)
     s = re.sub(r'\be\s*\*\*\s*\(([^()]+)\)', r'exp(\1)', s)
     s = re.sub(r'\be\s*\*\*\s*([a-zA-Z0-9_]+)', r'exp(\1)', s)
     # Preserve scientific notation (e.g. 1e-5, 2.5E+3) before inserting implicit multiplication
@@ -228,8 +232,52 @@ def verify_derivative(claim: dict) -> dict:
         expr = safe_sympify(expr_clean, locals=local_syms)
         proposed = safe_sympify(prop_clean, locals=local_syms)
 
-        actual_deriv = sp.diff(expr, x, order)
-        diff = sp.simplify(sp.trigsimp(actual_deriv - proposed))
+        # Implicit / related-rates differentiation support (e.g. d/dt(pi*r^2) = 2*pi*r*(dr/dt)
+        # or d/dx(x^2 + x*y + y^2) = 2*x + y + x*(dy/dx) + 2*y*(dy/dx)):
+        # When order == 1 and proposed_derivative explicitly contains differential factor(s)
+        # d<dep>/d<var> for dependent symbol(s) <dep> appearing in expr (with dep != var_str),
+        # treat each <dep> as an implicit function dep(var) and differentiate via chain rule.
+        actual_deriv = None
+        diff = None
+        if order == 1:
+            dep_pattern = re.compile(
+                rf'(?:\(\s*\(\s*d([a-zA-Z])\s*\)\s*/\s*\(\s*d{re.escape(var_str)}\s*\)\s*\)|\(\s*d([a-zA-Z])\s*/\s*d{re.escape(var_str)}\s*\)|\bd([a-zA-Z])\s*/\s*d{re.escape(var_str)}\b)'
+            )
+            dep_matches = [next(g for g in m.groups() if g) for m in dep_pattern.finditer(prop_clean)]
+            expr_sym_names = {str(sym) for sym in expr.free_symbols}
+            dep_vars = sorted({d for d in dep_matches if d != var_str and d in expr_sym_names})
+            if dep_vars:
+                try:
+                    expr_implicit = expr
+                    prop_implicit_str = prop_clean
+                    implicit_locals = dict(local_syms)
+                    fn_map = {}
+                    for dep in dep_vars:
+                        f_dep = sp.Function(dep)(x)
+                        fn_map[dep] = f_dep
+                        expr_implicit = expr_implicit.subs(sp.Symbol(dep, real=True), f_dep)
+                        d_tok = f"D_{dep}_D_{var_str}"
+                        implicit_locals[d_tok] = sp.Symbol(d_tok, real=True)
+                        prop_implicit_str = re.sub(
+                            rf'\(\s*\(\s*d{re.escape(dep)}\s*\)\s*/\s*\(\s*d{re.escape(var_str)}\s*\)\s*\)|\(\s*d{re.escape(dep)}\s*/\s*d{re.escape(var_str)}\s*\)|\bd{re.escape(dep)}\s*/\s*d{re.escape(var_str)}\b',
+                            d_tok,
+                            prop_implicit_str
+                        )
+                    actual_implicit = sp.diff(expr_implicit, x, 1)
+                    for dep, f_dep in fn_map.items():
+                        d_tok = f"D_{dep}_D_{var_str}"
+                        actual_implicit = actual_implicit.subs(sp.Derivative(f_dep, x), implicit_locals[d_tok])
+                        actual_implicit = actual_implicit.subs(f_dep, sp.Symbol(dep, real=True))
+                    proposed_implicit = safe_sympify(prop_implicit_str, locals=implicit_locals)
+                    actual_deriv = actual_implicit
+                    diff = sp.simplify(sp.trigsimp(actual_implicit - proposed_implicit))
+                except Exception:
+                    actual_deriv = None
+                    diff = None
+
+        if actual_deriv is None:
+            actual_deriv = sp.diff(expr, x, order)
+            diff = sp.simplify(sp.trigsimp(actual_deriv - proposed))
         op_label = f"d^{order}/d{var_str}^{order}" if order > 1 else f"d/d{var_str}"
 
         if diff == 0:

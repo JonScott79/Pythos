@@ -693,7 +693,7 @@ const BLOCKED_STATIC_PREFIXES = [
 ];
 const BLOCKED_STATIC_FILES = new Set([
   '/package.json', '/package-lock.json', '/dockerfile', '/railway.toml',
-  '/netlify.toml', '/firestore.rules', '/verifier.py', '/server.js',
+  '/netlify.toml', '/firebase.json', '/firestore.rules', '/verifier.py', '/server.js',
   '/dev-server.js', '/staticserver.js', '/.env', '/.env.example', '/.dockerignore'
 ]);
 
@@ -2178,40 +2178,31 @@ async function executeRevisionCall(candidateResult, { revisionPrompt, effectiveO
     return '';
   }
 
-  if (candidateResult.provider && candidateResult.provider.startsWith('groq-text')) {
-    const groqSelection = providerPolicy.selectProvider({ capability: 'text', exclude: ['ollama-text'] });
-    if (groqSelection.provider && groqSelection.provider.name.startsWith('groq-text')) {
+  if (candidateResult.provider && (candidateResult.provider.startsWith('groq-text') || candidateResult.provider.startsWith('gemini-text'))) {
+    const triedRev = new Set(['ollama-text']);
+    for (let revAttempt = 0; revAttempt < 4; revAttempt++) {
+      const revSelection = providerPolicy.selectProvider({ capability: 'text', exclude: Array.from(triedRev) });
+      if (!revSelection.provider) break;
+      const revProv = revSelection.provider;
+      triedRev.add(revProv.name);
       try {
-        const revRes = await executeGroqTextCall(groqSelection.provider, {
-          messages: revisionPrompt,
-          options: effectiveOptions,
-          timeoutMs,
-          signal
-        });
-        return revRes?.content || '';
+        const revRes = revProv.name.startsWith('gemini-text')
+          ? await executeGeminiTextCall(revProv, { messages: revisionPrompt, options: effectiveOptions, timeoutMs, signal })
+          : await executeGroqTextCall(revProv, { messages: revisionPrompt, options: effectiveOptions, timeoutMs, signal });
+        if (revRes && revRes.content && revRes.content.trim()) {
+          return revRes.content;
+        }
       } catch (revErr) {
-        console.warn('[VERIFIER] Groq revision call failed:', sanitizeErrorDetail(revErr));
-        return '';
+        const revMsg = String(revErr?.message || '');
+        if (revErr?.statusCode === 402 || /\b402\b|payment\s+required/i.test(revMsg)) {
+          providerPolicy.recordRateLimit(revProv.name, 3600);
+        } else if (revErr?.statusCode === 429 || revErr?.statusCode === 503 || /rate_limit|rate limit|quota|high\s+demand|overloaded/i.test(revMsg)) {
+          providerPolicy.recordRateLimit(revProv.name, revErr?.retryAfter || 60);
+        }
+        console.warn(`[VERIFIER] Revision call on '${revProv.name}' failed (${sanitizeErrorDetail(revErr)}). Trying next eligible fallback provider...`);
       }
     }
-  }
-
-  if (candidateResult.provider && candidateResult.provider.startsWith('gemini-text')) {
-    const geminiSelection = providerPolicy.selectProvider({ capability: 'text', exclude: ['ollama-text', 'groq-text', 'groq-text-fallback'] });
-    if (geminiSelection.provider && geminiSelection.provider.name.startsWith('gemini-text')) {
-      try {
-        const revRes = await executeGeminiTextCall(geminiSelection.provider, {
-          messages: revisionPrompt,
-          options: effectiveOptions,
-          timeoutMs,
-          signal
-        });
-        return revRes?.content || '';
-      } catch (revErr) {
-        console.warn('[VERIFIER] Gemini revision call failed:', sanitizeErrorDetail(revErr));
-        return '';
-      }
-    }
+    return '';
   }
 
   // Default: Ollama revision call
@@ -3972,7 +3963,11 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
     const hasUnresolvableFailure = gateDecision.hasHardVerificationFailure;
 
     if (hasUnresolvableFailure) {
-      console.warn(`[DELIVERY GATE] Candidate failed hard verification gate (invalid=${uncorrectedInvalidClaims.length}, contradictions=${internalContradictions.length}, fidelity=${promptFidelity.valid}, incomplete=${isCandidateIncomplete}, malformed=${Boolean(preDeliveryFormattingAnomaly?.isWeird)}). Attempting certified recovery before withholding...`);
+      const invalidSummary = uncorrectedInvalidClaims
+        .slice(0, 3)
+        .map(ic => `${ic.claim?.claim_type || 'unknown'}:${ic.verification?.status || 'INVALID'}[${String(ic.claim?.raw_match || '').slice(0, 60)}]`)
+        .join('; ');
+      console.warn(`[DELIVERY GATE] Candidate failed hard verification gate (invalid=${uncorrectedInvalidClaims.length}, contradictions=${internalContradictions.length}, fidelity=${promptFidelity.valid}, incomplete=${isCandidateIncomplete}, malformed=${Boolean(preDeliveryFormattingAnomaly?.isWeird)})${invalidSummary ? ` invalid=[${invalidSummary}]` : ''}${!promptFidelity.valid && promptFidelity.reason ? ` fidelityReason=${JSON.stringify(promptFidelity.reason)}` : ''}. Attempting certified recovery before withholding...`);
 
       const latestFormattingAnomaly = preDeliveryFormattingAnomaly?.isWeird
         ? preDeliveryFormattingAnomaly
