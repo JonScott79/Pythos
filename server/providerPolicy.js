@@ -126,7 +126,7 @@ function getProviderRegistry() {
     {
       name: 'groq-text-fallback',
       capability: 'text',
-      model: process.env.GROQ_TEXT_FALLBACK_MODEL || 'llama-3.3-70b-versatile',
+      model: process.env.GROQ_TEXT_FALLBACK_MODEL || 'openai/gpt-oss-20b',
       freeEligible: true, // Separate Groq free-tier TPM/TPD quota bucket ($0 cost guardrail)
       enabled: () => process.env.GROQ_TEXT_ENABLED !== 'false' && process.env.GROQ_TEXT_FALLBACK_ENABLED !== 'false',
       isConfigured: () => {
