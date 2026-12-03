@@ -2006,20 +2006,33 @@ function extractClaims(text, userPrompt = '') {
     }
   }
 
-  // Extract inline delimited math spans ($...$ and \(...\)) containing '=', preserving any trailing "for/where/valid for $cond$" restriction!
+  // Extract inline delimited math spans ($...$ and \(...\)) containing '=', preserving both
+  // trailing ("... for $h > 0$") AND leading same-sentence ("For $h > 0$, $|h| = h$ so $\frac{|h|}{h} = 1$.") conditions!
   const inlineDelimitedMathBlocks = [];
+  const extractLeadingSentenceCondition = (srcText, matchIdx) => {
+    const windowStart = Math.max(0, matchIdx - 140);
+    const prefix = srcText.slice(windowStart, matchIdx);
+    // Stop at sentence/paragraph boundaries (newline, semicolon, or period+space) so conditions never bleed across sentences
+    const lastBoundary = Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf(';'), prefix.lastIndexOf('. '));
+    const sameSentencePrefix = lastBoundary >= 0 ? prefix.slice(lastBoundary + 1) : prefix;
+    const leadMatches = [...sameSentencePrefix.matchAll(/\b(?:for|when|if)\s+(?:\$|\\\()?\s*([a-zA-Z_][a-zA-Z0-9_]*\s*(?:>=|<=|>|<|!=|\\neq|≠|≥|≤)\s*[-+]?\d+(?:\.\d+)?)\s*(?:\$|\\\))?/gi)];
+    if (leadMatches.length === 0) return '';
+    return leadMatches[leadMatches.length - 1][1].trim();
+  };
   const trailingCondGroup = '((?:\\s*(?:,|;)?\\s*(?:valid\\s+(?:for|where|when|whenever)|for|where|when|if|assuming|with|provided(?:\\s+that)?)\\s+(?:\\$[^$\\n]+?\\$|\\\\\\([^)\\n]+?\\\\\\)|(?:1\\s*-\\s*)?\\\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\\([^)]*\\))?\\s*(?:!=|\\\\neq|≠|<>|>=|<=|>|<|≥|≤)\\s*[-+]?(?:\\\\?pi|[a-zA-Z0-9_./\\\\^{}(),\\s+-])+(?:\\s*(?:,|and)\\s*(?:\\$[^$\\n]+?\\$|\\\\\\([^)\\n]+?\\\\\\)|(?:1\\s*-\\s*)?\\\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\\([^)]*\\))?\\s*(?:!=|\\\\neq|≠|<>|>=|<=|>|<|≥|≤)\\s*[-+]?(?:\\\\?pi|[a-zA-Z0-9_./\\\\^{}(),\\s+-])+))*))?)';
   const inlineDollarMatches = text.matchAll(new RegExp('(?<!\\$)\\$(?!\\$)([^$\\n]+?=[^$\\n]+?)\\$(?!\\$)' + trailingCondGroup, 'gi'));
   for (const im of inlineDollarMatches) {
     const core = unwrapBoxedLatex(im[1]).trim();
     const trailingCond = (im[2] || '').replace(/\$/g, ' ').trim();
-    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : core);
+    const leadingCond = !trailingCond ? extractLeadingSentenceCondition(text, im.index) : '';
+    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : (leadingCond ? `${core} for ${leadingCond}` : core));
   }
   const inlineParenMatches = text.matchAll(new RegExp('\\\\\\(((?:(?!\\\\\\(|\\\\\\))[\\s\\S])+?=(?:(?!\\\\\\(|\\\\\\))[\\s\\S])+?)\\\\\\)' + trailingCondGroup, 'gi'));
   for (const ip of inlineParenMatches) {
     const core = unwrapBoxedLatex(ip[1]).trim();
     const trailingCond = (ip[2] || '').replace(/\\\(|\\\)/g, ' ').trim();
-    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : core);
+    const leadingCond = !trailingCond ? extractLeadingSentenceCondition(text, ip.index) : '';
+    inlineDelimitedMathBlocks.push(trailingCond ? `${core} ${trailingCond}` : (leadingCond ? `${core} for ${leadingCond}` : core));
   }
 
   // Extract explicit standalone/concluding response-level domain restrictions
@@ -2079,10 +2092,10 @@ function extractClaims(text, userPrompt = '') {
     ? [...new Set(nonContradictoryGlobalRestrictions)].join(' and ')
     : null;
 
-  // Bind preceding-line branch scope headers (e.g. "For $h > 0$:\n$$\frac{|h|}{h} = \frac{h}{h} = 1$$")
+  // Bind preceding-line branch scope headers (e.g. "For $h > 0$ (from the right):\n$$\frac{|h|}{h} = \frac{h}{h} = 1$$")
   // directly onto their immediately following display-math block so each piecewise branch carries ONLY its own sign condition!
   const textWithBranchScopes = unwrapBoxedLatex(text).replace(
-    /(?:^|\n)[^\n=]{0,40}\b(?:for|when|if)\s+(?:\$|\\\()?\s*([a-zA-Z_][a-zA-Z0-9_]*\s*(?:>=|<=|>|<|!=|\\neq|≠|≥|≤)\s*[-+]?\d+(?:\.\d+)?)\s*(?:\$|\\\))?\s*[:,]?\s*\r?\n\s*(?:\$\$|\\\[)\s*([\s\S]*?)\s*(?:\$\$|\\\])/gi,
+    /(?:^|\n)[^\n=]{0,50}\b(?:for|when|if)\s+(?:\$|\\\()?\s*([a-zA-Z_][a-zA-Z0-9_]*\s*(?:>=|<=|>|<|!=|\\neq|≠|≥|≤)\s*[-+]?\d+(?:\.\d+)?)\s*(?:\$|\\\))?[^\n=]{0,60}\r?\n\s*(?:\$\$|\\\[)\s*([\s\S]*?)\s*(?:\$\$|\\\])/gi,
     (full, condRaw, mathBody) => `\n$$${mathBody.trim()} for ${condRaw.trim()}$$\n`
   );
 

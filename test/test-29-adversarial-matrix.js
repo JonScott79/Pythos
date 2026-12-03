@@ -755,6 +755,11 @@ async function check(name, fn) {
     assert.strictEqual(aud29.invalidClaims.length, 0, `Piecewise |x| counterexample must have 0 invalid claims, got ${JSON.stringify(aud29.invalidClaims)}`);
     assert.strictEqual(aud29.unknownClaims.length, 0, `Prime notation f'(x)=1/-1 must not leak as UNKNOWN symbolic_equivalence, got ${JSON.stringify(aud29.unknownClaims)}`);
 
+    // Same-line leading condition scoping: "For $h > 0$, $|h| = h$ so $\frac{|h|}{h} = 1$. For $h < 0$, $|h| = -h$ so $\frac{|h|}{h} = -1$."
+    const inlineDraft29 = 'Consider $f(x) = |x|$. For $h > 0$, $|h| = h$ so $\\frac{|h|}{h} = 1$. For $h < 0$, $|h| = -h$ so $\\frac{|h|}{h} = -1$.';
+    const inlineAud29 = await verifyResponseClaims(inlineDraft29, prompt29);
+    assert.strictEqual(inlineAud29.invalidClaims.length, 0, `Same-line leading branch conditions must verify cleanly, got ${JSON.stringify(inlineAud29.invalidClaims)}`);
+
     // Negative control: WITHOUT a sign assumption (no h>0 / h<0), |h|/h = 1 MUST STILL BE REJECTED!
     const badDraft = 'For all real $h$, $$\\frac{|h|}{h} = 1$$.';
     const badAud = await verifyResponseClaims(badDraft, 'Simplify |h|/h.');
