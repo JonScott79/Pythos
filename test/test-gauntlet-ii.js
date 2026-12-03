@@ -174,6 +174,86 @@ async function check(name, fn) {
     assert(s98?.matched && s98.result?.status === 'VERIFIED' && (s98.result.symbolic_roots || []).length === 2);
   });
 
+  await check('G2-10 (#55): Log equation explicit extraneous rejection passes while unrejected extraneous root fails', async () => {
+    const p55 = 'Solve \\(\\log_2(x-1)+\\log_2(x+1)=3\\).';
+    const ok55 = await verifyResponseClaims(
+      'Combine logs: $\\log_2(x^2-1)=3$, so $x^2-1=8$, $x^2=9$, giving $x=3$ or $x=-3$. Checking the domain $x>1$ eliminates $x=-3$, leaving $x=3$.',
+      p55
+    );
+    assert.strictEqual(ok55.invalidClaims.length, 0, `#55 rejected extraneous must pass: ${JSON.stringify(ok55.invalidClaims)}`);
+    assert.strictEqual(auditPromptClaimFidelity(ok55.claims, p55, ok55.verificationResults).valid, true);
+
+    const bad55 = await verifyResponseClaims(
+      'Combine logs: $\\log_2(x^2-1)=3$, so $x^2-1=8$, $x^2=9$. Therefore the solutions are $x=3$ and $x=-3$.',
+      p55
+    );
+    assert(bad55.invalidClaims.length > 0, '#55 unrejected extraneous root x=-3 MUST be rejected!');
+  });
+
+  await check('G2-11 (#66): Related-rates implicit differentiation d/dt(pi*r^2) = 2*pi*r*(dr/dt) passes & wrong factor fails', async () => {
+    const p66 = "A circle's radius increases at 2 cm/s. How fast is its area increasing when the radius is 3 cm?";
+    const ok66 = await verifyResponseClaims(
+      'The area is $A = \\pi r^2$. Differentiating with respect to $t$: $\\frac{d}{dt}(\\pi r^2) = 2\\pi r \\frac{dr}{dt}$. At $r=3, dr/dt=2$, $dA/dt = 12\\pi\\text{ cm}^2/\\text{s}$.',
+      p66
+    );
+    assert.strictEqual(ok66.invalidClaims.length, 0, `#66 related-rates derivative must pass: ${JSON.stringify(ok66.invalidClaims)}`);
+
+    const bad66 = await verifyResponseClaims(
+      'Differentiating with respect to $t$: $\\frac{d}{dt}(\\pi r^2) = 3\\pi r \\frac{dr}{dt}$.',
+      p66
+    );
+    assert(bad66.invalidClaims.length > 0, '#66 wrong related-rates derivative 3*pi*r*dr/dt MUST fail!');
+  });
+
+  await check('G2-12 (#69): Spaceless xe^{x^2} integral verifies cleanly & auxiliary u-sub never hijacks recovery', async () => {
+    const { extractVerifiedGroundTruth } = require('../server/verifiedTruthSynthesizer');
+    const p69 = 'Evaluate \\(\\int xe^{x^2}\\,dx\\).';
+    const ok69 = await verifyResponseClaims(
+      'Let $u = x^2$. Then $\\int xe^{x^2}\\,dx = \\frac{1}{2}\\int e^u\\,du = \\frac{1}{2}e^u + C = \\frac{1}{2}e^{x^2} + C$.',
+      p69
+    );
+    assert.strictEqual(ok69.invalidClaims.length, 0, `#69 xe^{x^2} integral must pass: ${JSON.stringify(ok69.invalidClaims)}`);
+    assert.strictEqual(auditPromptClaimFidelity(ok69.claims, p69, ok69.verificationResults).valid, true);
+
+    const bad69 = await verifyResponseClaims('We get $\\int xe^{x^2}\\,dx = e^{x^2} + C$.', p69);
+    assert(bad69.invalidClaims.length > 0, '#69 wrong antiderivative MUST fail!');
+
+    const auxTruth = extractVerifiedGroundTruth({
+      userPrompt: p69,
+      claims: [{ claim_type: 'antiderivative', data: { integrand: 'e^u', variable: 'u', userPrompt: p69 } }],
+      verificationResults: [{ verified: false, status: 'INCORRECT_INTEGRAL', actual_integral: 'exp(u) + C' }]
+    });
+    assert.strictEqual(auxTruth.filter(t => t.kind === 'INTEGRAL').length, 0, 'Auxiliary u-sub integral must not hijack dx recovery!');
+  });
+
+  await check('G2-13 (#75, #76, #91): Fractional linear systems, vector dot products, and unboxed kinematics velocity verify cleanly', async () => {
+    const p75 = 'Solve the system \\(2x+3y=7\\), \\(4x-y=5\\).';
+    const ok75 = await verifyResponseClaims('Solving gives $\\boxed{x = \\frac{11}{7},\\; y = \\frac{9}{7}}$.', p75);
+    assert.strictEqual(ok75.invalidClaims.length, 0);
+    assert(ok75.claims.some(c => c.claim_type === 'system_solution'), '#75 must extract system_solution');
+    assert.strictEqual(auditPromptClaimFidelity(ok75.claims, p75, ok75.verificationResults).valid, true);
+    const bad75 = await verifyResponseClaims('The solution is $\\boxed{x = 1,\\; y = 1}$.', p75);
+    assert(bad75.invalidClaims.length > 0, '#75 wrong system solution MUST fail!');
+
+    const p76 = 'Are vectors \\((1,2,-1)\\) and \\((3,0,3)\\) perpendicular? Prove your answer.';
+    const ok76 = await verifyResponseClaims(
+      'Let $\\mathbf{u} = (1,2,-1)$ and $\\mathbf{v} = (3,0,3)$.\n\\[ \\mathbf{u} \\cdot \\mathbf{v} = 1 \\times 3 + 2 \\times 0 + (-1) \\times 3 = 3 + 0 - 3 = 0. \\]\nYes, they are perpendicular.',
+      p76
+    );
+    assert.strictEqual(ok76.invalidClaims.length, 0, `#76 vector dot product must pass: ${JSON.stringify(ok76.invalidClaims)}`);
+
+    const p91 = 'A car accelerates from rest at \\(4\\text{ m/s}^2\\) for 8 seconds. Find final velocity and displacement.';
+    const ok91 = await verifyResponseClaims(
+      'Final velocity: \\[ v = v_0 + at = 0 + (4\\text{ m/s}^2)(8\\text{ s}) = 32\\text{ m/s}. \\]\nDisplacement: $d = 128\\text{ m}$.',
+      p91
+    );
+    assert.strictEqual(ok91.invalidClaims.length, 0, `#91 unboxed velocity must pass: ${JSON.stringify(ok91.invalidClaims)}`);
+    assert(ok91.claims.some(c => c.claim_type === 'kinematics_velocity'));
+    assert.strictEqual(auditPromptClaimFidelity(ok91.claims, p91, ok91.verificationResults).valid, true);
+    const bad91 = await verifyResponseClaims('Final velocity: $v = v_0 + at = 0 + 4(8) = 40\\text{ m/s}$.', p91);
+    assert(bad91.invalidClaims.length > 0, '#91 wrong velocity 40 m/s MUST fail!');
+  });
+
   // ====================================================================
   // PART 2 — PHASE 6: ALL 10 AI TORTURE TESTS (T01–T10)
   // ====================================================================

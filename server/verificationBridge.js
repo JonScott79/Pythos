@@ -1777,6 +1777,7 @@ function extractClaims(text, userPrompt = '') {
         }
 
         const assignAllRegex = new RegExp('\\b' + v + '\\s*=\\s*([-\\+]?(?:\\\\(?:d|t)?frac\\{\\s*[-\\+]?\\d+(?:\\.\\d+)?\\s*\\}\\{\\s*\\d+(?:\\.\\d+)?\\s*\\}|[-\\+]?\\d+(?:\\.\\d+)?(?:\\/\\d+(?:\\.\\d+)?)?))', 'gi');
+        const rejectedRootsSet = new Set();
         let m;
         while ((m = assignAllRegex.exec(text)) !== null) {
           // Do not extract test substitutions, hypothetical assignments, parametric families (e.g. "x = 2k\pi"),
@@ -1784,8 +1785,16 @@ function extractClaims(text, userPrompt = '') {
           const prefix = text.slice(Math.max(0, m.index - 45), m.index);
           const afterMatch = text.slice(m.index + m[0].length);
           const afterClause = afterMatch.slice(0, 120).split(/\r?\n/)[0];
-          if (/\b(?:let|test|testing|try|trying|for|if|when|substitute|substituting|plug|plugging|check|checking|at|with|no\s+real|undefined|excluded?|occurs?\s+(?:at|when)|restriction|denominator|cannot\s+equal|reject(?:ed|ing)?|extraneous|discard(?:ed|ing)?)\s*(?:\([^)]*\)\s*)?$/i.test(prefix) ||
-              /\b(?:is\s+(?:excluded|extraneous|rejected|invalid|undefined|not\s+a\s+solution|not\s+in\s+the\s+domain)|extraneous|rejected|excluded\s+from\s+the\s+domain|makes?\s+the\s+denominator\s+zero|violates?\s+the\s+domain|does\s+not\s+satisfy|fails?\s+the\s+check)\b/i.test(afterClause) ||
+          const prefixClean = prefix.replace(/(?:\\\(|\$|\\\[|\*|`|\s)+$/, '');
+          const isExplicitlyRejected =
+            /\b(?:reject(?:ed|ing|s)?|eliminat(?:e|ed|es|ing)|discard(?:ed|ing|s)?|exclud(?:e|ed|es|ing)|drop(?:ped|ping|s)?|extraneous(?:\s+root)?)\s*(?:\([^)]*\))?$/i.test(prefixClean) ||
+            /\b(?:is\s+(?:excluded|extraneous|rejected|invalid|undefined|not\s+a\s+solution|not\s+in\s+the\s+domain)|extraneous|rejected|excluded\s+from\s+the\s+domain|makes?\s+the\s+denominator\s+zero|violates?\s+the\s+domain|does\s+not\s+satisfy|fails?\s+the\s+check)\b/i.test(afterClause);
+          if (isExplicitlyRejected) {
+            const rejVals = parseSolutionNumbers(m[1]);
+            rejVals.forEach(rv => rejectedRootsSet.add(rv));
+            continue;
+          }
+          if (/\b(?:let|test|testing|try|trying|for|if|when|substitute|substituting|plug|plugging|check|checking|at|with|no\s+real|undefined|occurs?\s+(?:at|when)|restriction|denominator|cannot\s+equal)\s*(?:\([^)]*\))?$/i.test(prefixClean) ||
               /(?:\\|\b)(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|ln|exp|sqrt)\s*(?:\^\s*\{?\d+\}?\s*)?$/i.test(prefix) ||
               /(?:[\^*\/+\-)]|\\(?:cdot|times|div))\s*$/i.test(prefix) ||
               /^(?:\s*\.\s*\\(?:overline|bar)\b|\s*(?:\\(?:ldots|dots|cdots)\b|\.\.\.)|[a-zA-Z√⁰¹²³⁴⁵⁶⁷⁸⁹]|\\(?![)\],;!\s]|q?quad\b|text\b|mathrm\b|right\b)|\s*\*?\s*(?:pi|π|k|n|e|i|theta|θ|\\pi|\\sqrt|\\frac)\b)/i.test(afterMatch)) {
@@ -1796,6 +1805,13 @@ function extractClaims(text, userPrompt = '') {
             if (!sols.includes(val)) sols.push(val);
           });
           if (!rawMatchStr) rawMatchStr = m[0];
+        }
+        // Remove any candidate root that the response explicitly rejected as extraneous later in the solution
+        if (rejectedRootsSet.size > 0 && sols.length > 0) {
+          const kept = sols.filter(val => !rejectedRootsSet.has(val));
+          if (kept.length > 0) {
+            sols = kept;
+          }
         }
       }
 
@@ -1959,25 +1975,60 @@ function extractClaims(text, userPrompt = '') {
   }
 
   // Pattern 5d: Systems of Linear Equations (Simultaneous Solution Sets)
-  // Extracts multi-variable solution sets e.g. "x = 11, y = 3" or "\boxed{x = 11, y = 3}"
-  const multiVarRegex = /(?:\b([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)\s*(?:,|and|;)\s*([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)|\\boxed\{\s*([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)\s*(?:,|and|;)\s*([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?)\s*\})/gi;
+  // Extracts multi-variable solution sets including fractions, LaTeX spacers, and ordered pairs:
+  // e.g. "x = 11, y = 3", "\boxed{x = \frac{11}{7},\; y = \frac{9}{7}}", "(x, y) = (\frac{11}{7}, \frac{9}{7})"
+  const parseSystemNumericToken = (tok) => {
+    if (!tok) return NaN;
+    const s = String(tok).trim();
+    const fracM = s.match(/^([-+]?)\s*\\(?:d|t)?frac\{\s*([-+]?\d+(?:\.\d+)?)\s*\}\{\s*([-+]?\d+(?:\.\d+)?)\s*\}$/);
+    if (fracM) {
+      const sign = fracM[1] === '-' ? -1 : 1;
+      const num = parseFloat(fracM[2]);
+      const den = parseFloat(fracM[3]);
+      return den !== 0 ? (sign * num) / den : NaN;
+    }
+    const slashM = s.match(/^([-+]?\d+(?:\.\d+)?)\s*\/\s*([-+]?\d+(?:\.\d+)?)$/);
+    if (slashM) {
+      const den = parseFloat(slashM[2]);
+      return den !== 0 ? parseFloat(slashM[1]) / den : NaN;
+    }
+    return parseFloat(s);
+  };
+  const extractPromptSystemEquations = (pStr) => {
+    if (!pStr) return [];
+    const unwrapped = String(pStr)
+      .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
+      .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, '$1');
+    const { analyzeDeterministicIntent } = require('./deterministicRouter');
+    try {
+      const intent = analyzeDeterministicIntent(unwrapped);
+      if (intent && intent.type === 'ALGEBRA_SYSTEM_SOLVE' && intent.eq1 && intent.eq2) {
+        return [intent.eq1, intent.eq2];
+      }
+    } catch (_) {}
+    // Direct fallback: find 2 equations separated by comma/semicolon/"and" in prompt
+    const eqMatches = [...unwrapped.matchAll(/([-+]?(?:\d+(?:\.\d+)?)?\s*[a-zA-Z](?:\s*[-+]\s*(?:\d+(?:\.\d+)?)?\s*[a-zA-Z])*\s*=\s*[-+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?)/g)]
+      .map(m => m[1].trim())
+      .filter((e, i, arr) => arr.indexOf(e) === i);
+    if (eqMatches.length >= 2) {
+      return [eqMatches[0], eqMatches[1]];
+    }
+    return [];
+  };
+  const sysNumPat = '[-+]?(?:\\\\(?:d|t)?frac\\{\\s*[-+]?\\d+(?:\\.\\d+)?\\s*\\}\\{\\s*[-+]?\\d+(?:\\.\\d+)?\\s*\\}|[-+]?\\d+(?:\\.\\d+)?(?:\\/[-+]?\\d+(?:\\.\\d+)?)?)';
+  const sysSepPat = '(?:,|;|\\band\\b|\\\\[,;]|\\\\q?quad|\\\\text\\s*\\{\\s*(?:and|,)\\s*\\})+';
+  const multiVarRegex = new RegExp(
+    `(?:\\b([a-zA-Z])\\s*=\\s*(${sysNumPat})\\s*${sysSepPat}\\s*([a-zA-Z])\\s*=\\s*(${sysNumPat})|\\(\\s*([a-zA-Z])\\s*,\\s*([a-zA-Z])\\s*\\)\\s*=\\s*(?:\\\\left)?\\(\\s*(${sysNumPat})\\s*,\\s*(${sysNumPat})\\s*(?:\\\\right)?\\))`,
+    'gi'
+  );
   let multiVarMatch;
   while ((multiVarMatch = multiVarRegex.exec(text)) !== null) {
     const v1 = multiVarMatch[1] || multiVarMatch[5];
-    const val1 = parseFloat(multiVarMatch[2] || multiVarMatch[6]);
-    const v2 = multiVarMatch[3] || multiVarMatch[7];
-    const val2 = parseFloat(multiVarMatch[4] || multiVarMatch[8]);
-    if (v1 && v2 && !isNaN(val1) && !isNaN(val2)) {
-      let systemEquations = [];
-      if (promptStr) {
-        const { analyzeDeterministicIntent } = require('./deterministicRouter');
-        try {
-          const intent = analyzeDeterministicIntent(promptStr);
-          if (intent && intent.type === 'ALGEBRA_SYSTEM_SOLVE' && intent.eq1 && intent.eq2) {
-            systemEquations = [intent.eq1, intent.eq2];
-          }
-        } catch (_) {}
-      }
+    const val1 = parseSystemNumericToken(multiVarMatch[2] || multiVarMatch[7]);
+    const v2 = multiVarMatch[3] || multiVarMatch[6];
+    const val2 = parseSystemNumericToken(multiVarMatch[4] || multiVarMatch[8]);
+    if (v1 && v2 && v1 !== v2 && !isNaN(val1) && !isNaN(val2)) {
+      let systemEquations = extractPromptSystemEquations(promptStr);
       if (systemEquations.length === 0) {
         const casesMatch = text.match(/\\begin\{cases\}\s*([^&\\}]+)\\?\\\s*([^&\\}]+)\s*\\end\{cases\}/i);
         if (casesMatch) {
@@ -2233,6 +2284,9 @@ function extractClaims(text, userPrompt = '') {
       // while continuing to skip algebraic equations-to-solve (e.g. 2x = 8, (x-3)(x-4) = 0, V'_eff(r) = 0) and concrete counterexample evaluations (e.g. a^2 = (-3)^2).
       const isConstantRhs = /^[-+]?\d+(?:\.\d+)?$/.test(rhsRaw) || rhsVarList.length === 0;
       if (isConstantRhs) {
+        // Concrete vector evaluations (e.g. \mathbf{u}\cdot\mathbf{v} = 1(3)+2(0)+(-1)(3) or \vec{a}\cdot\vec{b} = 0)
+        // are concrete dot-product / norm evaluations, NEVER universal scalar identities (u*v === 0).
+        if (/\\(?:mathbf|vec|overrightarrow|boldsymbol)\s*\{[^}]+\}/.test(lhsRaw)) continue;
         // A bare variable power/monomial (e.g. a^2 = (-3)^2 or x^2 = 9) is an evaluation/equation, never a universal identity.
         const isBareVarMonomial = /^[-+]?\(?[a-zA-Z](?:\s*\^\s*\(?\s*\d+\s*\)?)?\)?$/.test(normLhs);
         if (isBareVarMonomial) continue;
@@ -3075,39 +3129,44 @@ function extractClaims(text, userPrompt = '') {
           }
         }
       }
+    }
 
-      // 10e. Physics Kinematics: Final velocity from acceleration and time from rest
-      const cleanPromptForKin = cleanPrompt
-        .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, '$1')
-        .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
-        .replace(/\s+/g, ' ');
-      const kinMatch = cleanPromptForKin.match(/final\s+velocity\s+for\s+an\s+object\s+accelerating\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2\s+for\s+([\d.]+)\s*seconds?(?:\s+from\s+rest)?/i) ||
-                       cleanPromptForKin.match(/accelerat(?:es?|ing)\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2.*?([\d.]+)\s*seconds?/i);
-      if (kinMatch) {
-        const a = parseFloat(kinMatch[1]);
-        const t = parseFloat(kinMatch[2]);
-        let propVal = parseFloat(candidateBoxed);
-        if (isNaN(propVal)) {
-          const vAssignM = candidateBoxed.match(/\bv(?:_f)?\s*=\s*([-+]?\d+(?:\.\d+)?)/i) ||
-                           text.match(/\bv(?:_f)?\s*=\s*[^=\n]*?=\s*([-+]?\d+(?:\.\d+)?)\s*(?:\\text\{)?\s*m\/s/i);
-          if (vAssignM) propVal = parseFloat(vAssignM[1]);
-        }
-        if (!isNaN(a) && !isNaN(t) && !isNaN(propVal) && !claims.some(c => c.domain === 'physics' && c.claim_type === 'kinematics_velocity')) {
-          claims.push({
-            domain: 'physics',
-            claim_type: 'kinematics_velocity',
-            raw_match: `v = ${a} * ${t} = ${candidateBoxed}`,
-            data: {
-              acceleration: a,
-              time: t,
-              initial_velocity: 0,
-              proposed_value: propVal,
-              unit: 'm/s',
-              userPrompt: promptStr
-            },
+    // 10e. Physics Kinematics: Final velocity from acceleration and time from rest (boxed OR unboxed)
+    const cleanPromptForKin = cleanPrompt
+      .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, '$1')
+      .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
+      .replace(/\s+/g, ' ');
+    const kinMatch = cleanPromptForKin.match(/final\s+velocity\s+for\s+an\s+object\s+accelerating\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2\s+for\s+([\d.]+)\s*seconds?(?:\s+from\s+rest)?/i) ||
+                     cleanPromptForKin.match(/accelerat(?:es?|ing)\s+(?:from\s+rest\s+)?at\s+([\d.]+)\s*m\/s\^?2.*?([\d.]+)\s*seconds?/i);
+    if (kinMatch) {
+      const a = parseFloat(kinMatch[1]);
+      const t = parseFloat(kinMatch[2]);
+      let propVal = candidateBoxed ? parseFloat(candidateBoxed) : NaN;
+      if (isNaN(propVal) && candidateBoxed) {
+        const boxVM = candidateBoxed.match(/\bv(?:_f)?\s*=\s*([-+]?\d+(?:\.\d+)?)/i);
+        if (boxVM) propVal = parseFloat(boxVM[1]);
+      }
+      if (isNaN(propVal)) {
+        const vAssignM =
+          text.match(/\bv(?:_f)?\s*=(?:[^=\n]*?=)*\s*([-+]?\d+(?:\.\d+)?)\s*(?:\\text\{\s*|\\mathrm\{\s*)?m\/s(?!\s*(?:\}\s*\^|\^|²))/i) ||
+          text.match(/\bfinal\s+velocity[^.\n]*?(?:\*\*|\$)?\s*([-+]?\d+(?:\.\d+)?)\s*(?:\\text\{\s*|\\mathrm\{\s*)?m\/s(?!\s*(?:\}\s*\^|\^|²))/i);
+        if (vAssignM) propVal = parseFloat(vAssignM[1]);
+      }
+      if (!isNaN(a) && !isNaN(t) && !isNaN(propVal) && !claims.some(c => c.domain === 'physics' && c.claim_type === 'kinematics_velocity')) {
+        claims.push({
+          domain: 'physics',
+          claim_type: 'kinematics_velocity',
+          raw_match: `v = ${a} * ${t} = ${propVal} m/s`,
+          data: {
+            acceleration: a,
+            time: t,
+            initial_velocity: 0,
+            proposed_value: propVal,
+            unit: 'm/s',
             userPrompt: promptStr
-          });
-        }
+          },
+          userPrompt: promptStr
+        });
       }
     }
   }
