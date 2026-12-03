@@ -3147,9 +3147,10 @@ function extractClaims(text, userPrompt = '') {
         if (boxVM) propVal = parseFloat(boxVM[1]);
       }
       if (isNaN(propVal)) {
+        const unitSp = '(?:\\s|\\\\[,;! ]|~)*';
         const vAssignM =
-          text.match(/\bv(?:_f)?\s*=(?:[^=\n]*?=)*\s*([-+]?\d+(?:\.\d+)?)\s*(?:\\text\{\s*|\\mathrm\{\s*)?m\/s(?!\s*(?:\}\s*\^|\^|²))/i) ||
-          text.match(/\bfinal\s+velocity[^.\n]*?(?:\*\*|\$)?\s*([-+]?\d+(?:\.\d+)?)\s*(?:\\text\{\s*|\\mathrm\{\s*)?m\/s(?!\s*(?:\}\s*\^|\^|²))/i);
+          text.match(new RegExp(`\\bv(?:_f)?\\s*=(?:[^=\\n]*?=)*\\s*([-+]?\\d+(?:\\.\\d+)?)${unitSp}(?:\\\\(?:text|mathrm)\\{\\s*)?m\\/s(?!\\s*(?:\\}\\s*\\^|\\^|²))`, 'i')) ||
+          text.match(new RegExp(`\\bfinal\\s+velocity[^.\\n]*?(?:\\*\\*|\\$)?\\s*([-+]?\\d+(?:\\.\\d+)?)${unitSp}(?:\\\\(?:text|mathrm)\\{\\s*)?m\\/s(?!\\s*(?:\\}\\s*\\^|\\^|²))`, 'i'));
         if (vAssignM) propVal = parseFloat(vAssignM[1]);
       }
       if (!isNaN(a) && !isNaN(t) && !isNaN(propVal) && !claims.some(c => c.domain === 'physics' && c.claim_type === 'kinematics_velocity')) {

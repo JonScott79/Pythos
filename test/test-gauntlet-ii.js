@@ -188,6 +188,13 @@ async function check(name, fn) {
       p55
     );
     assert(bad55.invalidClaims.length > 0, '#55 unrejected extraneous root x=-3 MUST be rejected!');
+
+    // Domain-narrowed intermediate quadratic (x^2 = 9 => x = 3 under x > 1) must NOT false-positive as INCOMPLETE_ROOT_SET
+    const inline55 = await verifyResponseClaims(
+      'Domain requires \\(x > 1\\).\n\\[ x^2 - 1 = 8 \\implies x^2 = 9 \\implies x = 3 \\] (rejecting \\(x = -3\\) since \\(x > 1\\)).\n\\[\\boxed{x = 3}\\]',
+      p55
+    );
+    assert.strictEqual(inline55.invalidClaims.length, 0, `#55 domain-narrowed intermediate quadratic must pass: ${JSON.stringify(inline55.invalidClaims)}`);
   });
 
   await check('G2-11 (#66): Related-rates implicit differentiation d/dt(pi*r^2) = 2*pi*r*(dr/dt) passes & wrong factor fails', async () => {
@@ -244,7 +251,7 @@ async function check(name, fn) {
 
     const p91 = 'A car accelerates from rest at \\(4\\text{ m/s}^2\\) for 8 seconds. Find final velocity and displacement.';
     const ok91 = await verifyResponseClaims(
-      'Final velocity: \\[ v = v_0 + at = 0 + (4\\text{ m/s}^2)(8\\text{ s}) = 32\\text{ m/s}. \\]\nDisplacement: $d = 128\\text{ m}$.',
+      'Final velocity: \\[ v = v_0 + at = 0 + (4\\ \\text{m/s}^2)(8\\ \\text{s}) = 32\\ \\text{m/s}. \\]\nDisplacement: $d = 128\\ \\text{m}$.',
       p91
     );
     assert.strictEqual(ok91.invalidClaims.length, 0, `#91 unboxed velocity must pass: ${JSON.stringify(ok91.invalidClaims)}`);
