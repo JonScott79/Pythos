@@ -1643,7 +1643,10 @@ async function executeGroqTextCall(provider, { messages, options, timeoutMs = 20
   }
 
   let targetModel = provider.model || process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b';
-  if (targetModel.includes('llama-3.3-70b') || targetModel.includes('llama-3.1-8b') || targetModel.includes('prompt-guard')) {
+  if (
+    targetModel.includes('prompt-guard') ||
+    (provider.name === 'groq-text' && (targetModel.includes('llama-3.3-70b') || targetModel.includes('llama-3.1-8b')))
+  ) {
     targetModel = 'openai/gpt-oss-120b';
   }
 

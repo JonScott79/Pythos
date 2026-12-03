@@ -697,6 +697,17 @@ async function check(name, fn) {
     assert(!indexHtml.includes('v1.9.3'), 'Stale v1.9.3 badges must not remain in index.html');
   });
 
+  await check('TEST-E9: Derivative fidelity strips domain qualifiers ("for x > 0") & groq-text-fallback preserves fallback model', async () => {
+    const draft = '$$\\frac{d}{dx}\\left[x^{x}\\right] = x^{x}(\\ln(x) + 1)$$\n\n$$\\boxed{x^{x}(\\ln(x) + 1)}$$';
+    const aud = await verifyResponseClaims(draft, 'Differentiate y = x^x for x > 0.');
+    assert.strictEqual(aud.invalidClaims.length, 0, `Expected 0 invalid claims on Differentiate y = x^x for x > 0, got ${JSON.stringify(aud.invalidClaims)}`);
+    assert(aud.claims.length >= 1, 'Expected at least 1 verified derivative claim');
+
+    // Ensure executeGroqTextCall does NOT overwrite groq-text-fallback model back to openai/gpt-oss-120b
+    const serverJs = fs.readFileSync(path.join(ROOT, 'server', 'server.js'), 'utf8');
+    assert(serverJs.includes("provider.name === 'groq-text'"), 'executeGroqTextCall must only apply legacy llama-3.3-70b override to groq-text, never groq-text-fallback');
+  });
+
   // Cleanup daemons cleanly
   try { closeVerifierDaemon(); } catch (_) {}
   try { calculusEngine.closeCalculusDaemon(); } catch (_) {}

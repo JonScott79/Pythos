@@ -3626,7 +3626,10 @@ function checkPromptClaimFidelity(claim, userPrompt) {
   // Calculus Derivative Expression Fidelity
   if (claim.claim_type === 'derivative') {
     const cleanedDerivPromptStr = String(promptStr || '')
+      .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
       .replace(/\s+(?:and\s+(?:show|explain|use|identify|state|verify|check|simplify|apply|find|give)|using\s+(?:the\s+)?[a-zA-Z]+\s+rule|step\s+by\s+step|by\s+hand)\b.*$/i, '')
+      .replace(/,?\s+\b(?:for(?:\s+(?:all|every|any))?(?:\s+real)?|where|when|assuming|given|provided(?:\s+that)?)\b[\s\S]*$/i, '')
+      .replace(/,?\s+\bon\s+(?:the\s+interval\s+)?[\(\[][\s\S]*$/i, '')
       .trim();
     const derivPromptMatch = cleanedDerivPromptStr.match(/(?:find\s+the\s+(?:(?:first|second|third|1st|2nd|3rd)\s+)?derivative\s+of|calculate\s+the\s+(?:(?:first|second|third|1st|2nd|3rd)\s+)?derivative\s+of|what\s+is\s+the\s+(?:(?:first|second|third|1st|2nd|3rd)\s+)?derivative\s+of|compute\s+the\s+(?:(?:first|second|third|1st|2nd|3rd)\s+)?derivative\s+of|differentiate)\s+([^,;?\n]+?)(?:\s+with\s+respect\s+to\s+[a-zA-Z]|\s*[?!.]|\s*$)/i);
     if (derivPromptMatch) {
