@@ -2545,6 +2545,36 @@ function appendMessage(role, text, images = null, metadata = {}) {
 
   // Safe Withholding Secondary Control: "Why do I need more information?"
   const isWithheld = Boolean(metadata.withheld) || metadata.verificationState === "WITHHELD" || (role === "assistant" && typeof text === "string" && text.includes("I need a little more information to solve this problem"));
+
+  // 4-State Trust System: High-Contrast Amber Banner for UNVERIFIED / PARTIALLY_VERIFIED
+  const isUnverifiedBannerState =
+    role === "assistant" &&
+    !isWithheld &&
+    (metadata.verificationState === "UNVERIFIED" || metadata.verificationState === "PARTIALLY_VERIFIED");
+  if (isUnverifiedBannerState) {
+    div.classList.add(metadata.verificationState === "PARTIALLY_VERIFIED" ? "is-partial-unverified" : "is-unverified");
+    const bannerSpec = (metadata.verificationSummary && metadata.verificationSummary.trustBanner) || null;
+    const isPartialBanner = metadata.verificationState === "PARTIALLY_VERIFIED";
+    const verifiedStepsN = (metadata.verificationSummary && typeof metadata.verificationSummary.verifiedCount === "number")
+      ? metadata.verificationSummary.verifiedCount
+      : 0;
+    const bannerTitle = (bannerSpec && bannerSpec.title) || (
+      isPartialBanner
+        ? "Partially Verified — Final Answer Unchecked (Double-Check Before Using)"
+        : "Unverified — Double-Check Before Using"
+    );
+    const bannerBody = (bannerSpec && bannerSpec.body) || (
+      isPartialBanner
+        ? `I confirmed ${verifiedStepsN || "some"} intermediate step(s), but couldn't independently verify the final conclusion yet—please double-check the final step.`
+        : "I worked through this, but my automated checker couldn't independently confirm the result. No errors were detected, though unverified answers can still contain mistakes—please double-check before using."
+    );
+    const bannerEl = document.createElement("div");
+    bannerEl.className = "pythos-unverified-banner" + (isPartialBanner ? " is-partial" : "");
+    bannerEl.setAttribute("role", "status");
+    bannerEl.innerHTML = `<span class="pythos-unverified-banner-icon" aria-hidden="true">⚠️</span><div><span class="pythos-unverified-banner-title">${escapeHtml(bannerTitle)}</span><span class="pythos-unverified-banner-body">${escapeHtml(bannerBody)}</span></div>`;
+    contentDiv.insertBefore(bannerEl, contentDiv.firstChild);
+  }
+
   if (role === "assistant" && isWithheld) {
     const detailsEl = document.createElement("details");
     detailsEl.className = "pythos-withholding-details";
@@ -4971,21 +5001,23 @@ async function askPythos(userText) {
               contentDiv.textContent = streamedText;
             }
 
-            // CRITICAL-02: Strict 3-state verification evaluation (no .some() promotion of UNKNOWN or partial verification)
+            // 4-State Trust System evaluation (strictly distinguishes VERIFIED, PARTIALLY_VERIFIED, UNVERIFIED, WITHHELD)
             const verList = Array.isArray(ev.verification) ? ev.verification : [];
             const totalClaimsCount = verList.length;
-            const verifiedClaimsCount = verList.filter(v => v && v.verified === true && v.status === "VERIFIED").length;
+            const verifiedClaimsCount = verList.filter(v => v && v.verified === true && (v.status === "VERIFIED" || v.status === "CONDITIONALLY_EQUIVALENT")).length;
             const unknownClaimsCount = verList.filter(v => v && v.verified === false && v.status === "UNKNOWN").length;
             const rejectedClaimsCount = verList.filter(v => v && v.verified === false && v.status !== "UNKNOWN").length;
 
             const resolvedState = ev.verificationState || (
-              (ev.withheld || rejectedClaimsCount > 0 || (totalClaimsCount > 0 && verifiedClaimsCount === 0))
+              (ev.withheld || rejectedClaimsCount > 0)
                 ? "WITHHELD"
                 : (totalClaimsCount > 0 && verifiedClaimsCount === totalClaimsCount && unknownClaimsCount === 0)
                   ? "VERIFIED"
                   : (totalClaimsCount > 0 && verifiedClaimsCount > 0 && unknownClaimsCount > 0 && rejectedClaimsCount === 0)
                     ? "PARTIALLY_VERIFIED"
-                    : (ev.safeResponseRecovered ? "VERIFIED" : "UNVERIFIED_CONCEPTUAL")
+                    : (totalClaimsCount > 0 && verifiedClaimsCount === 0 && unknownClaimsCount > 0 && rejectedClaimsCount === 0)
+                      ? "UNVERIFIED"
+                      : (ev.safeResponseRecovered ? "VERIFIED" : "UNVERIFIED_CONCEPTUAL")
             );
             metaVerificationState = resolvedState;
 

@@ -32,6 +32,43 @@ if _VERIFIER_DIR not in sys.path:
 from safe_sympify import safe_sympify, validate_payload_strings, UnsafeMathExpressionError
 
 
+def _to_pythos_latex(expr) -> str:
+    """
+    Renders a SymPy expression to clean student-facing LaTeX using \\ln for
+    natural logarithms (never raw SymPy \\log for base-e) while preserving
+    any explicit non-natural base logarithms.
+    """
+    try:
+        return sp.latex(expr, ln_notation=True)
+    except TypeError:
+        # Fallback for older SymPy versions without ln_notation kwarg
+        return re.sub(r'\\log(?!\s*_)', r'\\ln', sp.latex(expr))
+
+
+def _real_domain_antiderivative_latex(antideriv, x_sym) -> str:
+    """
+    For real-domain indefinite integrals containing sp.log(u) where u depends on x
+    and is not strictly positive (e.g. integral of 1/x -> ln|x|), formats the
+    natural logarithm argument with absolute value bars: \\ln\\left|x\\right|.
+    """
+    def _wrap_real_log(node):
+        if isinstance(node, sp.log) and len(node.args) == 1:
+            arg = node.args[0]
+            if arg.has(x_sym) and not isinstance(arg, sp.Abs) and arg.is_positive is not True:
+                return sp.log(sp.Abs(arg))
+        return node
+
+    try:
+        real_anti = antideriv.replace(lambda n: isinstance(n, sp.log), _wrap_real_log)
+    except Exception:
+        real_anti = antideriv
+    ltx = _to_pythos_latex(real_anti)
+    # Clean \ln{\left(\left|{x}\right| \right)} -> \ln\left|x\right| for crisp readability
+    ltx = re.sub(r'\\ln\{\\left\(\\left\|([^|]+)\\right\|\s*\\right\)\}', r'\\ln\\left|\1\\right|', ltx)
+    ltx = re.sub(r'\\left\|\{([a-zA-Z0-9])\}\\right\|', r'\\left|\1\\right|', ltx)
+    return ltx
+
+
 def _extract_brace_group(s: str, open_idx: int, open_ch: str = '{', close_ch: str = '}'):
     if open_idx >= len(s) or s[open_idx] != open_ch:
         return None, open_idx
@@ -332,7 +369,7 @@ def solve_derivative(payload: dict) -> dict:
             "variable": var_str,
             "order": order,
             "exactResult": str(simplified),
-            "latexResult": sp.latex(simplified),
+            "latexResult": _to_pythos_latex(simplified),
             "formattedResult": f"d^{order}/d{var_str}^{order}[{expr}] = {simplified}" if order > 1 else f"d/d{var_str}[{expr}] = {simplified}",
             "derivationSteps": steps,
             "verificationEvidence": {
@@ -357,7 +394,7 @@ def solve_derivative(payload: dict) -> dict:
                 result_obj["symbolicDerivative"] = str(simplified)
                 result_obj["exactResult"] = str(val_at_pt)
                 result_obj["numericResult"] = num_at_pt
-                result_obj["latexResult"] = sp.latex(val_at_pt)
+                result_obj["latexResult"] = _to_pythos_latex(val_at_pt)
                 result_obj["formattedResult"] = (
                     f"d^{order}/d{var_str}^{order}[{expr}]|_{{{var_str}={pt}}} = {val_at_pt} (symbolic: {simplified})"
                     if order > 1
@@ -428,7 +465,7 @@ def solve_tangent_line(payload: dict) -> dict:
             "yIntercept": str(y_intercept),
             "tangentEquation": f"y = {tangent_expr}",
             "exactResult": f"y = {tangent_expr}",
-            "latexResult": f"y = {sp.latex(tangent_expr)}",
+            "latexResult": f"y = {_to_pythos_latex(tangent_expr)}",
             "formattedResult": f"Tangent line at {var_str} = {x0}: y = {tangent_expr} (slope m = {slope}, point ({x0}, {y0}))",
             "derivationSteps": [
                 f"Function: f({var_str}) = {expr}",
@@ -467,6 +504,34 @@ def solve_integral(payload: dict) -> dict:
         if is_definite and lower_limit_raw is not None and upper_limit_raw is not None:
             a = safe_sympify(sanitize_expr_str(str(lower_limit_raw)), locals={var_str: x, "e": sp.E})
             b = safe_sympify(sanitize_expr_str(str(upper_limit_raw)), locals={var_str: x, "e": sp.E})
+
+            # 0. Check for interior non-integrable real singularities (poles inside (a, b), e.g., 1/x over (-oo, oo) or (-1, 1))
+            try:
+                lo_bound, hi_bound = (a, b) if (a.is_extended_real and b.is_extended_real and a <= b) else (b, a)
+                _, den_expr = sp.fraction(sp.together(f))
+                if den_expr != 1 and den_expr.has(x):
+                    pole_sols = sp.solve(den_expr, x)
+                    for pole in pole_sols:
+                        if getattr(pole, 'is_real', False) and pole > lo_bound and pole < hi_bound:
+                            # Test one-sided improper convergence near the interior pole
+                            eps = sp.Symbol('_pythos_eps', positive=True)
+                            try:
+                                right_test = sp.integrate(f, (x, pole + eps, hi_bound if hi_bound != sp.oo else pole + 1))
+                                right_lim = sp.limit(right_test, eps, 0, dir='+')
+                                if right_lim in [sp.oo, -sp.oo, sp.zoo, sp.nan] or isinstance(right_lim, sp.AccumBounds):
+                                    return {
+                                        "status": "FAILED",
+                                        "operation": "DEFINITE_INTEGRAL",
+                                        "domain": "calculus",
+                                        "error": "DIVERGENT_INTEGRAL",
+                                        "reason": f"The improper definite integral diverges due to a non-integrable singularity at {var_str} = {pole} inside ({lo_bound}, {hi_bound}).",
+                                        "singularity": str(pole),
+                                        "exactResult": "DIVERGENT"
+                                    }
+                            except Exception:
+                                pass
+            except Exception:
+                pass
 
             exact_integral = sp.integrate(f, (x, a, b))
             exact_val_simplified = sp.simplify(exact_integral)
@@ -568,7 +633,7 @@ def solve_integral(payload: dict) -> dict:
                 "isDefinite": True,
                 "antiderivative": str(anti),
                 "exactResult": str(exact_val_simplified),
-                "latexResult": sp.latex(exact_val_simplified),
+                "latexResult": _to_pythos_latex(exact_val_simplified),
                 "numericResult": numeric_val,
                 "formattedResult": f"\\int_{{{a}}}^{{{b}}} ({f}) d{var_str} = {exact_val_simplified}",
                 "derivationSteps": [
@@ -592,6 +657,17 @@ def solve_integral(payload: dict) -> dict:
             diff_check = sp.simplify(deriv - f)
             passed = bool(diff_check == 0)
 
+            anti_latex = _real_domain_antiderivative_latex(antiderivative_simp, x)
+            domain_notes = []
+            try:
+                _, den_f = sp.fraction(sp.together(f))
+                if den_f != 1 and den_f.has(x):
+                    for pole in sp.solve(den_f, x):
+                        if getattr(pole, 'is_real', False):
+                            domain_notes.append(f"{var_str} != {pole}")
+            except Exception:
+                pass
+
             return {
                 "status": "VERIFIED" if passed else "FAILED",
                 "operation": "INDEFINITE_INTEGRAL",
@@ -601,12 +677,13 @@ def solve_integral(payload: dict) -> dict:
                 "isDefinite": False,
                 "antiderivative": str(antiderivative_simp),
                 "exactResult": f"{antiderivative_simp} + C",
-                "latexResult": f"{sp.latex(antiderivative_simp)} + C",
+                "latexResult": f"{anti_latex} + C",
+                "domainRestrictions": domain_notes,
                 "formattedResult": f"\\int ({f}) d{var_str} = {antiderivative_simp} + C",
                 "derivationSteps": [
                     f"Integrand: f({var_str}) = {f}",
                     f"Antiderivative: F({var_str}) = {antiderivative_simp}",
-                    f"General antiderivative: {antiderivative_simp} + C"
+                    f"General antiderivative: {anti_latex} + C" + (f" (valid on intervals not crossing {', '.join(domain_notes)}; piecewise constants may differ across disconnected intervals)" if domain_notes else "")
                 ],
                 "verificationEvidence": {
                     "method": "DIFFERENTIATION_CROSS_CHECK",
@@ -681,6 +758,7 @@ def solve_limit(payload: dict) -> dict:
             "direction": dir_symbol,
             "exists": True,
             "exactResult": str(lim_simplified),
+            "latexResult": _to_pythos_latex(lim_simplified),
             "numericResult": numeric_val,
             "formattedResult": f"\\lim_{{{var_str} \\to {target}}} ({expr}) = {lim_simplified}",
             "derivationSteps": steps,

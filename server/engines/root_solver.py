@@ -162,7 +162,7 @@ def solve_equation_roots(payload: dict) -> dict:
             if next_norm == norm:
                 break
             norm = next_norm
-        lhs_s, rhs_s = norm.split("=", 1)
+        lhs_s, rhs_s = [part.strip() for part in norm.split("=", 1)]
         x = sp.Symbol(var_name, real=True)
         local_map = {var_name: x, "pi": sp.pi, "e": sp.E, "ln": sp.log, "log": sp.log, "Abs": sp.Abs, "abs": sp.Abs}
         lhs_expr = safe_sympify(lhs_s, locals=local_map)
@@ -395,18 +395,41 @@ def solve_equation_roots(payload: dict) -> dict:
         excluded_poles = dedup_poles
         roots = [r for r in roots if not any(abs(r["value_precise"] - ep) < 1e-7 for ep in excluded_poles)]
 
+        def _format_clean_root(v: float) -> tuple[str, str]:
+            nearest_int = round(v)
+            if abs(v - nearest_int) < 1e-9:
+                s_int = str(int(nearest_int))
+                return s_int, s_int
+            try:
+                rat = sp.nsimplify(v, rational=True, tolerance=1e-9)
+                if isinstance(rat, sp.Rational) and abs(rat.q) <= 1000 and abs(float(rat) - v) < 1e-9:
+                    return str(rat), sp.latex(rat)
+            except Exception:
+                pass
+            s_num = f"{v:.8f}".rstrip("0").rstrip(".")
+            if s_num == "-0":
+                s_num = "0"
+            return s_num, s_num
+
+        formatted_pairs = [_format_clean_root(r["value_precise"]) for r in roots]
+        exact_strs = [p[0] for p in formatted_pairs]
+        latex_strs = [p[1] for p in formatted_pairs]
+
         return {
             "status": "VERIFIED",
             "operation": "POLYNOMIAL_ROOTS",
             "polynomial": f"{sp.expand(num)} = 0",
             "roots": [round(r["value_precise"], 8) for r in roots],
+            "symbolic_roots": exact_strs,
             "excluded_poles": excluded_poles,
             "root_multiplicities": [
                 {"value": round(r["value_precise"], 8), "multiplicity": r.get("multiplicity", 1)}
                 for r in roots
             ],
             "residuals": [r["residual"] for r in roots],
-            "exactResult": ", ".join(f"{r['value_precise']:.8f}" for r in roots) if roots else "NO_REAL_SOLUTION",
+            "exactResult": ", ".join(exact_strs) if exact_strs else "NO_REAL_SOLUTION",
+            "latexResult": ",\\; ".join(f"{var_name} = {ls}" for ls in latex_strs) if latex_strs else "\\text{No solution}",
+            "formattedResult": ", ".join(f"{var_name} = {es}" for es in exact_strs) if exact_strs else "No real solution",
         }
     except Exception as e:
         return {"status": "FAILED", "error": f"Root solver failed: {e}"}

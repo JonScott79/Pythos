@@ -476,8 +476,13 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
   // -------------------------------------------------------------
   const isWordProblem = /\b(?:how\s+(?:many|much|far|fast|long)|what\s+is\s+(?:the|its|her|his))\b/i.test(clean) &&
                         /\d+/.test(clean);
-  const isNewProblem = /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|do|try|calculate|work\s+out)\s+([a-zA-Z0-9+\-*/^()=.\s]+)$/i.test(clean) &&
-                       containsMathSymbols(clean) && !/^(?:so|then|next)\b/i.test(lower);
+  const isImperativeMathCommand = /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|evaluate|simplify|differentiate|integrate|factor|expand|calculate|compute|find|work\s+out|do|try)\s*:?\s+.+/i.test(clean) &&
+                                  !/^(?:so|then|next)\b/i.test(lower) &&
+                                  !/\b(?:that|this|it|above|previous|earlier|my\s+(?:work|step|answer))\b/i.test(lower) &&
+                                  (containsMathSymbols(clean) || /[√∛π°|\\{}[\]]/.test(clean));
+  const isNewProblem = isImperativeMathCommand ||
+                       (/^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|do|try|calculate|work\s+out)\s+([a-zA-Z0-9+\-*/^()=.\s]+)$/i.test(clean) &&
+                        containsMathSymbols(clean) && !/^(?:so|then|next)\b/i.test(lower));
   const isExplicitNewTopic = /^(?:new\s+problem|next\s+problem|different\s+problem|let's\s+switch\s+to)\b/i.test(lower);
   if (isExplicitNewTopic || isNewProblem || isWordProblem) {
     signals.push('new_problem_directive');

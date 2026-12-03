@@ -81,10 +81,19 @@ function constructSafeVerifiedResponse({
       lines.push('### Verified Solution');
       for (const st of verifiedSolution.derivationSteps) {
         const colonIdx = typeof st === 'string' ? st.indexOf(':') : -1;
-        if (colonIdx > 0 && !st.includes('$') && /\\(?:cos|sin|tan|frac|approx|Rightarrow|circ)|[=^]/.test(st.slice(colonIdx + 1))) {
+        if (colonIdx > 0 && !st.includes('$')) {
           const label = st.slice(0, colonIdx).trim();
-          const mathPart = st.slice(colonIdx + 1).trim();
-          lines.push(`- **${label}:** $${mathPart}$`);
+          const rhsPart = st.slice(colonIdx + 1).trim();
+          const hasMathOps = /\\(?:cos|sin|tan|frac|approx|Rightarrow|circ)|[=^]/.test(rhsPart);
+          const strippedLatex = rhsPart.replace(/\\[a-zA-Z]+/g, '');
+          const isProseSentence = /\b(?:sides?|angles?|meet|included|opposite|known|unknown|pair|triangle|unique|ambiguous|exists?|because|since|therefore|configuration)\b/i.test(strippedLatex) ||
+            /[—–]/.test(rhsPart) ||
+            /\b[a-zA-Z]{3,}\s+[a-zA-Z]{2,}\s+[a-zA-Z]{2,}\b/.test(strippedLatex);
+          if (hasMathOps && !isProseSentence) {
+            lines.push(`- **${label}:** $${rhsPart}$`);
+          } else {
+            lines.push(`- **${label}:** ${rhsPart}`);
+          }
         } else {
           lines.push(`- ${st}`);
         }

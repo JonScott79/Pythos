@@ -14,7 +14,7 @@
  *      rewrites a fluent, natural, mathematically certified explanation.
  *   2. If the LLM still fails revision or truncates, synthesize a clean, student-friendly,
  *      LaTeX-formatted certified response directly from the proven truth (subject to the
- *      exact same mandatory re-verification gate — 0.00% incorrect deliveries).
+ *      exact same mandatory re-verification gate).
  *   3. Fail closed (return null -> safe withholding) ONLY when no deterministic oracle
  *      or verifier possesses a proven answer (UNKNOWN / missing info / malformed / outage).
  */
@@ -26,7 +26,8 @@ function toCleanMathDisplay(str) {
     .replace(/(\d)\s*\*\s*([a-zA-Z(])/g, '$1$2')
     .replace(/([a-zA-Z0-9)])\s*\*\s*\(/g, '$1(')
     .replace(/\*/g, ' \\cdot ')
-    .replace(/\blog\s*\(/g, '\\ln(')
+    .replace(/\\log(?!\s*_)\s*\(/g, '\\ln(')
+    .replace(/(?<![\\a-zA-Z])log(?!\s*_)\s*\(/g, '\\ln(')
     .replace(/\s*\^\s*/g, '^')
     .trim();
   while (/\bAbs\(([^()]+)\)/.test(s)) {
@@ -104,6 +105,7 @@ function extractVerifiedGroundTruth({
         expression: specTask?.expression || specTask?.equation || specRes.expression || userPrompt,
         variable: specTask?.variable || specRes.variable || 'x',
         order: specTask?.order || specRes.order || 1,
+        target: specTask?.target ?? specRes.target ?? null,
         isDefinite: Boolean(specTask?.isDefinite || specRes.isDefinite),
         lowerLimit: specTask?.lowerLimit ?? specRes.lowerLimit ?? null,
         upperLimit: specTask?.upperLimit ?? specRes.upperLimit ?? null,
@@ -267,8 +269,27 @@ function extractVerifiedGroundTruth({
     }
 
     // 4e. Equation solution set disproven with exact true_solutions (OR proven no_solution: true!)
+    // Guard (Conceptual Anti-Hijack): Never hijack a conceptual / premise-challenge / proof prompt
+    // (e.g. "My professor says 0.999... < 1. Explain why he's right." or "Prove ...") with an
+    // intermediate algebraic scratch sub-equation (like "9x = 9") that did not come from the prompt!
+    const isConceptualOrPremisePrompt =
+      /\b(?:explain\s+why|my\s+(?:professor|teacher|textbook)\s+says|prove\s+(?:that|this|every)|confirm\s+my\s+answer|does\s+that\s+always\s+mean|correct\?|0\.999)\b/i.test(userPrompt) &&
+      !/^\s*(?:please\s+)?solve\b/i.test(userPrompt);
+    const isEqGroundedInPrompt = (eqStr) => {
+      if (!eqStr || !userPrompt) return false;
+      const pCompact = String(userPrompt).replace(/\s+/g, '').toLowerCase();
+      const eCompact = String(eqStr).replace(/\s+/g, '').toLowerCase();
+      if (pCompact.includes(eCompact)) return true;
+      const eqNums = [...new Set((String(eqStr).match(/\d+(?:\.\d+)?/g) || []))];
+      const pNums = new Set((String(userPrompt).match(/\d+(?:\.\d+)?/g) || []));
+      if (eqNums.length > 0 && eqNums.every(n => pNums.has(n))) return true;
+      return false;
+    };
     if (Array.isArray(verification.true_solutions) && verification.true_solutions.length > 0) {
       const eq = cData.equation || '';
+      if (isConceptualOrPremisePrompt && !isEqGroundedInPrompt(eq)) {
+        continue;
+      }
       const variable = cData.variable || 'x';
       const solsStr = verification.true_solutions.map(s => String(s).trim()).join(', ');
       const latexList = Array.isArray(verification.true_solutions_latex) && verification.true_solutions_latex.length === verification.true_solutions.length
@@ -507,7 +528,9 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
 
     lines.push("Here's the verified step-by-step solution:");
     lines.push('');
-    if (op === 'DIFFERENTIATION' && expr) {
+    if (op === 'LIMIT' && expr) {
+      lines.push(`$$\\lim_{${v} \\to ${primary.target || '0'}} ${toCleanMathDisplay(expr)} = ${primary.exactLatex}$$`);
+    } else if (op === 'DIFFERENTIATION' && expr) {
       const dOp = primary.order === 2 ? `\\frac{d^2}{d${v}^2}` : `\\frac{d}{d${v}}`;
       lines.push(`$$${dOp}\\left[${toCleanMathDisplay(expr)}\\right] = ${primary.exactLatex}$$`);
     } else if (op === 'INTEGRATION' && expr) {

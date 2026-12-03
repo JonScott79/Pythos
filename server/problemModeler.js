@@ -104,6 +104,28 @@ function extractGeneralTriangleParams(rawText) {
     }
   }
 
+  // Also support unlabeled three-angle statements:
+  // - "three angles of 60°", "three equal angles of 60 degrees", "all three angles are 60°"
+  // - "angles are 60°, 60°, 70°", "angles of 60°, 60°, and 70°"
+  if (Object.values(angles).every(v => v === null)) {
+    const threeEqualAngles = text.match(/(?:three\s+(?:equal\s+)?angles\s+(?:of|measuring|are|=)\s*|all\s+three\s+angles\s+(?:are|equal|measure)\s*)([0-9]+(?:\.[0-9]+)?)\s*(?:°|\^\{\\circ\}|\^\\circ|deg(?:rees?)?)?/i);
+    if (threeEqualAngles) {
+      const angVal = parseFloat(threeEqualAngles[1]);
+      if (Number.isFinite(angVal) && angVal > 0) {
+        angles.A = angVal;
+        angles.B = angVal;
+        angles.C = angVal;
+      }
+    } else {
+      const tripleAngles = text.match(/angles?\s+(?:are|of|=|:)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:°|\^\{\\circ\}|\^\\circ|deg(?:rees?)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*(?:°|\^\{\\circ\}|\^\\circ|deg(?:rees?)?)\s*(?:,\s*(?:and\s+)?|\s+and\s+)([0-9]+(?:\.[0-9]+)?)\s*(?:°|\^\{\\circ\}|\^\\circ|deg(?:rees?)?)/i);
+      if (tripleAngles) {
+        angles.A = parseFloat(tripleAngles[1]);
+        angles.B = parseFloat(tripleAngles[2]);
+        angles.C = parseFloat(tripleAngles[3]);
+      }
+    }
+  }
+
   // Also check explicit "right triangle" with right angle at C/A/B if not already stated
   if (/\bright\s+triangle\b/i.test(text) && angles.A === null && angles.B === null && angles.C === null) {
     const rightAt = text.match(/right\s+angle\s+at\s+([ABC])\b/i);
@@ -314,12 +336,31 @@ function buildProblemModel(rawText) {
     }
     const unknowns = ['a', 'b', 'c', 'A', 'B', 'C'].filter(k => !(k in knowns));
 
+    const isAAA = solverResult.configuration === 'AAA_UNDERDETERMINED';
+    const isImpossibleAngleSum = solverResult.error === 'ANGLE_SUM_VIOLATION';
+    const knownAngleSum = [angles.A, angles.B, angles.C]
+      .filter(v => typeof v === 'number' && Number.isFinite(v))
+      .reduce((acc, v) => acc + v, 0);
+
+    const normalizedConfig = isAAA ? 'AAA' : (solverResult.configuration || 'UNKNOWN');
+    const baseSolvability = solverResult.solvability || {
+      isWellPosed: solverResult.status === 'VERIFIED',
+      solutionCount: Array.isArray(solverResult.solutions) ? solverResult.solutions.length : 0,
+      validFirstSteps: [],
+      blockedFirstSteps: []
+    };
+    const solvability = {
+      ...baseSolvability,
+      ...(isAAA ? { status: 'UNDERDETERMINED_SCALE', reason: solverResult.reason } : {}),
+      ...(isImpossibleAngleSum ? { status: 'IMPOSSIBLE_ANGLE_SUM', angleSum: knownAngleSum, reason: solverResult.reason } : {})
+    };
+
     const model = {
-      modelId: `triangle_${solverResult.configuration || 'unknown'}`,
+      modelId: `triangle_${normalizedConfig.toLowerCase()}`,
       domain: 'geometry',
       subtype: 'GENERAL_TRIANGLE',
       sourceText: normalizedText,
-      configuration: solverResult.configuration || 'UNKNOWN',
+      configuration: normalizedConfig,
       status: solverResult.status,
       knowns,
       unknowns,
@@ -330,12 +371,7 @@ function buildProblemModel(rawText) {
         includedAngleOf: { 'b,c': 'A', 'a,c': 'B', 'a,b': 'C' },
         knownIncludedAngle: null
       },
-      solvability: solverResult.solvability || {
-        isWellPosed: solverResult.status === 'VERIFIED',
-        solutionCount: Array.isArray(solverResult.solutions) ? solverResult.solutions.length : 0,
-        validFirstSteps: [],
-        blockedFirstSteps: []
-      },
+      solvability,
       verifiedSolution: solverResult.status === 'VERIFIED' ? {
         solutions: solverResult.solutions || [],
         exactResult: solverResult.exactResult,

@@ -53,11 +53,11 @@ const SAFE_WITHHOLDING_CONFIG = {
   },
   CLAIM_NOT_VERIFIED: {
     code: 'CLAIM_NOT_VERIFIED',
-    headline: "I checked part of this problem, but I couldn't confirm the final answer.",
-    explanation: "Some intermediate steps checked out, or the main result couldn't be verified independently, so I held back rather than guessing.",
-    cause: "Pythos could not independently confirm every mathematical step needed to verify the final answer.",
-    help: "Checking each step independently prevents wrong numbers or unverified jumps from slipping through.",
-    nextStep: "Try sending just the equation on its own, or ask me to walk through it one step at a time."
+    headline: "I caught a mathematical snag I couldn't resolve automatically.",
+    explanation: "Part of my draft didn't hold up under an independent check, and I couldn't construct a clean verified replacement automatically—so I held back rather than showing you a broken step.",
+    cause: "One or more mathematical steps conflicted under independent verification and could not be repaired automatically.",
+    help: "Breaking the problem into one self-contained equation or step makes it much easier to pinpoint and verify cleanly.",
+    nextStep: "Try sending just the core equation on its own, or ask me to walk through the first step together."
   },
   UNDEFINED_EXPRESSION: {
     code: 'UNDEFINED_EXPRESSION',
@@ -211,11 +211,11 @@ function classifyAndTranslateFidelityOutcome(promptFidelity, combinedReasons = '
     return {
       kind: 'UNCERTAINTY',
       overrides: {
-        diagnosticHeadline: `I checked the calculation steps, but I couldn't confirm the ${targetPhrase} yet.`,
-        diagnosticExplanation: `The intermediate calculations look consistent, but I couldn't independently confirm the ${targetPhrase} yet. Let's work through it one step at a time.`,
-        diagnosticCause: `Intermediate calculations were checked, while the ${targetPhrase} could not be confirmed automatically.`,
-        diagnosticHelp: "Sharing the single equation or asking to check one step at a time makes full verification easier.",
-        diagnosticNextStep: "Send just the core equation on its own, or share the next step you'd like to check."
+        diagnosticHeadline: `I couldn't independently confirm the ${targetPhrase} cleanly enough to certify it.`,
+        diagnosticExplanation: `My draft steps looked internally consistent, but my automated checker couldn't verify the ${targetPhrase} with full confidence. If you'd like, send just the core equation or let's walk through the first step together.`,
+        diagnosticCause: `The ${targetPhrase} fell outside what the automated checker could confirm on this pass.`,
+        diagnosticHelp: "Sharing the single equation or checking one step at a time makes independent verification much easier.",
+        diagnosticNextStep: "Send just the core equation on its own, or share the step you'd like to check first."
       }
     };
   }
@@ -759,6 +759,7 @@ module.exports = {
   sanitizeDynamicText,
   sanitizePublicDetail,
   isSafePublicDetail,
+  classifyAndTranslateFidelityOutcome,
   getSafeWithholding,
   resolveWithholdingDecision
 };

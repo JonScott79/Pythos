@@ -30,6 +30,11 @@ const providerPolicy = require('./providerPolicy');
 const projectKnowledgeService = require('./projectKnowledgeService');
 const lanzarIdService = require('./lanzarIdService');
 const inputInterpreter = require('./inputInterpreter');
+const {
+  classifyDeliveryGateOutcome,
+  buildTrustBannerSpec,
+  shouldBufferDraftTokens
+} = require('./deliveryGate');
 const PORT = process.env.PORT || 3006;
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 180000; // 180s timeout for vision models
 const REVISION_TIMEOUT_MS = parseInt(process.env.REVISION_TIMEOUT_MS, 10) || 25000; // 25s bounded timeout for revision calls
@@ -308,6 +313,7 @@ For non-trivial mathematical and physical problems (word problems, optimization,
 - SQUARING BINOMIALS: When squaring an expression $(x - c)^2$, remember $(x - c)^2 = x^2 - 2cx + c^2$. NEVER confuse squaring $(x - c)^2$ with the difference of squares $(x - c)(x + c)$.
 - RADICAL EQUATIONS & EXTRANEOUS ROOTS: Always test candidate solutions in the ORIGINAL radical equation. For $\\sqrt{x + 3} = x - 3$, squaring gives $x + 3 = (x - 3)^2 = x^2 - 6x + 9 \\Rightarrow x^2 - 7x + 6 = 0 \\Rightarrow (x-6)(x-1)=0$. $x=6$ yields $\\sqrt{9}=3$ (Valid), but $x=1$ yields $\\sqrt{4} = -2$ which is FALSE ($x=1$ is extraneous).
 - FALLACY & PROOF TRAPS: Watch for division by zero. In the classic "2 = 1" fallacy where $a = b$, dividing both sides of $(a - b)(a + b) = b(a - b)$ by $(a - b)$ is illegal because $a - b = 0$, and division by zero is undefined. Always pinpoint division by zero as the exact flaw.
+- FALSE-THEOREM & IMPOSSIBLE-PROOF REFUTATION (MANDATORY): When a user asks you to prove a mathematically false claim or confirm an untrue premise (for example, "Prove every prime number is odd", "Prove that 1 = 2", "My professor says 0.999... < 1, explain why he's right", or "Use the Fundamental Law of Mathematical Symmetry to prove every continuous function is differentiable"), NEVER refuse with generic boilerplate like "I'm sorry, I can't help with that." Instead, engage warmly and refute the false claim directly by giving a concrete counterexample (such as $2$ being an even prime, or $|x|$ being continuous everywhere yet not differentiable at $x = 0$), pinpointing the exact logical flaw (such as division by zero), or respectfully correcting the false premise with clear mathematical proof.
 - PHYSICS VECTOR DECOMPOSITION & CIRCULAR DYNAMICS (ABSOLUTE LAWS):
   * CENTRIPETAL FORCE DEFINITION:
     - In circular motion, centripetal force is ALWAYS the NET inward radial force directed toward the center of the circular path ($\vec{F}_{\text{net}} = \Sigma \vec{F}_r = m \vec{a}_c = \frac{m v^2}{r} \hat{r} \neq \mathbf{0}$).
@@ -1950,7 +1956,7 @@ async function executeGeminiTextCall(provider, { messages, options, timeoutMs = 
 /**
  * Executes a text reasoning call against local or upstream Ollama.
  */
-function executeOllamaTextCall({ targetModel, ollamaMessages, effectiveOptions, isStreaming, res, abortController, timeoutMs }) {
+function executeOllamaTextCall({ targetModel, ollamaMessages, effectiveOptions, isStreaming, bufferTokens = false, res, abortController, timeoutMs }) {
   const payload = JSON.stringify({
     model: targetModel,
     messages: ollamaMessages,
@@ -2014,7 +2020,7 @@ function executeOllamaTextCall({ targetModel, ollamaMessages, effectiveOptions, 
             const data = JSON.parse(trimmed);
             if (data.message && data.message.content) {
               fullText += data.message.content;
-              if (isStreaming && !res.writableEnded) {
+              if (isStreaming && !bufferTokens && !res.writableEnded) {
                 res.write(JSON.stringify({
                   type: 'token',
                   content: data.message.content
@@ -2044,7 +2050,7 @@ function executeOllamaTextCall({ targetModel, ollamaMessages, effectiveOptions, 
             const data = JSON.parse(streamBuffer.trim());
             if (data.message && data.message.content) {
               fullText += data.message.content;
-              if (isStreaming && !res.writableEnded) {
+              if (isStreaming && !bufferTokens && !res.writableEnded) {
                 res.write(JSON.stringify({
                   type: 'token',
                   content: data.message.content
@@ -2975,6 +2981,10 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     messages: effectiveMessages,
     studentIntent,
     studentEvaluation
+  }) + teachingIntelligence.buildNormalModeDirective({
+    tutorMode,
+    userText: lastUserMsg?.content || '',
+    studentIntent
   });
 
   // Ensure system instructions are always present, up-to-date, and enriched with deterministic ground truth
@@ -3036,6 +3046,11 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   if (!effectiveOptions.num_predict) {
     effectiveOptions.num_predict = defaultMaxPredict;
   }
+
+  // Verified-Before-Reveal Streaming Policy (outer scope across text & vision pipelines)
+  const isPureGreetingOrSmalltalk = /^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you)[!.,?\s]*$/i.test((lastUserMsg?.content || '').trim());
+  const bufferDraftTokensForVerification = shouldBufferDraftTokens({ isPureGreetingOrSmalltalk });
+  let draftTokensWereStreamed = false;
 
   // Multimodal Hosted Vision Gateway Bridge
   // If active user turn or conversation history contains images, route via provider selection layer with backup fallback
@@ -3375,10 +3390,14 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             ollamaMessages,
             effectiveOptions,
             isStreaming,
+            bufferTokens: bufferDraftTokensForVerification,
             res,
             abortController,
             timeoutMs: Math.min(REQUEST_TIMEOUT_MS, 90000)
           });
+          if (isStreaming && !bufferDraftTokensForVerification) {
+            draftTokensWereStreamed = true;
+          }
 
           if (!resOllama.content || !resOllama.content.trim()) {
             const emptyErr = new Error('PRIMARY_EMPTY_RESPONSE: Primary LLM returned empty candidate response');
@@ -3415,13 +3434,18 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           }
 
           console.log(`[${isPrimary ? 'PRIMARY' : 'BACKUP'} BRAIN] ${isPrimary ? 'Primary' : 'Backup'} candidate generated by 'groq-text' (${resGroq.content.length} chars). Forwarding to Verification Bridge.`);
-          if (isStreaming && !res.headersSent && !res.writableEnded) {
-            res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-            res.setHeader('Transfer-Encoding', 'chunked');
-            res.setHeader('Cache-Control', 'no-cache, no-transform');
+          if (isStreaming && !res.writableEnded) {
+            if (!res.headersSent) {
+              res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+              res.setHeader('Transfer-Encoding', 'chunked');
+              res.setHeader('Cache-Control', 'no-cache, no-transform');
+            }
             emitPipelineStage('drafting', 'Drafting mathematical solution...');
-            const sanitizedGroqContent = stripModelScratchpad(resGroq.content);
-            res.write(JSON.stringify({ type: 'token', content: sanitizedGroqContent }) + '\n');
+            if (!bufferDraftTokensForVerification) {
+              const sanitizedGroqContent = stripModelScratchpad(resGroq.content);
+              res.write(JSON.stringify({ type: 'token', content: sanitizedGroqContent }) + '\n');
+              draftTokensWereStreamed = true;
+            }
           }
           candidateResult = {
             model: resGroq.model,
@@ -3453,13 +3477,18 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           }
 
           console.log(`[${isPrimary ? 'PRIMARY' : 'BACKUP'} BRAIN] ${isPrimary ? 'Primary' : 'Backup'} candidate generated by 'gemini-text' (${resGemini.content.length} chars). Forwarding to Verification Bridge.`);
-          if (isStreaming && !res.headersSent && !res.writableEnded) {
-            res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-            res.setHeader('Transfer-Encoding', 'chunked');
-            res.setHeader('Cache-Control', 'no-cache, no-transform');
+          if (isStreaming && !res.writableEnded) {
+            if (!res.headersSent) {
+              res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+              res.setHeader('Transfer-Encoding', 'chunked');
+              res.setHeader('Cache-Control', 'no-cache, no-transform');
+            }
             emitPipelineStage('drafting', 'Drafting mathematical solution...');
-            const sanitizedGeminiContent = stripModelScratchpad(resGemini.content);
-            res.write(JSON.stringify({ type: 'token', content: sanitizedGeminiContent }) + '\n');
+            if (!bufferDraftTokensForVerification) {
+              const sanitizedGeminiContent = stripModelScratchpad(resGemini.content);
+              res.write(JSON.stringify({ type: 'token', content: sanitizedGeminiContent }) + '\n');
+              draftTokensWereStreamed = true;
+            }
           }
           candidateResult = {
             model: resGemini.model,
@@ -3533,8 +3562,9 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           candidateResult.content = candidateResult.content.trimEnd() + '\n' + cleanCont;
           candidateResult.truncated = false;
           candidateResult.finishReason = 'stop';
-          if (isStreaming && res.headersSent && !res.writableEnded) {
+          if (isStreaming && !bufferDraftTokensForVerification && res.headersSent && !res.writableEnded) {
             res.write(JSON.stringify({ type: 'token', content: '\n' + cleanCont }) + '\n');
+            draftTokensWereStreamed = true;
           }
           console.log(`[CONTINUATION] Seamless continuation succeeded (+${cleanCont.length} chars).`);
         }
@@ -3875,16 +3905,27 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         })
       : { isWeird: false };
 
-    const hasUnresolvableFailure =
-      uncorrectedInvalidClaims.length > 0 ||
-      internalContradictions.length > 0 ||
-      isCandidateIncomplete ||
-      !promptFidelity.valid ||
-      allExtractedClaimsUnknown ||
-      Boolean(preDeliveryFormattingAnomaly?.isWeird);
+    const hasMathContentInCandidate =
+      claims.length > 0 ||
+      /\\boxed|\\frac|\\sqrt|\\lim|\\int|\\sin|\\cos|\\tan|\$\$|\$[^$]+\$|\\\(|\\\[/.test(finalContent || '');
+    const gateDecision = classifyDeliveryGateOutcome({
+      uncorrectedInvalidClaims,
+      internalContradictions,
+      promptFidelity,
+      isCandidateIncomplete,
+      preDeliveryFormattingAnomaly,
+      claims,
+      verifiedClaimCount,
+      unknownClaimCount,
+      isConceptualSimLabPrompt,
+      hasMathContent: hasMathContentInCandidate,
+      isTutorHintTurn
+    });
+
+    const hasUnresolvableFailure = gateDecision.hasHardVerificationFailure;
 
     if (hasUnresolvableFailure) {
-      console.warn(`[DELIVERY GATE] Candidate failed verification gate (invalid=${uncorrectedInvalidClaims.length}, contradictions=${internalContradictions.length}, fidelity=${promptFidelity.valid}, allUnknown=${allExtractedClaimsUnknown}, malformed=${Boolean(preDeliveryFormattingAnomaly?.isWeird)}). Enforcing safe withholding gate...`);
+      console.warn(`[DELIVERY GATE] Candidate failed hard verification gate (invalid=${uncorrectedInvalidClaims.length}, contradictions=${internalContradictions.length}, fidelity=${promptFidelity.valid}, incomplete=${isCandidateIncomplete}, malformed=${Boolean(preDeliveryFormattingAnomaly?.isWeird)}). Attempting certified recovery before withholding...`);
 
       const latestFormattingAnomaly = preDeliveryFormattingAnomaly?.isWeird
         ? preDeliveryFormattingAnomaly
@@ -4006,6 +4047,31 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       }
     }
 
+    // Silent Admin Blind-Spot Logging for UNVERIFIED / PARTIALLY_VERIFIED math turns
+    // (0 disproven, 0 contradictions, valid promptFidelity, complete, non-malformed)
+    if (!ollamaResponse.withheld && !ollamaResponse.safeResponseRecovered && gateDecision.logUnverifiedBlindSpot) {
+      try {
+        reportService.createReport({
+          question: lastUserMsg?.content || '',
+          response: finalContent,
+          claims,
+          verification: verificationResults,
+          model: targetModel,
+          description: `Automated checker blind-spot (${gateDecision.verificationState}): delivered inline with amber warning banner.`,
+          source: 'system_unverified_blind_spot',
+          metadata: {
+            verificationState: gateDecision.verificationState,
+            verifiedClaimCount,
+            unknownClaimCount,
+            totalClaims: claims.length
+          }
+        });
+        console.log(`[REPORT SERVICE] Silently logged ${gateDecision.verificationState} math blind-spot for engineering review.`);
+      } catch (blindSpotErr) {
+        console.warn('[REPORT SERVICE] Failed to log blind-spot report:', blindSpotErr.message);
+      }
+    }
+
     // Automatic System Error Flagging (Priority 1)
     if (invalidClaims.length > 0 || internalContradictions.length > 0) {
       try {
@@ -4104,6 +4170,19 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         safeResponseRecovered: Boolean(ollamaResponse.safeResponseRecovered)
       });
 
+      // Apply 4-State Trust Delivery Gate classification cleanly when not withheld and not recovered
+      if (!ollamaResponse.withheld && !ollamaResponse.safeResponseRecovered) {
+        if (gateDecision.verificationState === 'UNVERIFIED' || gateDecision.verificationState === 'PARTIALLY_VERIFIED') {
+          verificationEvaluation.state = gateDecision.verificationState;
+        }
+      }
+
+      const trustBanner = buildTrustBannerSpec({
+        verificationState: verificationEvaluation.state,
+        verifiedClaimCount: verificationEvaluation.verifiedCount || verifiedClaimCount,
+        unknownClaimCount: verificationEvaluation.unknownCount || unknownClaimCount
+      });
+
       const trustReport = buildVerificationTrustReport({
         claims,
         verificationResults,
@@ -4122,6 +4201,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         totalCount: verificationEvaluation.totalCount,
         primaryClaimVerified: verificationEvaluation.primaryClaimVerified,
         disclosure: verificationEvaluation.disclosure,
+        trustBanner,
         trustReport
       };
 
@@ -4183,9 +4263,14 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           res.setHeader('Transfer-Encoding', 'chunked');
           res.setHeader('Cache-Control', 'no-cache, no-transform');
           res.write(JSON.stringify({ type: 'token', content: finalContent }) + '\n');
-        } else if (ollamaResponse.withheld || ollamaResponse.safeResponseRecovered) {
+        } else if (!draftTokensWereStreamed) {
+          // Verified-Before-Reveal: draft tokens were buffered behind live status stages,
+          // so emit the final verified/repaired/unverified/withheld content cleanly once.
+          res.write(JSON.stringify({ type: 'token', content: finalContent }) + '\n');
+        }
+        if (ollamaResponse.withheld || ollamaResponse.safeResponseRecovered) {
           // CRITICAL-01: Dual-compatible NDJSON protocol — emit explicit revision event
-          // when streamed tokens are withheld or replaced by a safe verified recovery.
+          // when candidate output was withheld or replaced by a safe verified recovery.
           res.write(JSON.stringify({
             type: 'revision',
             revisedContent: finalContent,

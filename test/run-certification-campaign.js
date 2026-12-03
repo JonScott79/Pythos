@@ -978,6 +978,7 @@ async function runCampaign() {
     'test/test-problem-model-and-challenge-audit.js',
     'test/test-truth-first-recovery.js',
     'test/test-trick-math-and-multi-turn-isolation.js',
+    'test/test-29-adversarial-matrix.js',
     'test/runner.js'
   ];
   const childSuiteResults = [];

@@ -88,7 +88,10 @@
       .replace(/\bdy\/dx\b/g, "\\frac{dy}{dx}");
 
     // 2. Convert roots: sqrt(...) -> \sqrt{...}, cbrt(...) -> \sqrt[3]{...}
+    // Defensively repair hybrid backslash+unicode radicals (\√) if pasted from external sources
     expr = expr
+      .replace(/\\√/g, "√")
+      .replace(/\\∛/g, "∛")
       .replace(/√\(([^()]+)\)/g, "\\sqrt{$1}")
       .replace(/√([0-9a-zA-Z]+)/g, "\\sqrt{$1}")
       .replace(/\bsqrt\s*\(([^()]+)\)/g, "\\sqrt{$1}")
@@ -444,6 +447,8 @@
       .replace(/≥/g, ">=")
       .replace(/≠/g, "!=")
       .replace(/±/g, "+-")
+      .replace(/\\√/g, "√")
+      .replace(/\\∛/g, "∛")
       .replace(/√\(/g, "sqrt(")
       .replace(/√([0-9a-zA-Z]+)/g, "sqrt($1)")
       .replace(/∛\(/g, "cbrt(")
@@ -555,14 +560,17 @@
         }
         return base + superExp;
       })
-      .replace(/(?:sqrt|\\sqrt)\(/g, "√(")
-      .replace(/(?:cbrt|\\cbrt)\(/g, "∛(")
-      .replace(/\bsqrt(\d+)([\s+\-*\/^)=,;?:!|]|$)/g, "√($1)$2");
+      .replace(/(?:\\sqrt|sqrt)\(/g, "√(")
+      .replace(/(?:\\cbrt|cbrt)\(/g, "∛(")
+      .replace(/(?:\\sqrt|\bsqrt)(\d+)([\s+\-*\/^)=,;?:!|]|$)/g, "√($1)$2")
+      .replace(/\\√/g, "√")
+      .replace(/\\∛/g, "∛");
 
     // In-bar fraction auto-formatting: 5/4 -> ⁵⁄₄, 1/2 -> ½, 5/6 -> ⅚
-    // Guarded against decimal numbers (e.g. 3.14/2, 10/2.5) and disabled when options.disableFractions is true
+    // Guarded against decimal numbers (e.g. 3.14/2, 10/2.5), juxtaposed parenthesized products like 6/2(1+2)
+    // (which carry genuine division-binding ambiguity), and disabled when options.disableFractions is true
     if (!options || !options.disableFractions) {
-      s = s.replace(/(^|[^0-9/.])(\d+)\/(\d+)(?!\/|\.)(?=[\s+\-*=(),;?:!|]|$|[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿˣ]+)/g, function (match, prefix, num, den) {
+      s = s.replace(/(^|[^0-9/.])(\d+)\/(\d+)(?!\/|\.)(?!\s*\()(?=[\s+\-*=),;?:!|]|$|[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿˣ]+)/g, function (match, prefix, num, den) {
         const key = num + "/" + den;
         if (VULGAR_FRACTIONS[key]) return prefix + VULGAR_FRACTIONS[key];
         let superNum = "";

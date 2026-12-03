@@ -181,6 +181,42 @@ function detectInputAmbiguity(promptStr) {
     .replace(/[?.!]+$/, '')
     .trim();
   if (!strippedCmd.includes('\\frac')) {
+    // 4a. Numeric / algebraic division directly before juxtaposed parenthesized group: e.g. 6/2(1+2), 8÷2(2+2)
+    const juxDivMatch = strippedCmd.match(/(?:^|[^0-9a-zA-Z)])(\d+(?:\.\d+)?)\s*(?:\/|÷)\s*(\d+(?:\.\d+)?)\s*\(([^()]+)\)/);
+    if (juxDivMatch && !/\b(?:sin|cos|tan|sec|csc|cot|ln|log|sqrt|abs|exp)\s*\(/i.test(strippedCmd)) {
+      const aNum = parseFloat(juxDivMatch[1]);
+      const bNum = parseFloat(juxDivMatch[2]);
+      const innerStr = juxDivMatch[3].trim();
+      let leftToRightVal = null;
+      let groupedDenVal = null;
+      try {
+        const math = require('mathjs');
+        const innerVal = Number(math.evaluate(innerStr));
+        if (Number.isFinite(aNum) && Number.isFinite(bNum) && bNum !== 0 && Number.isFinite(innerVal) && innerVal !== 0) {
+          leftToRightVal = Math.round(((aNum / bNum) * innerVal) * 1e6) / 1e6;
+          groupedDenVal = Math.round((aNum / (bNum * innerVal)) * 1e6) / 1e6;
+        }
+      } catch (_) {}
+      const rawSnippet = `${juxDivMatch[1]}/${juxDivMatch[2]}(${innerStr})`;
+      const ltrClause = leftToRightVal !== null ? ` = ${leftToRightVal}` : '';
+      const grpClause = groupedDenVal !== null ? ` = ${groupedDenVal}` : '';
+      const clar = `The expression '${rawSnippet}' has ambiguous division and implicit-multiplication grouping. Under standard left-to-right order of operations (PEMDAS/BODMAS), (${juxDivMatch[1]}/${juxDivMatch[2]})(${innerStr})${ltrClause}. Under the convention where juxtaposed multiplication binds tighter than '/', ${juxDivMatch[1]}/(${juxDivMatch[2]}(${innerStr}))${grpClause}. Add parentheses to clarify which grouping you intend.`;
+      return {
+        hasAmbiguity: true,
+        ambiguityType: AMBIGUITY_TYPES.AMBIGUOUS_DIVISION_BINDING,
+        literalExpression: `(${juxDivMatch[1]}/${juxDivMatch[2]})*(${innerStr})`,
+        inferredExpression: `${juxDivMatch[1]}/(${juxDivMatch[2]}*(${innerStr}))`,
+        clarificationMessage: clar,
+        details: {
+          numerator: juxDivMatch[1],
+          denominatorFactor: juxDivMatch[2],
+          parenthesizedGroup: innerStr,
+          leftToRightValue: leftToRightVal,
+          groupedDenominatorValue: groupedDenVal
+        }
+      };
+    }
+
     // Exclude Leibniz differential operators (e.g. d/dx, d/dt, d^2/dx^2) from algebraic division ambiguity
     const cleanedTokens = strippedCmd
       .replace(/\bd(?:\s*\^\s*\d+)?\s*\/\s*d[a-zA-Z](?:\s*\^\s*\d+)?\b/g, 'F')

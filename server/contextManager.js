@@ -649,9 +649,15 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
     const isImperativeMathTask = !msgHasBackRef &&
       /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|simplify|evaluate|differentiate|integrate|factor|expand|find|compute|calculate|prove|graph|plot|work\s+out)\s*:?\s+.+/i.test(msg.content.trim()) &&
       (/[=+\-*/^|]|\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|sec|csc|cot|ln|log|lim|int|pi)\b|\\\(|\\\[|\$[^$]+\$|\bf\s*\([a-zA-Z]\)/i.test(msg.content));
+    const isFreshGeometryStatement = !msgHasBackRef && (
+      /^(?:(?:a|an|the)\s+)?(?:right\s+)?triangle\b/i.test(msg.content.trim()) ||
+      /^(?:in\s+)?(?:a\s+)?triangle\s+[A-Z]{3}\b/i.test(msg.content.trim()) ||
+      Boolean(buildProblemModel(msg.content))
+    );
     const isExplicitNewProblem = trans.type === 'NEW_TOPIC_EXPLICIT' ||
       /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|do|try|calculate|work\s+out)\s+([a-zA-Z0-9+\-*/^()=.\s]+)$/i.test(msg.content) ||
       isImperativeMathTask ||
+      isFreshGeometryStatement ||
       /\b(?:new|next|different)\s+problem\b/i.test(msg.content);
 
     const activeMath = isTheoreticalDerivation
@@ -1317,6 +1323,25 @@ function buildEffectivePrompt(messages = []) {
   if (clarificationCtx.hasHistoricalClarification) {
     basePrompt = applyConfirmedNotationClarification(basePrompt, clarificationCtx);
   }
+  const isFreshStandaloneTurn = (txt) => {
+    const raw = String(txt || '').trim();
+    if (!raw || /^\s*(?:yes|no|that|this|it)\b/i.test(raw)) return false;
+    if (/\b(?:that|this|it|previous|earlier|instead|from\s+that|actually|meant|typo|sorry|wait|above|same)\b/i.test(raw)) return false;
+    const unwrapped = raw
+      .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+      .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+      .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+      .replace(/\$([^$]+)\$/g, '$1')
+      .trim();
+    const standaloneEq = /^[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0√\s]+=[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0√\s]+$/i.test(unwrapped) ||
+                         /^(?:does|is|solve|evaluate|find|calculate|graph|plot|simplify|verify|prove|differentiate|integrate|factor|expand)\s*:?\s+[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0√\s<>]+=[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0√\s<>]+(?:\s+(?:for|where|on|in)\s+[\s\S]+)?\.?$/i.test(unwrapped);
+    const standaloneExpr =
+      (/(?:\\(?:frac|dfrac|tfrac|sin|cos|tan|sec|csc|cot|sqrt|int|lim|ln|log|boxed)\b|\\\(|\\\[|(?:sin|cos|tan|sec|csc|cot)\s*(?:\^|[⁰¹²³⁴⁵⁶⁷⁸⁹])|\$\$[\s\S]+\$\$|^(?:simplify|solve|evaluate|integrate|differentiate|factor|expand|(?:what\s+is|find|compute|calculate)\s+the\s+(?:derivative|integral|antiderivative|limit)\s+of)\s*:?\s+.+)/i.test(raw)) &&
+      (/[=+\-*/^|√]|\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|sec|csc|cot|ln|log|lim|int|pi)\b|\\\(|\\\[|\$[^$]+\$|\b(?:sin|cos|tan|sec|csc|cot|ln|log|sqrt|exp|f|g|h)\s*\(/i.test(raw));
+    const freshGeom = /^(?:(?:a|an|the)\s+)?(?:right\s+)?triangle\b|^(?:in\s+)?(?:a\s+)?triangle\s+[A-Z]{3}\b/i.test(raw);
+    return standaloneEq || standaloneExpr || freshGeom;
+  };
+  let basePromptIndex = 0;
   for (let i = 0; i < userMsgs.length - 1; i++) {
     const um = userMsgs[i].content.trim();
     const npm = um.match(/^(?:never\s+mind[.,]?\s*|new\s+problem[:\s]+)(.*)/i);
@@ -1324,6 +1349,10 @@ function buildEffectivePrompt(messages = []) {
       let np = npm[1].trim();
       if (!/^(?:solve|calculate|what|find)\b/i.test(np)) np = 'Solve ' + np;
       basePrompt = np;
+      basePromptIndex = i;
+    } else if (i > 0 && isFreshStandaloneTurn(um)) {
+      basePrompt = um;
+      basePromptIndex = i;
     }
   }
 
@@ -1355,7 +1384,7 @@ function buildEffectivePrompt(messages = []) {
     }
   }
 
-  for (let i = 1; i < userMsgs.length; i++) {
+  for (let i = basePromptIndex + 1; i < userMsgs.length; i++) {
     const turnText = userMsgs[i].content.trim();
 
     // Equation correction (ignore simple single-variable numeric user claims like "Actually x = 7." or "No, actually the answer is x = 11." unless explicit equation rewrite)

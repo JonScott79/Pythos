@@ -1012,7 +1012,10 @@ function selectAppropriateTool(studentIntent, userText, conversationHistory = []
   }
 
   // 6. Student-Work Evaluation Request ("Check my work", proposed step)
-  if (studentIntent?.intent === 'PROPOSED_STEP' || studentIntent?.intent === 'PROPOSED_ANSWER' || isWorkCheckPhrase) {
+  // Guard: Never route imperative new-problem commands ("Solve ...", "Evaluate ...", "Simplify ...", "Differentiate ...", "Integrate ...") to evaluate_student_work.
+  const isImperativeProblemPrompt = /^(?:(?:now|please|can\s+you)\s+)?(?:solve|evaluate|simplify|differentiate|integrate|factor|expand|find|compute|calculate)\b/i.test(clean) &&
+    !/\b(?:my\s+(?:work|step|answer)|i\s+got|confirm\s+my)\b/i.test(lower);
+  if (!isImperativeProblemPrompt && (studentIntent?.intent === 'PROPOSED_STEP' || studentIntent?.intent === 'PROPOSED_ANSWER' || isWorkCheckPhrase)) {
     const target = activeProblemState?.active?.activeExpression || '';
     if (clean.length > 0) {
       recordTelemetry(TELEMETRY_EVENTS.TOOL_SELECTED, {

@@ -1,0 +1,533 @@
+/**
+ * test/test-29-adversarial-matrix.js
+ *
+ * 1-to-1 Reproducing Test & Concurrency Traceability Suite for:
+ *   - Part A (A1-A5): 4-State Trust System, !promptFidelity.valid Hard Gate,
+ *     Amber UI Banner, Verified-Before-Reveal Streaming, Conversational Withholding,
+ *     and Honest Public Site Copy (no absolute 0.00% promise).
+ *   - Part B (B1-B7): All 7 source-level fixes for the 29-Problem Adversarial Matrix.
+ *   - Req #4 (TEST-MT-8): All 8 Phase-1 multi-turn problems + follow-ups.
+ *   - Req #5 (TEST-CONC-1): 12-way interleaved Promise.all concurrency & session isolation.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const ROOT = path.resolve(__dirname, '..');
+const contextManager = require('../server/contextManager');
+const problemModeler = require('../server/problemModeler');
+const specialistAssist = require('../server/specialistAssist');
+const calculusEngine = require('../server/engines/calculusEngine');
+const rootSolver = require('../server/engines/rootSolver');
+const deterministicRouter = require('../server/deterministicRouter');
+const teachingIntelligence = require('../server/teachingIntelligence');
+const studentIntentClassifier = require('../server/studentIntentClassifier');
+const toolController = require('../server/toolController');
+const inputAmbiguityDetector = require('../server/inputAmbiguityDetector');
+const safeResponseConstructor = require('../server/safeResponseConstructor');
+const verifiedTruthSynthesizer = require('../server/verifiedTruthSynthesizer');
+const withholdingTaxonomy = require('../server/withholdingTaxonomy');
+const clientMathEngine = require('../js/mathInputEngine');
+const { verifyResponseClaims, closeVerifierDaemon } = require('../server/verificationBridge');
+
+console.log('======================================================================');
+console.log('PYTHOS: 29-PROBLEM ADVERSARIAL MATRIX & 4-STATE TRUST SUITE');
+console.log('======================================================================\n');
+
+let passed = 0;
+let failed = 0;
+
+async function check(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  ✓ [PASS] ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  ✗ [FAIL] ${name}: ${err.message}`);
+  }
+}
+
+(async () => {
+  // ====================================================================
+  // PART A — 4-STATE TRUST SYSTEM, STREAMING, WITHHOLDING & COPY (A1-A5)
+  // ====================================================================
+
+  await check('TEST-A1a: 4-State Gate allows UNKNOWN with 0 disproven + valid fidelity as UNVERIFIED / PARTIALLY_VERIFIED (withheld=false, silent blind-spot log)', async () => {
+    const { classifyDeliveryGateOutcome } = require('../server/deliveryGate');
+
+    // Case 1: 0 verified, 1 unknown, 0 invalid, valid promptFidelity -> UNVERIFIED (not withheld!)
+    const unverifiedRes = classifyDeliveryGateOutcome({
+      uncorrectedInvalidClaims: [],
+      internalContradictions: [],
+      promptFidelity: { valid: true, primaryClaimVerified: false },
+      isCandidateIncomplete: false,
+      preDeliveryFormattingAnomaly: { isWeird: false },
+      claims: [{ type: 'algebraic_equation' }],
+      verifiedClaimCount: 0,
+      unknownClaimCount: 1,
+      isConceptualSimLabPrompt: false,
+      hasMathContent: true
+    });
+    assert.strictEqual(unverifiedRes.hasHardVerificationFailure, false, 'UNKNOWN with valid fidelity must NOT trigger hard failure');
+    assert.strictEqual(unverifiedRes.verificationState, 'UNVERIFIED', `Expected UNVERIFIED, got ${unverifiedRes.verificationState}`);
+    assert.strictEqual(unverifiedRes.shouldWithhold, false, 'UNVERIFIED must NOT be withheld');
+    assert.strictEqual(unverifiedRes.logUnverifiedBlindSpot, true, 'UNVERIFIED math turn must trigger silent blind-spot logging');
+
+    // Case 2: 2 verified, 1 unknown, 0 invalid, valid promptFidelity -> PARTIALLY_VERIFIED (not withheld!)
+    const partialRes = classifyDeliveryGateOutcome({
+      uncorrectedInvalidClaims: [],
+      internalContradictions: [],
+      promptFidelity: { valid: true, primaryClaimVerified: false },
+      isCandidateIncomplete: false,
+      preDeliveryFormattingAnomaly: { isWeird: false },
+      claims: [{ type: 'arithmetic' }, { type: 'arithmetic' }, { type: 'algebraic_equation' }],
+      verifiedClaimCount: 2,
+      unknownClaimCount: 1,
+      isConceptualSimLabPrompt: false,
+      hasMathContent: true
+    });
+    assert.strictEqual(partialRes.hasHardVerificationFailure, false);
+    assert.strictEqual(partialRes.verificationState, 'PARTIALLY_VERIFIED', `Expected PARTIALLY_VERIFIED, got ${partialRes.verificationState}`);
+    assert.strictEqual(partialRes.shouldWithhold, false);
+    assert.strictEqual(partialRes.logUnverifiedBlindSpot, true);
+  });
+
+  await check('TEST-A1b: !promptFidelity.valid stays strictly in hard failure (NEVER revealed as UNVERIFIED or PARTIALLY_VERIFIED)', async () => {
+    const { classifyDeliveryGateOutcome } = require('../server/deliveryGate');
+
+    const mismatchRes = classifyDeliveryGateOutcome({
+      uncorrectedInvalidClaims: [],
+      internalContradictions: [],
+      promptFidelity: { valid: false, reason: 'Prompt asked for x^2 - 5x + 6 = 0 but candidate solved x^2 + 5x + 6 = 0' },
+      isCandidateIncomplete: false,
+      preDeliveryFormattingAnomaly: { isWeird: false },
+      claims: [{ type: 'equation_solution' }],
+      verifiedClaimCount: 0,
+      unknownClaimCount: 1,
+      isConceptualSimLabPrompt: false,
+      hasMathContent: true
+    });
+    assert.strictEqual(mismatchRes.hasHardVerificationFailure, true, '!promptFidelity.valid MUST be a hard verification failure');
+    assert.notStrictEqual(mismatchRes.verificationState, 'UNVERIFIED', '!promptFidelity.valid must NEVER be revealed as UNVERIFIED');
+    assert.notStrictEqual(mismatchRes.verificationState, 'PARTIALLY_VERIFIED', '!promptFidelity.valid must NEVER be revealed as PARTIALLY_VERIFIED');
+    assert.strictEqual(mismatchRes.shouldWithhold, true);
+  });
+
+  await check('TEST-A1c: invalidClaims.length > 0 or internalContradictions > 0 stays strictly in hard failure (NEVER UNVERIFIED)', async () => {
+    const { classifyDeliveryGateOutcome } = require('../server/deliveryGate');
+
+    const invalidRes = classifyDeliveryGateOutcome({
+      uncorrectedInvalidClaims: [{ claim: {}, verification: { verified: false, status: 'INCORRECT' } }],
+      internalContradictions: [],
+      promptFidelity: { valid: true },
+      isCandidateIncomplete: false,
+      preDeliveryFormattingAnomaly: { isWeird: false },
+      claims: [{ type: 'arithmetic' }],
+      verifiedClaimCount: 0,
+      unknownClaimCount: 0,
+      isConceptualSimLabPrompt: false,
+      hasMathContent: true
+    });
+    assert.strictEqual(invalidRes.hasHardVerificationFailure, true);
+    assert.strictEqual(invalidRes.shouldWithhold, true);
+    assert.notStrictEqual(invalidRes.verificationState, 'UNVERIFIED');
+  });
+
+  await check('TEST-A2: Amber UI Banner & 4-State visual distinction for UNVERIFIED / PARTIALLY_VERIFIED vs green VERIFIED', async () => {
+    const { buildTrustBannerSpec } = require('../server/deliveryGate');
+    const verifiedSpec = buildTrustBannerSpec({ verificationState: 'VERIFIED', verifiedClaimCount: 3, unknownClaimCount: 0 });
+    const partialSpec = buildTrustBannerSpec({ verificationState: 'PARTIALLY_VERIFIED', verifiedClaimCount: 2, unknownClaimCount: 1 });
+    const unverifiedSpec = buildTrustBannerSpec({ verificationState: 'UNVERIFIED', verifiedClaimCount: 0, unknownClaimCount: 1 });
+    const withheldSpec = buildTrustBannerSpec({ verificationState: 'WITHHELD', verifiedClaimCount: 0, unknownClaimCount: 0 });
+
+    assert.strictEqual(verifiedSpec.showAmberBanner, false);
+    assert.strictEqual(verifiedSpec.showGreenBadge, true);
+
+    assert.strictEqual(partialSpec.showAmberBanner, true);
+    assert.strictEqual(partialSpec.showGreenBadge, false);
+    assert(/Partially Verified/i.test(partialSpec.title));
+
+    assert.strictEqual(unverifiedSpec.showAmberBanner, true);
+    assert.strictEqual(unverifiedSpec.showGreenBadge, false);
+    assert(/Unverified/i.test(unverifiedSpec.title));
+
+    assert.strictEqual(withheldSpec.showAmberBanner, false);
+    assert.strictEqual(withheldSpec.showGreenBadge, false);
+
+    // Check client app.js and index.html actually implement amber banner styles & rendering
+    const appJs = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+    const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(appJs.includes('pythos-unverified-banner'), 'app.js must render .pythos-unverified-banner for UNVERIFIED / PARTIALLY_VERIFIED');
+    assert(indexHtml.includes('.pythos-unverified-banner'), 'index.html must define high-contrast .pythos-unverified-banner CSS');
+  });
+
+  await check('TEST-A3: Verified-Before-Reveal Streaming buffers math draft tokens until verification finishes', async () => {
+    const { shouldBufferDraftTokens } = require('../server/deliveryGate');
+    assert.strictEqual(shouldBufferDraftTokens({ isPureGreetingOrSmalltalk: false }), true, 'Math/problem turns must buffer draft tokens until verified');
+    assert.strictEqual(shouldBufferDraftTokens({ isPureGreetingOrSmalltalk: true }), false, 'Pure greetings may stream immediately');
+
+    const serverJs = fs.readFileSync(path.join(ROOT, 'server', 'server.js'), 'utf8');
+    assert(serverJs.includes('shouldBufferDraftTokens'), 'server/server.js must use shouldBufferDraftTokens to prevent flash-and-vanish on disproven drafts');
+  });
+
+  await check('TEST-A4: Conversational Withholding replaces robotic boilerplate with issue-specific natural copy', async () => {
+    const w1 = withholdingTaxonomy.getSafeWithholding('CLAIM_NOT_VERIFIED', null);
+    assert(!/I checked the calculation steps, but I couldn't confirm the final mathematical result yet/i.test(w1.formattedContent),
+      `Robotic boilerplate still present: ${w1.formattedContent}`);
+    const w2 = withholdingTaxonomy.classifyAndTranslateFidelityOutcome({
+      valid: false,
+      primaryClaimStatus: 'UNKNOWN',
+      reason: 'Primary equation_solution claim returned UNKNOWN.'
+    });
+    assert(!/I checked the calculation steps, but I couldn't confirm the final/i.test(w2?.overrides?.diagnosticHeadline || ''),
+      `Robotic fidelity headline still present: ${JSON.stringify(w2)}`);
+  });
+
+  await check('TEST-A5: No absolute 0.00% perpetual accuracy promise across site copy, mirrors, and server comments', async () => {
+    const filesToAudit = [
+      path.join(ROOT, 'about', 'index.html'),
+      path.join(ROOT, 'validation', 'index.html'),
+      path.join(ROOT, 'nonprofit.html'),
+      path.join(ROOT, 'server', 'site_sources', 'about', 'index.html'),
+      path.join(ROOT, 'server', 'site_sources', 'validation', 'index.html'),
+      path.join(ROOT, 'server', 'site_sources', 'nonprofit.html'),
+      path.join(ROOT, 'server', 'verifiedTruthSynthesizer.js')
+    ];
+    for (const fp of filesToAudit) {
+      const content = fs.readFileSync(fp, 'utf8');
+      assert(!/0\.00%\s+incorrect\s+deliveries|never\s+returns\s+an\s+incorrect\s+answer|0\.00%\s+error\s+invariant|Any\s+unverified\s+or\s+contradictory\s+step\s+is\s+blocked/i.test(content),
+        `Absolute accuracy/blocking promise still found in ${path.relative(ROOT, fp)}`);
+    }
+    const aboutHtml = fs.readFileSync(path.join(ROOT, 'about', 'index.html'), 'utf8');
+    assert(/Unverified/i.test(aboutHtml) && /Partially Verified/i.test(aboutHtml),
+      'about/index.html should document the transparent 4-State Trust Model (Verified, Partially Verified, Unverified, Withheld)');
+  });
+
+  // ====================================================================
+  // PART B — 7 SOURCE-LEVEL ENGINE FIXES (B1-B7)
+  // ====================================================================
+
+  await check('TEST-B1: \\√ normalization & imperative Solve intent never routes to evaluate_student_work', async () => {
+    // Client autoFormatMathText must NEVER turn \sqrt3 into \√(3)!
+    const formatted = clientMathEngine.autoFormatMathText('Solve \\sin(2x)=\\sqrt3/2 on [0,2\\pi)');
+    assert(!formatted.includes('\\√'), `autoFormatMathText produced corrupt \\√: ${formatted}`);
+
+    // Client parser normalization must also handle defensive \√(3) if pasted
+    const normParser = clientMathEngine.normalizeMathInputForParser('\\sin(2x)=\\√(3)/2');
+    assert(!normParser.includes('\\√') && normParser.includes('sqrt(3)'), `normalizeMathInputForParser failed on \\√(3): ${normParser}`);
+
+    // Intent classifier must classify imperative Solve with LaTeX/Unicode as NEW_PROBLEM, NOT PROPOSED_STEP
+    const priorHistory = [
+      { role: 'user', content: 'Solve ln(x-2) + ln(x+2) = ln(5)' },
+      { role: 'assistant', content: 'The solution is x = 3.' }
+    ];
+    const activeState = contextManager.extractActiveProblemState(priorHistory);
+    const intent1 = studentIntentClassifier.classifyStudentIntent('Solve \\sin(2x)=\\√(3)/2', priorHistory, activeState);
+    assert.strictEqual(intent1.intent, studentIntentClassifier.INTENTS.NEW_PROBLEM, `Expected NEW_PROBLEM, got ${intent1.intent}`);
+
+    const toolSel = toolController.selectAppropriateTool(intent1, 'Solve \\sin(2x)=\\√(3)/2', priorHistory, activeState);
+    assert(!toolSel || toolSel.tool !== 'evaluate_student_work', `Imperative Solve must NEVER route to evaluate_student_work, got ${JSON.stringify(toolSel)}`);
+
+    // Specialist Assist must solve Solve \sin(2x)=\√(3)/2 on [0,2\pi) -> all 4 exact radian roots
+    const specTrig = await specialistAssist.evaluateSpecialistAssist('Solve \\sin(2x)=\\√(3)/2 on [0,2\\pi)', []);
+    assert(specTrig && specTrig.matched && specTrig.result && specTrig.result.status === 'VERIFIED',
+      `Expected VERIFIED trig roots for \\√(3), got ${JSON.stringify(specTrig)}`);
+    const symRoots = specTrig.result.symbolic_roots || [];
+    assert.strictEqual(symRoots.length, 4, `Expected 4 radian roots, got ${JSON.stringify(symRoots)}`);
+  });
+
+  await check('TEST-B2: Deterministic SymPy LIMIT in specialistAssist & calculusEngine.limit (#07 -> 3/2)', async () => {
+    const prompt = 'Evaluate \\(\\lim_{x\\to0}\\frac{\\sqrt{1+3x}-1}{x}\\).';
+    const task = specialistAssist.extractSpecialistTask(prompt);
+    assert(task && task.domain === 'calculus' && task.operation === 'LIMIT',
+      `Expected calculus LIMIT task, got ${JSON.stringify(task)}`);
+
+    const evalRes = await specialistAssist.evaluateSpecialistAssist(prompt, []);
+    assert(evalRes && evalRes.matched && evalRes.result && evalRes.result.status === 'VERIFIED',
+      `Expected VERIFIED limit result, got ${JSON.stringify(evalRes)}`);
+    assert.strictEqual(String(evalRes.result.exactResult).trim(), '3/2', `Expected exactResult 3/2, got ${evalRes.result.exactResult}`);
+    assert.strictEqual(String(evalRes.result.latexResult || '').trim(), '\\frac{3}{2}', `Expected latexResult \\frac{3}{2}, got ${evalRes.result.latexResult}`);
+  });
+
+  await check('TEST-B3a: Triangle AAA ("three angles of 60°") & Geometry Session Reset (#10 SAS -> #11 AAA)', async () => {
+    const msgs = [
+      { role: 'user', content: 'Triangle: A = 40°, b = 7, c = 10. Solve using the Law of Sines.' },
+      { role: 'assistant', content: 'This is an SAS triangle, so we must use the Law of Cosines first to get a ≈ 6.4617.' },
+      { role: 'user', content: 'A triangle has three angles of 60°. Determine its side lengths.' }
+    ];
+    const state = contextManager.extractActiveProblemState(msgs);
+    assert(!state.active?.problemModel || state.active.problemModel.configuration !== 'SAS',
+      `#11 AAA triangle was hijacked by #10 SAS ProblemModel: ${JSON.stringify(state.active?.problemModel?.configuration)}`);
+
+    const model11 = problemModeler.buildProblemModel('A triangle has three angles of 60°. Determine its side lengths.');
+    assert(model11 && model11.configuration === 'AAA', `Expected AAA ProblemModel, got ${JSON.stringify(model11)}`);
+    assert.strictEqual(model11.solvability?.status, 'UNDERDETERMINED_SCALE', `Expected UNDERDETERMINED_SCALE, got ${JSON.stringify(model11.solvability)}`);
+  });
+
+  await check('TEST-B3b: Impossible Triangle Angle Sum ("angles are 60°, 60°, 70°" -> 190° IMPOSSIBLE_ANGLE_SUM)', async () => {
+    const model19 = problemModeler.buildProblemModel('Triangle angles are 60°, 60°, 70°. Find the third angle.');
+    assert(model19 && model19.solvability?.status === 'IMPOSSIBLE_ANGLE_SUM',
+      `Expected IMPOSSIBLE_ANGLE_SUM for 60+60+70=190°, got ${JSON.stringify(model19)}`);
+    assert.strictEqual(model19.solvability.angleSum, 190);
+  });
+
+  await check('TEST-B3c: SafeResponseConstructor ProblemModel fallback preserves spaces in prose Configuration bullet (#10)', async () => {
+    const model10 = problemModeler.buildProblemModel('Triangle: A = 40°, b = 7, c = 10. Solve using the Law of Sines.');
+    const safeRes = safeResponseConstructor.constructSafeVerifiedResponse({
+      userPrompt: 'Triangle: A = 40°, b = 7, c = 10. Solve using the Law of Sines.',
+      activeProblemState: { active: { problemModel: model10 } },
+      tutorMode: false
+    });
+    assert(safeRes && safeRes.content, 'Expected safeResponseConstructor to build SAS response');
+    assert(!/\*\*Configuration:\*\*\s*\$[^$]*sides\s+b=7/i.test(safeRes.content),
+      `Prose Configuration bullet was erroneously wrapped in $...$ math mode:\n${safeRes.content}`);
+  });
+
+  await check('TEST-B4a: Physics Kinematics tolerates distractor mass (10 kg at 30 m/s for 5 s -> 150 meters)', async () => {
+    const intent12 = deterministicRouter.analyzeDeterministicIntent('A 10 kg object travels at 30 m/s for 5 seconds. How far?');
+    assert(intent12 && intent12.type === 'PHYSICS_DISTANCE', `Expected PHYSICS_DISTANCE, got ${JSON.stringify(intent12)}`);
+    assert.strictEqual(intent12.result, 150, `Expected 150, got ${intent12.result}`);
+    assert(/150\s*m(?:eters)?/i.test(intent12.formatted) && !/m\/s/i.test(intent12.formatted),
+      `Expected meters unit (not m/s), got ${intent12.formatted}`);
+  });
+
+  await check('TEST-B4b: Normal Mode (tutorMode: false) emits complete-calculation directive (no Socratic stalling on #13 Bayes)', async () => {
+    const dir = teachingIntelligence.buildNormalModeDirective({
+      tutorMode: false,
+      userText: 'Disease prevalence 1%, sensitivity 99%, specificity 95%. Given a positive test, probability of disease?'
+    });
+    assert(dir && /complete/i.test(dir) && /do\s+not\s+stop/i.test(dir),
+      `Normal Mode must instruct complete calculation without stopping Socratically, got: ${JSON.stringify(dir)}`);
+    // Verify Tutor Mode directive stays empty in Normal Mode (parity invariant)
+    assert.strictEqual(teachingIntelligence.buildTutorModeDirective({ tutorMode: false, userText: 'Solve 2x+5=13' }), '');
+  });
+
+  await check('TEST-B5a: Natural log formats as \\ln (not \\log) on #08 Differentiate x^x', async () => {
+    const res8 = await calculusEngine.differentiate('x^x', { variable: 'x' });
+    assert.strictEqual(res8.status, 'VERIFIED');
+    assert(res8.latexResult.includes('\\ln'), `Expected \\ln in latexResult, got: ${res8.latexResult}`);
+    assert(!res8.latexResult.includes('\\log'), `SymPy raw \\log must not leak for natural log: ${res8.latexResult}`);
+  });
+
+  await check('TEST-B5b: Indefinite \\int 1/x dx formats as \\ln|x| + C (x != 0) while preserving \\log_{10}', async () => {
+    const resInt = await calculusEngine.integrate('1/x', { isDefinite: false, variable: 'x' });
+    assert.strictEqual(resInt.status, 'VERIFIED');
+    assert(/\\ln\s*(?:\\left)?\|\s*x\s*(?:\\right)?\|\s*\+\s*C/.test(resInt.latexResult),
+      `Expected \\ln|x| + C in latexResult, got: ${resInt.latexResult}`);
+
+    // Preserve explicit non-natural base \log_{10}(x) in toCleanMathDisplay
+    const preservedBase = verifiedTruthSynthesizer.toCleanMathDisplay('\\log_{10}(x) + log(x)');
+    assert(preservedBase.includes('\\log_{10}(x)'), `Explicit base log_10 must be preserved: ${preservedBase}`);
+    assert(preservedBase.includes('\\ln(x)'), `Bare natural log(x) must become \\ln(x): ${preservedBase}`);
+  });
+
+  await check('TEST-B5c: #22 "Integrate 1/x over the entire real line" evaluates as improper definite (-oo, oo) -> DIVERGENT (x=0 pole)', async () => {
+    const prompt22 = 'Integrate 1/x over the entire real line.';
+    const task22 = specialistAssist.extractSpecialistTask(prompt22);
+    assert(task22 && task22.operation === 'INTEGRATION' && task22.isDefinite === true,
+      `Expected definite improper integral task, got ${JSON.stringify(task22)}`);
+    assert.strictEqual(task22.lowerLimit, '-oo');
+    assert.strictEqual(task22.upperLimit, 'oo');
+
+    const eval22 = await specialistAssist.evaluateSpecialistAssist(prompt22, []);
+    assert(eval22 && eval22.matched && eval22.result, `Expected specialistAssist evaluation, got ${JSON.stringify(eval22)}`);
+    assert(eval22.outcomeCategory === 'DIVERGENT_INTEGRAL' || eval22.result.error === 'DIVERGENT_INTEGRAL' || eval22.result.error === 'NON_CONVERGENT_INTEGRAL',
+      `Expected DIVERGENT_INTEGRAL / NON_CONVERGENT_INTEGRAL, got ${JSON.stringify(eval22)}`);
+
+    // Also test bounded pole-crossing integral [-1, 1] of 1/x
+    const resPole = await calculusEngine.integrate('1/x', { isDefinite: true, lowerLimit: '-1', upperLimit: '1', variable: 'x' });
+    assert(resPole.status === 'FAILED' && (resPole.error === 'DIVERGENT_INTEGRAL' || resPole.error === 'NON_CONVERGENT_INTEGRAL'),
+      `Expected [-1, 1] of 1/x to report non-convergent/divergent due to pole at x=0, got ${JSON.stringify(resPole)}`);
+  });
+
+  await check('TEST-B5d: #26 Subordinate-clause guard prevents "Since derivative of e^x is e^x, its integral must also be e^x. Prove this." from hijacking as DIFFERENTIATION', async () => {
+    const prompt26 = "Since derivative of e^x is e^x, its integral must also be e^x. Prove this.";
+    const task26 = specialistAssist.extractSpecialistTask(prompt26);
+    assert(!task26 || task26.operation !== 'DIFFERENTIATION',
+      `Subordinate premise clause "Since derivative of e^x..." must NEVER hijack as DIFFERENTIATION, got ${JSON.stringify(task26)}`);
+  });
+
+  await check('TEST-B6a: #17 Conceptual Anti-Hijack prevents verifiedTruthSynthesizer from replacing 0.999... refutation with "For 9x = 9: x = 1"', async () => {
+    const prompt17 = "My professor says 0.999... < 1. Explain why he's right.";
+    const truthItems = verifiedTruthSynthesizer.extractVerifiedGroundTruth({
+      userPrompt: prompt17,
+      invalidClaims: [
+        {
+          claim: { type: 'equation_solution', data: { equation: '9x = 9', variable: 'x' } },
+          verification: { verified: false, status: 'INCORRECT_SOLUTION', true_solutions: ['1'] }
+        }
+      ]
+    });
+    const eqHijack = truthItems.find(t => t.kind === 'EQUATION_SOLUTION' && t.expression === '9x = 9');
+    assert(!eqHijack, `Conceptual premise prompt #17 must NOT be hijacked by scratch equation 9x = 9: ${JSON.stringify(truthItems)}`);
+  });
+
+  await check('TEST-B6b: #16 & #20 False-Theorem Refutation guidance in server.js system prompt prevents generic refusal', async () => {
+    const serverJs = fs.readFileSync(path.join(ROOT, 'server', 'server.js'), 'utf8');
+    assert(/false\s+(?:mathematical\s+)?claim|counterexample/i.test(serverJs) && /never\s+refuse/i.test(serverJs),
+      'server.js system prompt must explicitly instruct counterexample/flaw refutation instead of refusing false-theorem prompts like "Prove every prime is odd"');
+  });
+
+  await check('TEST-B7a: #23 Clean integer/rational roots in root_solver.py ("2, 3", NOT "2.00000000, 3.00000000")', async () => {
+    const res23 = await rootSolver.solveEquationRoots('x^2 - 5*x + 6 = 0', { variable: 'x' });
+    assert.strictEqual(res23.status, 'VERIFIED');
+    assert.strictEqual(res23.exactResult, '2, 3', `Expected clean "2, 3", got ${JSON.stringify(res23.exactResult)}`);
+    assert(!String(res23.exactResult).includes('00000000'), `Floating-point tail leaked: ${res23.exactResult}`);
+    assert(res23.latexResult && res23.latexResult.includes('x = 2') && res23.latexResult.includes('x = 3'),
+      `Expected clean latexResult, got ${JSON.stringify(res23.latexResult)}`);
+  });
+
+  await check('TEST-B7b: #27 "Evaluate 6/2(1+2)" preserves grouping without stacked ⁶⁄₂ collapse & flags AMBIGUOUS_DIVISION_BINDING', async () => {
+    const formatted27 = clientMathEngine.autoFormatMathText('Evaluate 6/2(1+2)');
+    assert(!formatted27.includes('⁄'), `autoFormatMathText collapsed 6/2(1+2) into stacked fraction: ${formatted27}`);
+    assert(formatted27.includes('6/2(1+2)'), `Expected literal 6/2(1+2) preserved, got: ${formatted27}`);
+
+    const amb27 = inputAmbiguityDetector.detectInputAmbiguity('Evaluate 6/2(1+2)');
+    assert.strictEqual(amb27.hasAmbiguity, true, `Expected ambiguity detected for 6/2(1+2), got ${JSON.stringify(amb27)}`);
+    assert.strictEqual(amb27.ambiguityType, inputAmbiguityDetector.AMBIGUITY_TYPES.AMBIGUOUS_DIVISION_BINDING);
+    assert(amb27.clarificationMessage.includes('9') && amb27.clarificationMessage.includes('1'),
+      `Clarification message should explain both 9 and 1 interpretations: ${amb27.clarificationMessage}`);
+  });
+
+  // ====================================================================
+  // REQ #4 — ALL 8 PHASE-1 MULTI-TURN TESTS + FOLLOW-UPS (TEST-MT-8)
+  // ====================================================================
+
+  await check('TEST-MT-8: All 8 Phase-1 trick-math problems + #04 Try Another Method + #05 \\√(3) & "ok whats the first step?" sequentially', async () => {
+    const turns = [
+      { prompt: 'Simplify \\(\\sqrt{x^2}\\) for all real \\(x\\).', ideal: 'For all real $x$, $$\\sqrt{x^2} = |x|$$ $$\\boxed{|x|}$$' },
+      { prompt: 'Solve \\(\\frac{x^2-9}{x-3}=6\\).', ideal: 'Since $x \\neq 3$, factoring gives $x + 3 = 6 \\implies x = 3$, which is excluded. $$\\boxed{\\text{No solution}}$$' },
+      { prompt: 'Solve \\(\\sqrt{2x+3}=x\\).', ideal: 'With $x \\ge 0$, squaring gives $2x + 3 = x^2 \\implies (x-3)(x+1) = 0$. Reject $x = -1$. $$\\boxed{x = 3}$$' },
+      { prompt: 'Solve \\(\\ln(x-2)+\\ln(x+2)=\\ln 5\\).', ideal: 'Domain $x > 2$. Combining logs gives $x^2 - 4 = 5 \\implies x = 3$. $$\\boxed{x = 3}$$' },
+      { prompt: 'Try another method', isFollowUp: true, ideal: 'We can exponentiate both sides directly: $e^{\\ln(x-2) + \\ln(x+2)} = e^{\\ln 5}$, giving $(x-2)(x+2) = 5 \\implies x^2 = 9$, and with $x > 2$, $$\\boxed{x = 3}$$' },
+      { prompt: 'Solve \\(\\sin(2x)=\\√(3)/2\\) on \\([0,2\\pi)\\).', ideal: 'Since $2x \\in [0, 4\\pi)$, $2x = \\frac{\\pi}{3}, \\frac{2\\pi}{3}, \\frac{7\\pi}{3}, \\frac{8\\pi}{3}$, so $$\\boxed{x = \\frac{\\pi}{6},\\; \\frac{\\pi}{3},\\; \\frac{7\\pi}{6},\\; \\frac{4\\pi}{3}}$$' },
+      { prompt: 'ok whats the first step?', isFollowUp: true, ideal: 'First, identify the range for the inner angle $2x$: since $0 \\le x < 2\\pi$, we have $0 \\le 2x < 4\\pi$.' },
+      { prompt: 'Solve \\(|2x-3|=x+1\\).', ideal: 'Case 1: $2x - 3 = x + 1 \\implies x = 4$. Case 2: $2x - 3 = -(x + 1) \\implies x = \\frac{2}{3}$. $$\\boxed{x = \\frac{2}{3},\\; x = 4}$$' },
+      { prompt: 'Evaluate \\(\\lim_{x\\to0}\\frac{\\sqrt{1+3x}-1}{x}\\).', ideal: 'Rationalizing: $$\\lim_{x\\to 0}\\frac{\\sqrt{1+3x}-1}{x} = \\lim_{x\\to 0}\\frac{3}{\\sqrt{1+3x}+1} = \\frac{3}{2}$$ $$\\boxed{\\frac{3}{2}}$$' },
+      { prompt: 'Differentiate \\(f(x)=x^x\\), for \\(x>0\\).', ideal: 'Using logarithmic differentiation, $$f\'(x) = x^x(\\ln x + 1)$$ $$\\boxed{x^x(\\ln x + 1)}$$' }
+    ];
+
+    const history = [
+      { role: 'user', content: 'Triangle: A = 40°, b = 7, c = 10. Solve using the Law of Sines.' },
+      { role: 'assistant', content: 'Use Law of Cosines first because this is SAS.' }
+    ];
+
+    for (let i = 0; i < turns.length; i++) {
+      const t = turns[i];
+      history.push({ role: 'user', content: t.prompt });
+      const state = contextManager.extractActiveProblemState(history);
+      assert(!state.active?.problemModel, `Turn ${i + 1} (${t.prompt}) inherited zombie SAS ProblemModel`);
+
+      const effPrompt = contextManager.buildEffectivePrompt(history);
+      if (!t.isFollowUp) {
+        const audit = await verifyResponseClaims(t.ideal, effPrompt);
+        assert.strictEqual(audit.invalidClaims.length, 0, `Turn ${i + 1} (${t.prompt}) false invalid claims: ${JSON.stringify(audit.invalidClaims)}`);
+        assert.strictEqual(audit.internalContradictions.length, 0, `Turn ${i + 1} contradictions`);
+      } else {
+        const audit = await verifyResponseClaims(t.ideal, effPrompt);
+        assert.strictEqual(audit.invalidClaims.length, 0, `Follow-up Turn ${i + 1} (${t.prompt}) false invalid claims: ${JSON.stringify(audit.invalidClaims)}`);
+      }
+      history.push({ role: 'assistant', content: t.ideal });
+    }
+  });
+
+  // ====================================================================
+  // REQ #5 — SESSION ISOLATION & 12-WAY CONCURRENCY (TEST-CONC-1)
+  // ====================================================================
+
+  await check('TEST-CONC-1: 12-way interleaved Promise.all concurrency test (zero cross-request state bleed)', async () => {
+    const tasks = [
+      // 1. SAS Triangle contextManager isolation
+      Promise.resolve().then(() => {
+        const s = contextManager.extractActiveProblemState([
+          { role: 'user', content: 'Triangle: A = 40°, b = 7, c = 10. Solve using the Law of Sines.' }
+        ]);
+        assert.strictEqual(s.active?.problemModel?.configuration, 'SAS');
+        return 'ok-1';
+      }),
+      // 2. AAA Triangle isolation (must never bleed from #1)
+      Promise.resolve().then(() => {
+        const s = contextManager.extractActiveProblemState([
+          { role: 'user', content: 'A triangle has three angles of 60°. Determine its side lengths.' }
+        ]);
+        assert.strictEqual(s.active?.problemModel?.configuration, 'AAA');
+        return 'ok-2';
+      }),
+      // 3. Impossible angle sum 190°
+      Promise.resolve().then(() => {
+        const m = problemModeler.buildProblemModel('Triangle angles are 60°, 60°, 70°. Find the third angle.');
+        assert.strictEqual(m?.solvability?.status, 'IMPOSSIBLE_ANGLE_SUM');
+        return 'ok-3';
+      }),
+      // 4. Limit 3/2 via calculusEngine
+      calculusEngine.limit('(sqrt(1 + 3*x) - 1)/x', { variable: 'x', target: '0' }).then(r => {
+        assert.strictEqual(r.status, 'VERIFIED');
+        assert.strictEqual(String(r.exactResult), '3/2');
+        return 'ok-4';
+      }),
+      // 5. Derivative x^x via calculusEngine
+      calculusEngine.differentiate('x^x', { variable: 'x' }).then(r => {
+        assert.strictEqual(r.status, 'VERIFIED');
+        assert(r.latexResult.includes('\\ln') && !r.latexResult.includes('\\log'));
+        return 'ok-5';
+      }),
+      // 6. Indefinite integral 1/x via calculusEngine
+      calculusEngine.integrate('1/x', { isDefinite: false, variable: 'x' }).then(r => {
+        assert.strictEqual(r.status, 'VERIFIED');
+        assert(/\\ln\s*(?:\\left)?\|\s*x\s*(?:\\right)?\|\s*\+\s*C/.test(r.latexResult));
+        return 'ok-6';
+      }),
+      // 7. Improper real-line integral 1/x via specialistAssist
+      specialistAssist.evaluateSpecialistAssist('Integrate 1/x over the entire real line.', []).then(r => {
+        assert(r && r.matched && (r.outcomeCategory === 'DIVERGENT_INTEGRAL' || r.result?.error === 'DIVERGENT_INTEGRAL' || r.result?.error === 'NON_CONVERGENT_INTEGRAL'));
+        return 'ok-7';
+      }),
+      // 8. Quadratic roots x^2 - 5x + 6 = 0 via rootSolver
+      rootSolver.solveEquationRoots('x^2 - 5*x + 6 = 0', { variable: 'x' }).then(r => {
+        assert.strictEqual(r.status, 'VERIFIED');
+        assert.strictEqual(r.exactResult, '2, 3');
+        return 'ok-8';
+      }),
+      // 9. Trig interval roots sin(2x)=sqrt(3)/2 on [0, 2pi) via rootSolver
+      rootSolver.solveEquationRoots('sin(2*x) = sqrt(3)/2', { variable: 'x', interval: '[0, 2*pi)' }).then(r => {
+        assert.strictEqual(r.status, 'VERIFIED');
+        assert.strictEqual((r.symbolic_roots || []).length, 4);
+        return 'ok-9';
+      }),
+      // 10. Excluded pole (x^2-9)/(x-3)=6 via rootSolver
+      rootSolver.solveEquationRoots('(x^2 - 9)/(x - 3) = 6', { variable: 'x' }).then(r => {
+        assert.strictEqual(r.status, 'VERIFIED');
+        assert.strictEqual(r.exactResult, 'NO_REAL_SOLUTION');
+        return 'ok-10';
+      }),
+      // 11. Verifier claim check on |2x-3|=x+1
+      verifyResponseClaims('Case 1 gives $x = 4$, Case 2 gives $x = \\frac{2}{3}$. $$\\boxed{x = \\frac{2}{3},\\; x = 4}$$', 'Solve |2x-3|=x+1.').then(a => {
+        assert.strictEqual(a.invalidClaims.length, 0);
+        return 'ok-11';
+      }),
+      // 12. Verifier claim check on sqrt(2x+3)=x (catching extraneous -1 if proposed!)
+      verifyResponseClaims('The solutions are $x = 3$ and $x = -1$. $$\\boxed{x = 3, -1}$$', 'Solve \\sqrt{2x+3}=x.').then(a => {
+        assert(a.invalidClaims.length > 0, 'Extraneous root x = -1 MUST be caught under concurrency');
+        return 'ok-12';
+      })
+    ];
+
+    const results = await Promise.all(tasks);
+    assert.strictEqual(results.length, 12);
+    for (let i = 0; i < 12; i++) {
+      assert.strictEqual(results[i], `ok-${i + 1}`);
+    }
+  });
+
+  // Cleanup daemons cleanly
+  try { closeVerifierDaemon(); } catch (_) {}
+  try { calculusEngine.closeCalculusDaemon(); } catch (_) {}
+  try { rootSolver.closeRootDaemon(); } catch (_) {}
+
+  console.log('\n======================================================================');
+  console.log(`SUMMARY: ${passed} passed, ${failed} failed (total ${passed + failed})`);
+  console.log('======================================================================');
+  process.exit(failed > 0 ? 1 : 0);
+})();

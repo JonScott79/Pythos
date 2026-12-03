@@ -75,6 +75,8 @@ function normalizeUnicodeSuperscriptsForSolver(text) {
   if (typeof text !== 'string') return '';
   return text
     .replace(/\u2212/g, '-')
+    .replace(/\\√/g, '√')
+    .replace(/\\∛/g, '∛')
     .replace(/([⁰¹²³⁴⁵⁶⁷⁸⁹]+\u2044[₀₁₂₃₄₅₆₇₈₉]+)|\^?([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿⁱˣʸ]+)/g, (full, frac, run) => {
       if (frac) return frac;
       let decoded = '';
@@ -129,17 +131,76 @@ function extractSpecialistTask(userText) {
     }
   }
 
-  // 2. Symbolic Derivative (with optional evaluation point 'at x = 2' or domain restriction 'for x > 0')
-  // e.g. "derivative of sin(x^2)", "differentiate x^3 - 4x", "Differentiate \(f(x)=x^x\), for \(x>0\)."
+  // 1b. Limits (Two-sided, one-sided, and infinite limits)
+  // e.g. "Evaluate \(\lim_{x\to 0}\frac{\sqrt{1+3x}-1}{x}\)", "limit as x -> 0 of sin(x)/x"
   const calcClean = clean
     .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
     .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
     .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
     .replace(/\$([^$]+)\$/g, '$1')
     .trim();
+
+  const limitLatexMatch = calcClean.match(/\\lim\s*_\s*\{?\s*([a-zA-Z])\s*(?:\\to|->|→)\s*([^}\s]+)\s*\}?\s*(.+?)(?:[.,;?!]*$)/i);
+  const limitProseMatch = !limitLatexMatch && calcClean.match(/\blim(?:it)?\s+(?:of\s+)?(.+?)\s+as\s+([a-zA-Z])\s*(?:\\to|->|→|approaches)\s*([^\s.,;?!]+)/i);
+  const limitAsFirstMatch = !limitLatexMatch && !limitProseMatch && calcClean.match(/\blim(?:it)?\s+as\s+([a-zA-Z])\s*(?:\\to|->|→|approaches)\s*([^\s.,;?!]+)\s+(?:of\s+)?(.+?)(?:[.,;?!]*$)/i);
+
+  if (limitLatexMatch || limitProseMatch || limitAsFirstMatch) {
+    let varName, rawTarget, rawExpr;
+    if (limitLatexMatch) {
+      varName = limitLatexMatch[1];
+      rawTarget = limitLatexMatch[2];
+      rawExpr = limitLatexMatch[3];
+    } else if (limitProseMatch) {
+      rawExpr = limitProseMatch[1];
+      varName = limitProseMatch[2];
+      rawTarget = limitProseMatch[3];
+    } else {
+      varName = limitAsFirstMatch[1];
+      rawTarget = limitAsFirstMatch[2];
+      rawExpr = limitAsFirstMatch[3];
+    }
+    let direction = '+-';
+    let targetStr = String(rawTarget || '').trim();
+    if (/\^\s*\{?\s*\+\s*\}?$/.test(targetStr) || /\+$/.test(targetStr)) {
+      direction = '+';
+      targetStr = targetStr.replace(/\^\s*\{?\s*\+\s*\}?$|\+$/, '').trim();
+    } else if (/\^\s*\{?\s*-\s*\}?$/.test(targetStr) || /(?<=\d|\w)-$/.test(targetStr)) {
+      direction = '-';
+      targetStr = targetStr.replace(/\^\s*\{?\s*-\s*\}?$|-$|/, '').trim();
+    }
+    targetStr = targetStr
+      .replace(/-\\infty|-∞|-inf(?:inity)?/i, '-oo')
+      .replace(/\\infty|∞|\binf(?:inity)?\b/i, 'oo');
+    const exprClean = String(rawExpr || '')
+      .replace(/^(?:of\s+|is\s+)/i, '')
+      .replace(/,?\s*\b(?:using|by|via|with|for|where)\b.*$/i, '')
+      .replace(/[.,;?!]+$/g, '')
+      .trim();
+    if (exprClean && !exprClean.includes('=') && targetStr) {
+      return {
+        domain: 'calculus',
+        operation: 'LIMIT',
+        expression: exprClean,
+        variable: varName,
+        target: targetStr,
+        direction
+      };
+    }
+  }
+
+  // 2. Symbolic Derivative (with optional evaluation point 'at x = 2' or domain restriction 'for x > 0')
+  // e.g. "derivative of sin(x^2)", "differentiate x^3 - 4x", "Differentiate \(f(x)=x^x\), for \(x>0\)."
+  // Guard: Never trigger mechanical DIFFERENTIATION on subordinate premise / proof clauses
+  // (e.g. "Since derivative of e^x is e^x, its integral must also be e^x. Prove this.")
+  const isSubordinatePremiseClause =
+    /^(?:since|because|given\s+that|if|assuming|suppose|when)\b[\s\S]*\bderiv[ai]tive\b/i.test(calcClean) ||
+    /\b(?:prove\s+this|explain\s+why|is\s+this\s+true|confirm\s+my\s+answer|its\s+integral\s+must)\b/i.test(calcClean);
+
   const isSecondDeriv = /\b(?:second\s+deriv[ai]tive|d\^2\/d[a-zA-Z]\^2|f''\([a-zA-Z]\))\b/i.test(calcClean);
-  const derivMatch = calcClean.match(/(?:differen[tc]iate(?!\s+between\b)|deriv[ai]tive\s+of|find\s+the\s+deriv[ai]tive\s+of|calculate\s+the\s+deriv[ai]tive\s+of|compute\s+the\s+deriv[ai]tive\s+of|d\/d[a-zA-Z]|dy\/d[a-zA-Z])\s*:?\s*(?:[fgh]\s*\(\s*[a-zA-Z]\s*\)\s*=\s*|y\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i) ||
-                     calcClean.match(/(?:d\^2\/d[a-zA-Z]\^2|second\s+deriv[ai]tive\s+of)\s+([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i);
+  const derivMatch = !isSubordinatePremiseClause && (
+    calcClean.match(/(?:differen[tc]iate(?!\s+between\b)|deriv[ai]tive\s+of|find\s+the\s+deriv[ai]tive\s+of|calculate\s+the\s+deriv[ai]tive\s+of|compute\s+the\s+deriv[ai]tive\s+of|d\/d[a-zA-Z]|dy\/d[a-zA-Z])\s*:?\s*(?:[fgh]\s*\(\s*[a-zA-Z]\s*\)\s*=\s*|y\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i) ||
+    calcClean.match(/(?:d\^2\/d[a-zA-Z]\^2|second\s+deriv[ai]tive\s+of)\s+([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i)
+  );
   if (derivMatch) {
     const wrtMatch = calcClean.match(/\bwith\s+respect\s+to\s+([a-zA-Z])\b/i) || calcClean.match(/\bd(?:\^2)?\/d([a-zA-Z])(?:\^2)?\b/i);
     const evalPointMatch = calcClean.match(/\bat\s+(?:[a-zA-Z]\s*=\s*)?([-+]?\d+(?:\.\d+)?)\b/i);
@@ -175,9 +236,37 @@ function extractSpecialistTask(userText) {
     }
   }
 
-  // 3. Integrals (Indefinite and Definite)
-  // e.g. "integrate 3x^2", "integral of sin(x) from 0 to pi", "Integrate 3t^2 from 0 to 2", "Integrate 3t^2 from 0 to 2 dt"
-  const definiteMatch = clean.match(/(?:integral\s+of|integrate)\s+(?:[fgh]\([a-zA-Z]\)\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+?)\s+from\s+([-\d.]+|\bpi\b|\binf(?:inity)?\b|\\infty)\s+to\s+([-\d.]+|\bpi\b|\binf(?:inity)?\b|\\infty)/i);
+  // 3. Integrals (Indefinite and Definite, including full real-line improper integrals)
+  // e.g. "integrate 3x^2", "integral of sin(x) from 0 to pi", "Integrate 1/x over the entire real line"
+  const realLineIntMatch = calcClean.match(/(?:integral\s+of|integrate)\s+(?:[fgh]\([a-zA-Z]\)\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+?)\s+(?:over|on|across)\s+(?:the\s+(?:entire\s+|whole\s+)?real\s+line|all\s+real\s+numbers|\(\s*(?:-\\infty|-∞|-inf(?:inity)?|-oo)\s*,\s*(?:\+?\\infty|\+?∞|\+?inf(?:inity)?|\+?oo)\s*\)|\\mathbb\{R\}|ℝ|\bR\b)/i);
+  if (realLineIntMatch) {
+    const wrtMatch = calcClean.match(/\bwith\s+respect\s+to\s+([a-zA-Z])\b/i) ||
+                     realLineIntMatch[1].match(/(?:\s|\\,|\*)+d([a-zA-Z])$/i);
+    const expr = realLineIntMatch[1]
+      .replace(/\s*\bwith\s+respect\s+to\s+[a-zA-Z]\b.*$/i, '')
+      .replace(/(?:\s|\\,|\*)+d[a-zA-Z]$/i, '')
+      .replace(/[$?]/g, '')
+      .trim();
+    let varName = wrtMatch ? wrtMatch[1] : 'x';
+    if (!wrtMatch) {
+      const cleanedVars = expr.replace(/\b(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|ln|log10|log2|log|exp|sqrt|cbrt|pi|e|frac)\b/gi, '');
+      const varTokens = [...new Set((cleanedVars.match(/[a-zA-Z]/g) || []))];
+      if (varTokens.length === 1) varName = varTokens[0];
+    }
+    if (expr.length > 0) {
+      return {
+        domain: 'calculus',
+        operation: 'INTEGRATION',
+        expression: expr,
+        isDefinite: true,
+        lowerLimit: '-oo',
+        upperLimit: 'oo',
+        variable: varName
+      };
+    }
+  }
+
+  const definiteMatch = calcClean.match(/(?:integral\s+of|integrate)\s+(?:[fgh]\([a-zA-Z]\)\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+?)\s+from\s+([-\d.]+|-?\\infty|-?∞|-?\binf(?:inity)?\b|-?oo|\bpi\b)\s+to\s+([-\d.]+|\+?\\infty|\+?∞|\+?\binf(?:inity)?\b|\+?oo|\bpi\b)/i);
   if (definiteMatch) {
     const wrtMatch = clean.match(/\bwith\s+respect\s+to\s+([a-zA-Z])\b/i) ||
                      definiteMatch[1].match(/(?:\s|\\,|\*)+d([a-zA-Z])$/i) ||
@@ -209,7 +298,7 @@ function extractSpecialistTask(userText) {
     }
   }
 
-  const indefiniteMatch = clean.match(/(?:integrate|integral\s+of|antiderivative\s+of|find\s+the\s+(?:indefinite\s+)?integral\s+of)\s+(?:[fgh]\([a-zA-Z]\)\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i);
+  const indefiniteMatch = !isSubordinatePremiseClause && calcClean.match(/(?:integrate|integral\s+of|antiderivative\s+of|find\s+the\s+(?:indefinite\s+)?integral\s+of)\s+(?:[fgh]\([a-zA-Z]\)\s*=\s*)?([$a-zA-Z0-9.+\-*\/^()_\s\\{}]+)/i);
   if (indefiniteMatch) {
     const wrtMatch = clean.match(/\bwith\s+respect\s+to\s+([a-zA-Z])\b/i) || indefiniteMatch[1].match(/(?:\s|\\,|\*)+d([a-zA-Z])$/i);
     const expr = indefiniteMatch[1]
@@ -478,7 +567,10 @@ function normalizeEquationForRootSolver(rawEq) {
   s = s.replace(/^\\\(|\\\)$|^\\\[|\\\]$|^\$\$?|\$\$?$/g, '').trim();
   s = s.replace(/\\left|\\right/g, '');
   s = s.replace(/\\boxed\{([^}]*)\}/g, '$1');
-  // Replace LaTeX fractions \frac{a}{b} -> ((a)/(b)) and radicals \sqrt{a} -> sqrt(a)
+  // Replace LaTeX fractions \frac{a}{b} -> ((a)/(b)) and radicals \sqrt{a} / √(a) -> sqrt(a)
+  s = s.replace(/\\√/g, '√').replace(/\\∛/g, '∛');
+  s = s.replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)');
+  s = s.replace(/√\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
   s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
   s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
   s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
@@ -564,6 +656,14 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
   if (!task) return null;
 
   if (task.domain === 'calculus') {
+    if (task.operation === 'LIMIT') {
+      return await calculusEngine.limit(task.expression, {
+        variable: task.variable,
+        target: task.target,
+        direction: task.direction || '+-',
+        timeoutMs
+      });
+    }
     if (task.operation === 'TANGENT_LINE') {
       return await calculusEngine.tangentLine(task.expression, { point: task.point, variable: task.variable, timeoutMs });
     }
@@ -703,8 +803,8 @@ function classifySpecialistOutcome(task, result) {
     };
   }
 
-  // 4. Divergent definite integral
-  if (result.error === 'DIVERGENT_INTEGRAL') {
+  // 4. Divergent / non-convergent definite integral
+  if (result.error === 'DIVERGENT_INTEGRAL' || result.error === 'NON_CONVERGENT_INTEGRAL') {
     return {
       outcomeCategory: SPECIALIST_OUTCOMES.DIVERGENT_INTEGRAL,
       isDomainViolation: true,

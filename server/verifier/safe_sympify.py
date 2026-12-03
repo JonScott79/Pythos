@@ -221,6 +221,7 @@ def validate_math_expression(expr_str: str) -> str:
     """
     if not isinstance(expr_str, str):
         raise UnsafeMathExpressionError("Expression must be a string")
+    expr_str = expr_str.strip()
     if len(expr_str) > MAX_EXPR_LENGTH:
         raise UnsafeMathExpressionError(f"Expression length exceeds {MAX_EXPR_LENGTH} chars")
 

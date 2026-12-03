@@ -1899,6 +1899,22 @@ async function auditProposedShortcutAsync({ userText = '', activeProblemState = 
  * Builds progressive, verification-preserving instructions when UI Tutor Mode is enabled.
  * Normal Mode (tutorMode !== true) receives empty string (unchanged baseline behavior).
  */
+function buildNormalModeDirective({ tutorMode = false, userText = '', studentIntent = null } = {}) {
+  if (tutorMode) return '';
+  const clean = typeof userText === 'string' ? userText.trim() : '';
+  const explicitHintOrIndependent =
+    studentIntent?.intent === INTENTS.HINT_REQUEST ||
+    studentIntent?.intent === INTENTS.INDEPENDENT_WORK_REQUEST ||
+    /\b(?:just\s+a\s+hint|give\s+me\s+a\s+hint|don'?t\s+(?:tell|give|spoil)\s+me\s+the\s+answer|let\s+me\s+try)\b/i.test(clean);
+  if (explicitHintOrIndependent) return '';
+  return [
+    '\n\n[NORMAL MODE: COMPLETE SOLUTION DIRECTIVE]',
+    '1. Deliver the complete, self-contained step-by-step calculation and final answer in this turn.',
+    '2. Do not stop mid-calculation or ask the student to compute intermediate arithmetic or probabilities.',
+    '3. Conclude with the clear final result (and proper units where applicable).'
+  ].join('\n');
+}
+
 function buildTutorModeDirective({ tutorMode = false, userText = '', messages = [], studentIntent = null, studentEvaluation = null } = {}) {
   if (!tutorMode) return '';
 
@@ -2074,6 +2090,7 @@ module.exports = {
   MASTERY_LEVELS,
   SHORTCUT_STATUS,
   resolveStudentAgencyMode,
+  buildNormalModeDirective,
   buildTutorModeDirective,
   auditStudentChallenge,
   formatChallengeResolutionContext,

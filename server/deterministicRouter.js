@@ -2950,6 +2950,49 @@ function analyzeDeterministicIntent(userText, conversationHistory = []) {
     }
   }
 
+  // Constant speed distance: d = v * t (tolerates distractor mass such as "A 10 kg object travels at 30 m/s for 5 seconds. How far?")
+  const asksDistance = /\b(?:how\s+far|distance(?:\s+(?:traveled|travelled|covered))?|displacement)\b/i.test(clean);
+  const hasAccelMention = /\baccelerat(?:ing|ion|es?)\b|m\/s\^?2|m\/s²/i.test(clean);
+  if (asksDistance && !hasAccelMention) {
+    const speedMatch = clean.match(/([\d.]+)\s*(m\/s|meters?\s+per\s+second|km\/h|kilometers?\s+per\s+hour|mph|miles?\s+per\s+hour|ft\/s|feet\s+per\s+second)\b/i);
+    const timeMatch = clean.match(/(?:for|in|over|during)\s+([\d.]+)\s*(seconds?|secs?|s\b|hours?|hrs?|h\b|minutes?|mins?)/i);
+    if (speedMatch && timeMatch) {
+      const vVal = parseFloat(speedMatch[1]);
+      const vUnitRaw = speedMatch[2].toLowerCase();
+      const tVal = parseFloat(timeMatch[1]);
+      const tUnitRaw = timeMatch[2].toLowerCase();
+      let distUnit = null;
+      let tScale = 1;
+      if (/^m\/s|meter/.test(vUnitRaw) && /^s/.test(tUnitRaw)) {
+        distUnit = 'meters';
+      } else if (/^m\/s|meter/.test(vUnitRaw) && /^min/.test(tUnitRaw)) {
+        distUnit = 'meters'; tScale = 60;
+      } else if (/^km\/h|kilometer/.test(vUnitRaw) && /^h/.test(tUnitRaw)) {
+        distUnit = 'km';
+      } else if (/^mph|mile/.test(vUnitRaw) && /^h/.test(tUnitRaw)) {
+        distUnit = 'miles';
+      } else if (/^ft\/s|feet/.test(vUnitRaw) && /^s/.test(tUnitRaw)) {
+        distUnit = 'feet';
+      }
+      if (distUnit && Number.isFinite(vVal) && Number.isFinite(tVal) && vVal >= 0 && tVal >= 0) {
+        const dVal = Math.round((vVal * tVal * tScale) * 1e6) / 1e6;
+        const massMatch = clean.match(/([\d.]+)\s*(kg|kilograms?|g|grams?|lb|lbs|pounds?)\b/i);
+        return {
+          type: 'PHYSICS_DISTANCE',
+          v: vVal,
+          t: tVal,
+          vUnit: speedMatch[2],
+          tUnit: timeMatch[2],
+          distUnit,
+          distractorMass: massMatch ? `${massMatch[1]} ${massMatch[2]}` : null,
+          result: dVal,
+          solution: dVal,
+          formatted: `${dVal} ${distUnit}`
+        };
+      }
+    }
+  }
+
   // 3i. Percentage of Value (e.g. "Calculate 20% of 320", "Determine 40% of 198")
   const pctOfMatch = clean.match(/^(?:(?:(?:please|kindly)\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?(?:help\s+(?:me\s+)?(?:to\s+)?)?(?:what\s+(?:is|would\s+be)|calculate|compute|evaluate|determine|solve(?:\s+for)?|find|simplify|work\s+out|give\s+me|how\s+much\s+is|is)(?:\s+(?:the\s+)?(?:result|value|answer|evaluation|solution)(?:\s+(?:of|to|for))?)?[:\s]+)?([\d.]+)%\s+of\s+([\d.]+)/i);
   if (pctOfMatch) {
@@ -3619,6 +3662,13 @@ If you ever want a tool that isn't here yet, just hit the **🚩 Report** button
 
   if (intent.type === 'PHYSICS_VELOCITY') {
     return `✅ Velocity calculation:\n\nUsing $v = \\frac{d}{t}$ (m/s):\n\n$$\n\\frac{${intent.d}}{${intent.t}} = ${intent.result}\n$$\n\n**Result:** ${intent.formatted}\n\n\\boxed{${intent.result}}`;
+  }
+
+  if (intent.type === 'PHYSICS_DISTANCE') {
+    const massNote = intent.distractorMass
+      ? `\n\n*(Note: The mass of ${intent.distractorMass} does not affect distance traveled at constant velocity.)*`
+      : '';
+    return `✅ Distance calculation:\n\nUsing $d = v \\cdot t$:\n\n$$\nd = (${intent.v}\\text{ ${intent.vUnit}}) \\times (${intent.t}\\text{ ${intent.tUnit}}) = ${intent.result}\\text{ ${intent.distUnit}}\n$${massNote}\n\n**Result:** ${intent.formatted}\n\n$$\\boxed{${intent.result}\\text{ ${intent.distUnit}}}$$`;
   }
 
   if (intent.type === 'COTERMINAL_ANGLE') {

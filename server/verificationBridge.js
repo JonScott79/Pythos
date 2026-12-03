@@ -229,6 +229,8 @@ function parseSolutionNumbers(rawStr) {
     for (const expItem of expandedItems) {
       try {
         let norm = replaceLatexRadicalsAndFractions(expItem)
+          .replace(/\\√/g, '√')
+          .replace(/\\∛/g, '∛')
           .replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)')
           .replace(/√\s*(\d+(?:\.\d+)?)/g, 'sqrt($1)')
           .replace(/\bsqrt\s*\(/gi, 'sqrt(')
@@ -1286,6 +1288,8 @@ function extractClaims(text, userPrompt = '') {
       '⁺': '+', '⁻': '-', '⁽': '(', '⁾': ')'
     };
     let s = String(rawSide || '')
+      .replace(/\\√/g, '√')
+      .replace(/\\∛/g, '∛')
       .replace(/([⁰¹²³⁴⁵⁶⁷⁸⁹]+\u2044[₀₁₂₃₄₅₆₇₈₉]+)|\^?([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾]+)/g, (full, frac, run) => {
         if (frac) return frac;
         const decoded = [...run].map(c => superMap[c] || c).join('');
@@ -1511,7 +1515,7 @@ function extractClaims(text, userPrompt = '') {
     if (/[<>]/.test(rawEq)) continue; // Inequalities (<=, >=) are not algebraic equations
     if (/\b(?:with|where|given|for)\s+[a-zA-Z0-9_]+\s*=/i.test(rawEq)) continue;
     if (/\b(?:determinant|cramer|matrix|D_[a-zA-Z]|D\s*=)/i.test(rawEq)) continue;
-    if (/\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal)\b/i.test(rawEq) || /\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal)\b/i.test(eqVarMatch[0])) continue;
+    if (/\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal|reject(?:ed|ing)?|exclud(?:ed|ing)?|discard(?:ed|ing)?|extraneous|not\s+allowed)\b/i.test(rawEq) || /\b(?:no\s+real|no\s+solution|there\s+is\s+no|impossible|undefined|not\s+equal|reject(?:ed|ing)?|exclud(?:ed|ing)?|discard(?:ed|ing)?|extraneous|not\s+allowed)\b/i.test(eqVarMatch[0])) continue;
     // Also guard Pattern 5b against harvesting rejected candidates from prose like "Setting x + 3 = 6 gives x = 3. However, x = 3 is excluded..."
     const afterEqVar = text.slice(eqVarMatch.index + eqVarMatch[0].length, eqVarMatch.index + eqVarMatch[0].length + 140);
     if (/\b(?:however|but)\b[^.\n]{0,80}\b(?:excluded|extraneous|rejected|invalid|undefined|denominator\s+(?:is\s+)?zero|no\s+(?:real\s+)?solution)\b/i.test(afterEqVar) ||

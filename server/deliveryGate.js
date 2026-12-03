@@ -1,0 +1,167 @@
+/**
+ * server/deliveryGate.js
+ *
+ * Authoritative 4-State Trust Delivery Gate & Verified-Before-Reveal Streaming Policy.
+ *
+ * Four Transparent Trust States:
+ *   1. VERIFIED            — All extracted mathematical claims independently confirmed.
+ *   2. PARTIALLY_VERIFIED  — Some claims confirmed, others outside CAS scope, 0 disproven, valid prompt fidelity.
+ *   3. UNVERIFIED          — 0 disproven, 0 contradictions, valid prompt fidelity, complete, but outside CAS scope.
+ *   4. WITHHELD            — Hard failure (disproven claim, contradiction, !promptFidelity.valid, incomplete, or malformed)
+ *                            when Truth-First revision and certified synthesis cannot establish a verified answer.
+ *
+ * Non-negotiable Invariant:
+ *   Candidates with !promptFidelity.valid, disproven claims, internal contradictions,
+ *   truncation, or malformed syntax are NEVER revealed as UNVERIFIED or PARTIALLY_VERIFIED.
+ */
+
+function classifyDeliveryGateOutcome({
+  uncorrectedInvalidClaims = [],
+  internalContradictions = [],
+  promptFidelity = { valid: true },
+  isCandidateIncomplete = false,
+  preDeliveryFormattingAnomaly = { isWeird: false },
+  claims = [],
+  verifiedClaimCount = 0,
+  unknownClaimCount = 0,
+  isConceptualSimLabPrompt = false,
+  hasMathContent = false,
+  isTutorHintTurn = false
+} = {}) {
+  const invalidCount = Array.isArray(uncorrectedInvalidClaims) ? uncorrectedInvalidClaims.length : 0;
+  const contradictionCount = Array.isArray(internalContradictions) ? internalContradictions.length : 0;
+  const fidelityValid = promptFidelity ? promptFidelity.valid !== false : true;
+  const isMalformed = Boolean(preDeliveryFormattingAnomaly && preDeliveryFormattingAnomaly.isWeird);
+
+  // Strict Hard-Failure Gate: NEVER leak disproven, contradictory, off-prompt (!promptFidelity.valid),
+  // incomplete, or syntactically malformed candidates as UNVERIFIED or PARTIALLY_VERIFIED.
+  const hasHardVerificationFailure =
+    invalidCount > 0 ||
+    contradictionCount > 0 ||
+    Boolean(isCandidateIncomplete) ||
+    !fidelityValid ||
+    isMalformed;
+
+  if (hasHardVerificationFailure) {
+    return {
+      hasHardVerificationFailure: true,
+      shouldWithhold: true,
+      verificationState: 'WITHHELD',
+      logUnverifiedBlindSpot: false,
+      reasons: {
+        invalidCount,
+        contradictionCount,
+        isCandidateIncomplete: Boolean(isCandidateIncomplete),
+        fidelityValid,
+        isMalformed
+      }
+    };
+  }
+
+  const totalClaims = Array.isArray(claims) ? claims.length : 0;
+
+  if (totalClaims > 0 && verifiedClaimCount === totalClaims && unknownClaimCount === 0) {
+    return {
+      hasHardVerificationFailure: false,
+      shouldWithhold: false,
+      verificationState: 'VERIFIED',
+      logUnverifiedBlindSpot: false
+    };
+  }
+
+  if (totalClaims > 0 && verifiedClaimCount > 0 && unknownClaimCount > 0) {
+    return {
+      hasHardVerificationFailure: false,
+      shouldWithhold: false,
+      verificationState: 'PARTIALLY_VERIFIED',
+      logUnverifiedBlindSpot: !isConceptualSimLabPrompt && !isTutorHintTurn
+    };
+  }
+
+  if (totalClaims > 0 && verifiedClaimCount === 0 && unknownClaimCount > 0) {
+    return {
+      hasHardVerificationFailure: false,
+      shouldWithhold: false,
+      verificationState: isConceptualSimLabPrompt ? 'UNVERIFIED_CONCEPTUAL' : 'UNVERIFIED',
+      logUnverifiedBlindSpot: !isConceptualSimLabPrompt && !isTutorHintTurn
+    };
+  }
+
+  // Zero extracted claims: distinguish ordinary conceptual / conversational answers from unchecked math
+  if (hasMathContent && !isConceptualSimLabPrompt && !isTutorHintTurn) {
+    return {
+      hasHardVerificationFailure: false,
+      shouldWithhold: false,
+      verificationState: 'UNVERIFIED',
+      logUnverifiedBlindSpot: true
+    };
+  }
+
+  return {
+    hasHardVerificationFailure: false,
+    shouldWithhold: false,
+    verificationState: 'UNVERIFIED_CONCEPTUAL',
+    logUnverifiedBlindSpot: false
+  };
+}
+
+function buildTrustBannerSpec({
+  verificationState = 'UNVERIFIED_CONCEPTUAL',
+  verifiedClaimCount = 0,
+  unknownClaimCount = 0
+} = {}) {
+  if (verificationState === 'VERIFIED') {
+    return {
+      level: 'VERIFIED',
+      showGreenBadge: true,
+      showAmberBanner: false,
+      title: 'Verified',
+      body: ''
+    };
+  }
+
+  if (verificationState === 'PARTIALLY_VERIFIED') {
+    const stepWord = verifiedClaimCount === 1 ? 'intermediate step' : 'intermediate steps';
+    return {
+      level: 'PARTIALLY_VERIFIED',
+      showGreenBadge: false,
+      showAmberBanner: true,
+      title: 'Partially Verified — Final Answer Unchecked (Double-Check Before Using)',
+      body: `I confirmed ${verifiedClaimCount} ${stepWord}, but couldn't independently verify every remaining step yet—please double-check the final result before using.`
+    };
+  }
+
+  if (verificationState === 'UNVERIFIED') {
+    return {
+      level: 'UNVERIFIED',
+      showGreenBadge: false,
+      showAmberBanner: true,
+      title: 'Unverified — Double-Check Before Using',
+      body: "I worked through this, but my automated checker couldn't independently confirm the result. No errors were detected, though unverified answers can still contain mistakes—please double-check before using."
+    };
+  }
+
+  return {
+    level: verificationState || 'UNVERIFIED_CONCEPTUAL',
+    showGreenBadge: false,
+    showAmberBanner: false,
+    title: '',
+    body: ''
+  };
+}
+
+/**
+ * Verified-Before-Reveal Streaming Policy:
+ * Buffers unverified LLM draft tokens on the server for all math/problem turns
+ * (showing live status stages instead) so disproven drafts never flash on screen
+ * and vanish. Pure greetings/smalltalk may stream directly.
+ */
+function shouldBufferDraftTokens({ isPureGreetingOrSmalltalk = false } = {}) {
+  return !Boolean(isPureGreetingOrSmalltalk);
+}
+
+module.exports = {
+  classifyDeliveryGateOutcome,
+  buildTrustBannerSpec,
+  shouldBufferDraftTokens
+};

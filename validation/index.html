@@ -739,7 +739,7 @@
         Across the latest Pythos v1.8.73 50K Verification &amp; Adversarial Calibration campaign (November 20, 2026), Pythos achieved a 100.00% verification pass rate across 50,000 problems (47,500 verified solutions/handoffs + 2,500 adversarial traps safely withheld), with 5,000 active verification catches and zero incorrect answers delivered (0.000% error rate) in 23.23 seconds total runtime. We publish our complete methodology, calibration fixes, and historical records below.
       </p>
       <p class="hero-desc" style="margin-top: -8px;">
-        <strong>In Plain English:</strong> Before trusting updates in classrooms or homework sessions, we run Pythos through 50,000 test math and science problems across 10 topics—and verify zero wrong answers slip past our math checks.
+        <strong>In Plain English:</strong> Before trusting updates in classrooms or homework sessions, we run Pythos through 50,000 test math and science problems across 10 topics and publish the exact observed results. Benchmarks measure tested conditions rather than guaranteeing perfection on every unseen question—and in live chat, Pythos clearly distinguishes <strong>Verified</strong>, <strong>Partially Verified</strong>, <strong>Unverified</strong>, and <strong>Safely Withheld</strong> answers.
       </p>
 
       <div class="stats-grid">
@@ -771,7 +771,7 @@
       <h2 id="currentValidationHeading">🛡️ Current Validation — Pythos v1.8.73 50K Verification &amp; Adversarial Benchmark</h2>
 
       <div class="meta-bar">
-        <div class="meta-item"><span>Current App Release:</span> <strong>Pythos v1.9.3</strong></div>
+        <div class="meta-item"><span>Current App Release:</span> <strong>Pythos v1.9.4</strong></div>
         <div class="meta-item"><span>Last Validated Engine:</span> <strong>v1.8.73</strong></div>
         <div class="meta-item"><span>Benchmark Date:</span> <strong>November 20, 2026</strong></div>
         <div class="meta-item"><span>Campaign Type:</span> <strong>Full Deterministic, SymPy &amp; Adversarial Gate Stress Benchmark</strong></div>
@@ -1194,37 +1194,37 @@
       </div>
 
       <div class="callout" style="margin-top: 14px;">
-        <strong>Engineering Integrity Notice:</strong> While Pythos achieved zero incorrect delivered answers and zero verification escapes across this 50,000-problem deterministic recovery stress campaign, finite benchmarks do not constitute a mathematical proof of universal correctness across all conceivable future inputs. Pythos is engineered to systematically verify candidate mathematical reasoning and safely withhold answers whenever proof or confidence is incomplete.
+        <strong>Engineering Integrity Notice:</strong> Observed benchmark counts (including zero incorrect delivered answers recorded in the dated v1.8.73 50,000-problem deterministic campaign) are strictly scoped to their tested engines and test suites—they do not promise perpetual 0.00% error rates across all unseen real-world inputs. In live tutoring, Pythos independently checks mathematical claims where supported, clearly flags <strong>Partially Verified</strong> and <strong>Unverified</strong> outputs in amber for student double-checking, and withholds or repairs disproven, contradictory, or off-prompt drafts.
       </div>
     </section>
 
     <!-- EXPLAIN SAFELY WITHHELD -->
     <section class="section-card" aria-labelledby="safelyWithheldHeading">
-      <h2 id="safelyWithheldHeading">🛡️ What does "Safely Withheld" mean?</h2>
+      <h2 id="safelyWithheldHeading">🛡️ What does "Safely Withheld" mean? (4-State Trust Model)</h2>
       <p>
-        Sometimes Pythos cannot establish that an answer is sufficiently reliable to present it as fact. In those cases, Pythos may return UNKNOWN rather than guess.
+        Pythos never presents disproven, contradictory, or off-prompt mathematics as a verified answer. Instead, live responses use a transparent <strong>4-State Trust Model</strong>:
       </p>
       <p>
-        A safely withheld answer is not counted as a correct answer. It is not counted as an incorrect answer either. It means Pythos chose not to deliver an answer that it could not adequately verify.
+        A safely withheld response is neither a guess nor a verified answer—it means Pythos caught a mathematical conflict, prompt mismatch, or malformed expression that could not be repaired automatically, and explained what went wrong. When a response has zero detected errors and valid prompt alignment but falls outside automated checker coverage, Pythos labels it clearly as <strong>Partially Verified</strong> or <strong>Unverified</strong> with an amber warning so students know to double-check before using it.
       </p>
 
       <div class="states-grid">
         <div class="state-box verified">
           <div class="state-title">VERIFIED</div>
-          <div class="state-desc">The answer passed mathematical verification and was delivered to the student.</div>
+          <div class="state-desc">All extracted mathematical claims passed independent automated checks (greatly reducing errors without promising universal perfection).</div>
         </div>
         <div class="state-box withheld">
-          <div class="state-title">SAFELY WITHHELD</div>
-          <div class="state-desc">Pythos could not establish sufficient confidence, so the answer was withheld to prevent hallucination.</div>
+          <div class="state-title">PARTIALLY VERIFIED / UNVERIFIED</div>
+          <div class="state-desc">Zero errors or contradictions detected and prompt-aligned, but one or more steps fell outside automated CAS coverage—shown with an amber double-check banner.</div>
         </div>
         <div class="state-box incorrect">
-          <div class="state-title">INCORRECT</div>
-          <div class="state-desc">The delivered answer was mathematically wrong. (Current benchmark result: 0).</div>
+          <div class="state-title">SAFELY WITHHELD</div>
+          <div class="state-desc">Disproven step, contradiction, prompt mismatch, or malformed syntax that could not be repaired automatically—never revealed raw. (Observed v1.8.73 50K incorrect deliveries: 0).</div>
         </div>
       </div>
 
       <p style="margin-top: 14px; font-weight: 500;">
-        The engineering goal is to systematically increase the <strong>VERIFIED</strong> rate while keeping <strong>INCORRECT</strong> delivered answers at zero.
+        Our engineering goal is to expand independent <strong>VERIFIED</strong> coverage continuously while staying completely honest whenever an answer is unchecked or withheld.
       </p>
     </section>
 
