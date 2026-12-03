@@ -125,8 +125,12 @@ function buildTrustBannerSpec({
   if (verificationState === 'VERIFIED') {
     return {
       level: 'VERIFIED',
+      placement: 'bottom-left',
       showGreenBadge: true,
+      showBottomBadge: true,
       showAmberBanner: false,
+      badgeTone: 'green',
+      badgeLabel: 'Verified',
       title: 'Verified',
       body: ''
     };
@@ -134,29 +138,45 @@ function buildTrustBannerSpec({
 
   if (verificationState === 'PARTIALLY_VERIFIED') {
     const stepWord = verifiedClaimCount === 1 ? 'intermediate step' : 'intermediate steps';
+    const totalChecks = Number(verifiedClaimCount || 0) + Number(unknownClaimCount || 0);
+    const label = totalChecks > 0
+      ? `Partially Verified (${verifiedClaimCount}/${totalChecks} checks)`
+      : 'Partially Verified';
     return {
       level: 'PARTIALLY_VERIFIED',
+      placement: 'bottom-left',
       showGreenBadge: false,
-      showAmberBanner: true,
-      title: 'Partially Verified — Final Answer Unchecked (Double-Check Before Using)',
-      body: `I confirmed ${verifiedClaimCount} ${stepWord}, but couldn't independently verify every remaining step yet—please double-check the final result before using.`
+      showBottomBadge: true,
+      showAmberBanner: false,
+      badgeTone: 'amber',
+      badgeLabel: label,
+      title: 'Partially Verified — Double-Check Final Result',
+      body: `Confirmed ${verifiedClaimCount} ${stepWord}, while remaining step(s) could not be independently checked by CAS—please double-check the final result.`
     };
   }
 
   if (verificationState === 'UNVERIFIED') {
     return {
       level: 'UNVERIFIED',
+      placement: 'bottom-left',
       showGreenBadge: false,
-      showAmberBanner: true,
+      showBottomBadge: true,
+      showAmberBanner: false,
+      badgeTone: 'amber',
+      badgeLabel: 'Unverified · Double-check',
       title: 'Unverified — Double-Check Before Using',
-      body: "I worked through this, but my automated checker couldn't independently confirm the result. No errors were detected, though unverified answers can still contain mistakes—please double-check before using."
+      body: "No errors were detected, though our automated checker couldn't independently confirm the result—please double-check before using."
     };
   }
 
   return {
     level: verificationState || 'UNVERIFIED_CONCEPTUAL',
+    placement: 'none',
     showGreenBadge: false,
+    showBottomBadge: false,
     showAmberBanner: false,
+    badgeTone: 'none',
+    badgeLabel: '',
     title: '',
     body: ''
   };

@@ -2546,34 +2546,8 @@ function appendMessage(role, text, images = null, metadata = {}) {
   // Safe Withholding Secondary Control: "Why do I need more information?"
   const isWithheld = Boolean(metadata.withheld) || metadata.verificationState === "WITHHELD" || (role === "assistant" && typeof text === "string" && text.includes("I need a little more information to solve this problem"));
 
-  // 4-State Trust System: High-Contrast Amber Banner for UNVERIFIED / PARTIALLY_VERIFIED
-  const isUnverifiedBannerState =
-    role === "assistant" &&
-    !isWithheld &&
-    (metadata.verificationState === "UNVERIFIED" || metadata.verificationState === "PARTIALLY_VERIFIED");
-  if (isUnverifiedBannerState) {
-    div.classList.add(metadata.verificationState === "PARTIALLY_VERIFIED" ? "is-partial-unverified" : "is-unverified");
-    const bannerSpec = (metadata.verificationSummary && metadata.verificationSummary.trustBanner) || null;
-    const isPartialBanner = metadata.verificationState === "PARTIALLY_VERIFIED";
-    const verifiedStepsN = (metadata.verificationSummary && typeof metadata.verificationSummary.verifiedCount === "number")
-      ? metadata.verificationSummary.verifiedCount
-      : 0;
-    const bannerTitle = (bannerSpec && bannerSpec.title) || (
-      isPartialBanner
-        ? "Partially Verified — Final Answer Unchecked (Double-Check Before Using)"
-        : "Unverified — Double-Check Before Using"
-    );
-    const bannerBody = (bannerSpec && bannerSpec.body) || (
-      isPartialBanner
-        ? `I confirmed ${verifiedStepsN || "some"} intermediate step(s), but couldn't independently verify the final conclusion yet—please double-check the final step.`
-        : "I worked through this, but my automated checker couldn't independently confirm the result. No errors were detected, though unverified answers can still contain mistakes—please double-check before using."
-    );
-    const bannerEl = document.createElement("div");
-    bannerEl.className = "pythos-unverified-banner" + (isPartialBanner ? " is-partial" : "");
-    bannerEl.setAttribute("role", "status");
-    bannerEl.innerHTML = `<span class="pythos-unverified-banner-icon" aria-hidden="true">⚠️</span><div><span class="pythos-unverified-banner-title">${escapeHtml(bannerTitle)}</span><span class="pythos-unverified-banner-body">${escapeHtml(bannerBody)}</span></div>`;
-    contentDiv.insertBefore(bannerEl, contentDiv.firstChild);
-  }
+  // 4-State Trust System: calm trust spec for bottom-left pill & expandable audit panel (no top emergency banner)
+  const trustBannerSpec = (metadata.verificationSummary && metadata.verificationSummary.trustBanner) || null;
 
   if (role === "assistant" && isWithheld) {
     const detailsEl = document.createElement("details");
@@ -2829,63 +2803,96 @@ function appendMessage(role, text, images = null, metadata = {}) {
     actionRow.appendChild(thumbsDownBtn);
   }
 
-  // Unified Verification Trust & Audit Badge (CRITICAL-02 + Feature 4 wording)
+  // Unified Verification Trust & Audit Badge (Bottom-Left Pill across Verified / Partially Verified / Unverified)
   const auditSteps = Array.isArray(metadata.verificationAudit) ? metadata.verificationAudit : [];
-  if (role === "assistant" && (hasTrustReport || auditSteps.length > 0)) {
+  const isUnverifiedMathState =
+    role === "assistant" &&
+    !isWithheld &&
+    metadata.verificationState === "UNVERIFIED";
+  const isPartialMathState =
+    role === "assistant" &&
+    !isWithheld &&
+    metadata.verificationState === "PARTIALLY_VERIFIED";
+  if (role === "assistant" && !isWithheld && (hasTrustReport || auditSteps.length > 0 || isUnverifiedMathState || isPartialMathState)) {
     const verifiedCount = auditSteps.filter(s => s.verdict === "VERIFIED").length;
     const unknownCount = auditSteps.filter(s => s.verdict === "UNKNOWN").length;
     const rejectedCount = auditSteps.filter(s => s.verdict !== "VERIFIED" && s.verdict !== "UNKNOWN").length;
     const totalCount = auditSteps.length;
 
-    const isFullyVerified = !isWithheld && totalCount > 0 && verifiedCount === totalCount && unknownCount === 0 && rejectedCount === 0 && metadata.verificationState !== "PARTIALLY_VERIFIED" && metadata.verificationState !== "WITHHELD";
-    const isPartiallyVerified = !isWithheld && !isFullyVerified && verifiedCount > 0 && unknownCount > 0 && rejectedCount === 0 && metadata.verificationState !== "WITHHELD";
+    const isFullyVerified = totalCount > 0 && verifiedCount === totalCount && unknownCount === 0 && rejectedCount === 0 && !isPartialMathState && !isUnverifiedMathState;
+    const isPartiallyVerified = isPartialMathState || (!isFullyVerified && !isUnverifiedMathState && verifiedCount > 0 && unknownCount > 0 && rejectedCount === 0);
+    const isPureUnverified = !isFullyVerified && !isPartiallyVerified && (isUnverifiedMathState || (totalCount > 0 && verifiedCount === 0 && unknownCount > 0 && rejectedCount === 0));
 
     const auditBtn = document.createElement("button");
     auditBtn.type = "button";
     auditBtn.className = "msg-audit-btn";
     auditBtn.setAttribute("aria-expanded", "false");
 
-    if (hasTrustReport) {
-      const summaryLabel = trustReport.badgeLabel || (isFullVerifiedTrust ? "Verified" : "Partially Verified");
-      if (isFullVerifiedTrust) {
-        auditBtn.classList.add("is-verified");
-        auditBtn.title = "Inspect verification checks and proof details";
-        auditBtn.setAttribute("aria-label", `Inspect ${summaryLabel}`);
-        auditBtn.innerHTML = `✓ <span>${escapeHtml(summaryLabel)}</span>`;
-      } else {
-        auditBtn.classList.add("is-partial");
-        auditBtn.title = "Inspect verified checks and partial verification details";
-        auditBtn.setAttribute("aria-label", `Inspect ${summaryLabel}`);
-        auditBtn.innerHTML = `🛡️ <span>${escapeHtml(summaryLabel)}</span>`;
-      }
+    const badgeSummaryCount = (metadata.verificationSummary && typeof metadata.verificationSummary.verifiedCount === "number")
+      ? metadata.verificationSummary.verifiedCount
+      : verifiedCount;
+    const badgeSummaryTotal = (metadata.verificationSummary && typeof metadata.verificationSummary.totalCount === "number" && metadata.verificationSummary.totalCount > 0)
+      ? metadata.verificationSummary.totalCount
+      : totalCount;
+
+    if (hasTrustReport && isFullVerifiedTrust) {
+      const summaryLabel = trustReport.badgeLabel || "Verified";
+      auditBtn.classList.add("is-verified");
+      auditBtn.title = "Inspect verification checks and proof details";
+      auditBtn.setAttribute("aria-label", `Inspect ${summaryLabel}`);
+      auditBtn.innerHTML = `✓ <span>${escapeHtml(summaryLabel)}</span>`;
     } else if (isFullyVerified) {
       auditBtn.classList.add("is-verified");
       auditBtn.title = "Inspect derivation verification audit steps";
       auditBtn.setAttribute("aria-label", "Inspect derivation verification audit steps");
       const stepLabel = totalCount === 1 ? "1 step" : `${totalCount} steps`;
-      auditBtn.innerHTML = `🛡️ <span>Verified (${stepLabel})</span>`;
+      auditBtn.innerHTML = `✓ <span>Verified (${stepLabel})</span>`;
+    } else if (hasTrustReport && isPartiallyVerified) {
+      const summaryLabel = trustReport.badgeLabel || `Partially Verified (${badgeSummaryCount}/${badgeSummaryTotal} checks)`;
+      auditBtn.classList.add("is-partial");
+      auditBtn.title = "Some steps verified; inspect checks and double-check the final result";
+      auditBtn.setAttribute("aria-label", `Inspect ${summaryLabel}`);
+      auditBtn.innerHTML = `○ <span>${escapeHtml(summaryLabel)}</span>`;
     } else if (isPartiallyVerified) {
       auditBtn.classList.add("is-partial");
-      auditBtn.title = "Inspect derivation verification audit steps";
-      auditBtn.setAttribute("aria-label", "Inspect derivation verification audit steps");
-      auditBtn.innerHTML = `⚠️ <span>Partially Verified (${verifiedCount} verified, ${unknownCount} unknown)</span>`;
+      auditBtn.title = "Some steps verified; inspect derivation and double-check the final result";
+      auditBtn.setAttribute("aria-label", "Inspect partial verification details");
+      const partialText = badgeSummaryTotal > 0
+        ? `Partially Verified (${badgeSummaryCount}/${badgeSummaryTotal} checks)`
+        : "Partially Verified";
+      auditBtn.innerHTML = `○ <span>${partialText}</span>`;
+    } else if (isPureUnverified) {
+      auditBtn.classList.add("is-unverified");
+      auditBtn.title = "No errors detected, though not independently verified — double-check before using";
+      auditBtn.setAttribute("aria-label", "Inspect unverified notice and double-check details");
+      const unverifiedLabel = (trustBannerSpec && trustBannerSpec.badgeLabel) || "Unverified · Double-check";
+      auditBtn.innerHTML = `○ <span>${escapeHtml(unverifiedLabel)}</span>`;
     } else {
       auditBtn.classList.add("is-partial");
       auditBtn.title = "Inspect derivation verification audit steps";
       auditBtn.setAttribute("aria-label", "Inspect derivation verification audit steps");
-      auditBtn.innerHTML = `⚠️ <span>Verification Audit (${verifiedCount} verified, ${unknownCount} unknown, ${rejectedCount} rejected)</span>`;
+      auditBtn.innerHTML = `○ <span>Verification Audit (${verifiedCount} verified, ${unknownCount} unknown, ${rejectedCount} rejected)</span>`;
     }
 
     // Expandable Verification Panel (rendered below actionRow, toggled on click)
+    const panelStateClass = (isFullVerifiedTrust || isFullyVerified)
+      ? "is-verified"
+      : (isPureUnverified ? "is-unverified" : "is-partial");
     const auditPanel = document.createElement("div");
-    auditPanel.className = `pythos-audit-panel ${hasTrustReport ? (isFullVerifiedTrust ? "is-verified" : "is-partial") : (isFullyVerified ? "is-verified" : "is-partial")}`;
+    auditPanel.className = `pythos-audit-panel ${panelStateClass}`;
     auditPanel.style.display = "none";
 
-    const isPositiveStatus = hasTrustReport ? isFullVerifiedTrust : isFullyVerified;
+    const isPositiveStatus = Boolean(isFullVerifiedTrust || isFullyVerified);
     const headerColor = isPositiveStatus ? "#15803d" : "#b45309";
-    const headerTitle = hasTrustReport
-      ? `${isFullVerifiedTrust ? "✓" : "🛡️"} ${escapeHtml(trustReport.badgeLabel || (isFullVerifiedTrust ? "Verified" : "Partially Verified"))}`
-      : (isFullyVerified ? "🛡️ Verified Derivation Audit" : (isPartiallyVerified ? "⚠️ Partially Verified Derivation Audit" : "⚠️ Derivation Verification Audit"));
+    const headerTitle = (hasTrustReport && isFullVerifiedTrust)
+      ? `✓ ${escapeHtml(trustReport.badgeLabel || "Verified")}`
+      : (isFullyVerified
+          ? "✓ Verified Derivation Audit"
+          : (isPartiallyVerified
+              ? `○ ${escapeHtml((hasTrustReport && trustReport.badgeLabel) || (trustBannerSpec && trustBannerSpec.title) || "Partially Verified — Double-Check Final Result")}`
+              : (isPureUnverified
+                  ? `○ ${escapeHtml((trustBannerSpec && trustBannerSpec.title) || "Unverified — Double-Check Before Using")}`
+                  : "○ Derivation Verification Audit")));
 
     const countSummaryText = totalCount > 0
       ? `(${verifiedCount} verified, ${unknownCount} unknown, ${rejectedCount} rejected of ${totalCount})`
@@ -2898,8 +2905,8 @@ function appendMessage(role, text, images = null, metadata = {}) {
     if (hasTrustReport) {
       if (trustReport.isNumericalOnly) {
         panelHtml += `<div class="pythos-trust-item-detail" style="margin-bottom:6px;">Verification level: Numerical confirmation within solver precision tolerance (not a symbolic proof).</div>`;
-      } else if (!isFullVerifiedTrust && metadata.verificationSummary?.disclosure) {
-        panelHtml += `<div class="pythos-trust-item-detail" style="margin-bottom:6px;">${escapeHtml(metadata.verificationSummary.disclosure)}</div>`;
+      } else if (!isFullVerifiedTrust && (metadata.verificationSummary?.disclosure || trustBannerSpec?.body)) {
+        panelHtml += `<div class="pythos-trust-item-detail" style="margin-bottom:6px;">${escapeHtml(metadata.verificationSummary?.disclosure || trustBannerSpec?.body)}</div>`;
       }
       let checksHtml = "";
       trustReport.checks.forEach((chk) => {
@@ -2911,8 +2918,14 @@ function appendMessage(role, text, images = null, metadata = {}) {
       if (checksHtml) {
         panelHtml += `<div class="pythos-trust-checks">${checksHtml}</div>`;
       }
-    } else if (isPartiallyVerified && metadata.verificationSummary?.disclosure) {
-      panelHtml += `<div class="pythos-trust-item-detail" style="margin-bottom:6px;">${escapeHtml(metadata.verificationSummary.disclosure)}</div>`;
+    } else if (isPartiallyVerified || isPureUnverified) {
+      const calmNote =
+        metadata.verificationSummary?.disclosure ||
+        (trustBannerSpec && trustBannerSpec.body) ||
+        (isPartiallyVerified
+          ? `Confirmed ${badgeSummaryCount || "some"} intermediate step(s), while remaining step(s) could not be independently checked by CAS—please double-check the final result.`
+          : "No errors were detected, though our automated checker couldn't independently confirm the result—please double-check before using.");
+      panelHtml += `<div class="pythos-trust-item-detail" style="margin-bottom:6px;">${escapeHtml(calmNote)}</div>`;
     }
 
     if (auditSteps.length > 0) {
@@ -5032,8 +5045,11 @@ async function askPythos(userText) {
               statusBadge.style.color = "#16a34a";
               statusBadge.innerHTML = `<span style="color:#16a34a; font-weight:500;">✓ Verified</span>`;
             } else if (resolvedState === "PARTIALLY_VERIFIED" && !isTruncated) {
-              statusBadge.style.color = "#d97706";
-              statusBadge.innerHTML = `<span style="color:#d97706; font-weight:500;" title="Primary claim verified; ${unknownClaimsCount} supporting ${unknownClaimsCount === 1 ? 'step' : 'steps'} could not be independently verified by CAS">🛡️ Partially Verified (${verifiedClaimsCount}/${totalClaimsCount} steps)</span>`;
+              statusBadge.style.color = "#b45309";
+              statusBadge.innerHTML = `<span style="color:#b45309; font-weight:500;" title="Some steps verified; remaining steps could not be independently verified by CAS">○ Partially Verified (${verifiedClaimsCount}/${totalClaimsCount} checks)</span>`;
+            } else if (resolvedState === "UNVERIFIED" && !isTruncated) {
+              statusBadge.style.color = "#b45309";
+              statusBadge.innerHTML = `<span style="color:#b45309; font-weight:500;" title="No errors detected, though automated checker could not independently confirm the result">○ Unverified · Double-check</span>`;
             } else if (isTruncated) {
               statusBadge.style.color = "#d97706";
               statusBadge.innerHTML = `<span style="color:#d97706; font-weight:500;">⚠️ Interrupted</span>`;
