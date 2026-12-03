@@ -656,6 +656,7 @@ async function executeTool(toolName, args, sessionContext = {}) {
           expression: args.expression,
           variable: args.variable || 'x',
           result: calcRes.exactResult,
+          ...(calcRes.latexResult ? { latexResult: calcRes.latexResult } : {}),
           formattedResult: calcRes.formattedResult,
           derivationSteps: calcRes.derivationSteps || [],
           status: calcRes.status
@@ -672,7 +673,9 @@ async function executeTool(toolName, args, sessionContext = {}) {
           success: true,
           tool: toolName,
           operation: args.operation,
+          ...(args.equation || args.expression ? { expression: args.equation || args.expression } : {}),
           result: geomRes.exactResult,
+          ...(geomRes.latexResult ? { latexResult: geomRes.latexResult } : {}),
           formattedResult: geomRes.formattedResult,
           derivationSteps: geomRes.derivationSteps || [],
           status: geomRes.status
