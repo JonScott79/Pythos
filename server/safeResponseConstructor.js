@@ -397,7 +397,39 @@ function constructSafeVerifiedResponse({
     }
   }
 
-  // 3. SPECIALIST ASSIST CAS GROUND TRUTH (Derivatives, Integrals, Root Solving, Simplifications, Geometry)
+  // 3. SPECIALIST ASSIST CAS GROUND TRUTH (Derivatives, Integrals, Root Solving, Simplifications, Geometry, Divergent Improper Integrals)
+  if (specialistEval && specialistEval.matched && specialistEval.outcomeCategory === 'DIVERGENT_INTEGRAL' && specialistEval.result) {
+    const task = specialistEval.task || {};
+    const expr = toCleanMathDisplay(task.expression || specialistEval.result.integrand || '');
+    const v = task.variable || specialistEval.result.variable || 'x';
+    const lo = String(task.lowerLimit ?? specialistEval.result.lowerLimit ?? '-\\infty').replace(/-oo/g, '-\\infty').replace(/\boo\b/g, '\\infty');
+    const hi = String(task.upperLimit ?? specialistEval.result.upperLimit ?? '\\infty').replace(/-oo/g, '-\\infty').replace(/\boo\b/g, '\\infty');
+    const sing = specialistEval.result.singularity;
+    const isOneOverX = /^1\s*\/\s*[a-zA-Z]$/.test(String(task.expression || '').replace(/\s+/g, ''));
+    const lines = [
+      `The improper definite integral`,
+      '',
+      `$$\\int_{${lo}}^{${hi}} ${expr}\\, d${v}$$`,
+      '',
+      `**diverges** (it does not converge to a finite real value).`,
+      '',
+      sing !== undefined && sing !== null
+        ? `- **Excluded singularity:** The integrand is undefined at $${v} = ${sing}$, which lies inside the interval of integration and creates a non-integrable pole.`
+        : `- **Reason:** ${specialistEval.result.reason || specialistEval.failureReason || 'The improper integral diverges over the specified interval.'}`,
+      ...(isOneOverX
+        ? [
+            `- **Indefinite antiderivative away from zero:** On intervals that do **not** cross $${v} = 0$ (namely $(-\\infty, 0)$ or $(0, \\infty)$), the antiderivative is $\\ln|${v}| + C$ (with independent constants on each disconnected interval).`
+          ]
+        : []),
+      '',
+      `$$\\boxed{\\text{Diverges}}$$`
+    ];
+    return {
+      content: lines.join('\n'),
+      source: 'SPECIALIST_CAS_DIVERGENT_INTEGRAL',
+      title: 'Verified Improper Integral Divergence'
+    };
+  }
   if (specialistEval && specialistEval.matched && specialistEval.result && specialistEval.result.status === 'VERIFIED' && !specialistEval.result.isDomainViolation) {
     const specTruth = extractVerifiedGroundTruth({ userPrompt, specialistEval });
     const specRecovery = buildCertifiedResponseFromTruth(specTruth, { userPrompt, tutorMode });

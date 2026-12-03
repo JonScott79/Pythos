@@ -1516,11 +1516,7 @@ function analyzeDeterministicIntent(userText, conversationHistory = []) {
   if (/\bexact\s+fraction(?:al)?\b/i.test(clean) && /\bround\b/i.test(clean)) {
     return null; // Contradictory instructions
   }
-  if (/\b\d+\s*\/\s*\d+\s*\(/.test(clean)) {
-    return null; // Ambiguous division notation (e.g. 6 / 2(1+2))
-  }
-
-  // Standalone ambiguous fraction division binding check (e.g. "1/2x", "a/bc", "x/2y")
+  // Standalone ambiguous fraction division binding check (e.g. "1/2x", "a/bc", "x/2y", "6/2(1+2)")
   {
     const { detectInputAmbiguity } = require('./inputAmbiguityDetector');
     const divAmbig = detectInputAmbiguity(clean);
@@ -1534,6 +1530,10 @@ function analyzeDeterministicIntent(userText, conversationHistory = []) {
         clarificationMessage: divAmbig.clarificationMessage
       };
     }
+  }
+
+  if (/\b\d+\s*\/\s*\d+\s*\(/.test(clean)) {
+    return null; // Fallback guard for any other unparenthesized division-before-paren notation
   }
 
   // Contradictory Right Triangle Hypotenuse Check: hypotenuse c must strictly exceed leg a
