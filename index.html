@@ -68,7 +68,7 @@
         "url": "https://pythos.lanzar.me/",
         "applicationCategory": "EducationalApplication",
         "operatingSystem": "All modern web browsers",
-        "softwareVersion": "1.9.6",
+        "softwareVersion": "1.9.7",
         "dateModified": "2026-12-03",
         "description": "Free AI mathematics and physics tutor providing Socratic step-by-step guidance, deterministic computer algebra verification, 2D function plotting, and study tools.",
         "inLanguage": "en",
@@ -181,7 +181,7 @@
   <!-- Pythos Classical Visualization Engine (Consolidated Bundle) -->
   <script defer src="vizEngine/vizEngine.bundle.js"></script>
   <!-- Pythos Smart Math Input Engine (Auto-formatting & Live KaTeX preview) -->
-  <script defer src="js/mathInputEngine.js?v=1.9.6"></script>
+  <script defer src="js/mathInputEngine.js?v=1.9.7"></script>
 
   <!-- =====================================
      Styles
@@ -1169,6 +1169,7 @@
       border: 1px solid var(--border-color);
       border-radius: 4px;
       padding: 2px 6px;
+      margin-right: auto;
       cursor: pointer;
       color: var(--text-muted);
       display: inline-flex;
@@ -1195,28 +1196,34 @@
       background: rgba(22, 163, 74, 0.10);
     }
 
-    .msg-audit-btn.is-partial {
+    .msg-audit-btn.is-partial,
+    .msg-audit-btn.is-unverified {
       color: #b45309;
       border-color: rgba(217, 119, 6, 0.35);
-      background: rgba(245, 158, 11, 0.08);
+      background: rgba(245, 158, 11, 0.07);
       font-weight: 600;
     }
 
-    [data-theme="dark"] .msg-audit-btn.is-partial {
+    [data-theme="dark"] .msg-audit-btn.is-partial,
+    [data-theme="dark"] .msg-audit-btn.is-unverified {
       color: #fbbf24;
       border-color: rgba(245, 158, 11, 0.38);
       background: rgba(245, 158, 11, 0.10);
     }
 
     .msg-audit-btn.is-partial:hover,
-    .msg-audit-btn.is-partial.active {
+    .msg-audit-btn.is-partial.active,
+    .msg-audit-btn.is-unverified:hover,
+    .msg-audit-btn.is-unverified.active {
       color: #b45309;
       border-color: rgba(217, 119, 6, 0.55);
       background: rgba(245, 158, 11, 0.14);
     }
 
     [data-theme="dark"] .msg-audit-btn.is-partial:hover,
-    [data-theme="dark"] .msg-audit-btn.is-partial.active {
+    [data-theme="dark"] .msg-audit-btn.is-partial.active,
+    [data-theme="dark"] .msg-audit-btn.is-unverified:hover,
+    [data-theme="dark"] .msg-audit-btn.is-unverified.active {
       color: #fcd34d;
       border-color: rgba(251, 191, 36, 0.55);
       background: rgba(245, 158, 11, 0.18);
@@ -1246,68 +1253,10 @@
       transition: background 0.15s ease, border-color 0.15s ease;
     }
 
-    .pythos-audit-panel.is-partial {
+    .pythos-audit-panel.is-partial,
+    .pythos-audit-panel.is-unverified {
       border-color: rgba(217, 119, 6, 0.30);
       background: rgba(245, 158, 11, 0.07);
-    }
-
-    /* 4-State Trust System: High-Contrast Amber Unverified / Partially Verified Banner */
-    .pythos-unverified-banner {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      margin: 0 0 12px 0;
-      padding: 10px 14px;
-      border-radius: 8px;
-      border: 1.5px solid #d97706;
-      background: rgba(245, 158, 11, 0.12);
-      color: #92400e;
-      font-size: 0.84rem;
-      line-height: 1.45;
-    }
-
-    .pythos-unverified-banner-icon {
-      font-size: 1.05rem;
-      line-height: 1.2;
-      flex-shrink: 0;
-    }
-
-    .pythos-unverified-banner-title {
-      font-weight: 700;
-      display: block;
-      margin-bottom: 2px;
-      color: #92400e;
-    }
-
-    .pythos-unverified-banner-body {
-      display: block;
-      color: #78350f;
-    }
-
-    .msg.assistant.is-unverified,
-    .msg.assistant.is-partial-unverified {
-      border-left: 3px solid #d97706;
-      background: rgba(245, 158, 11, 0.03);
-    }
-
-    [data-theme="dark"] .pythos-unverified-banner {
-      border-color: #f59e0b;
-      background: rgba(245, 158, 11, 0.16);
-      color: #fde68a;
-    }
-
-    [data-theme="dark"] .pythos-unverified-banner-title {
-      color: #fcd34d;
-    }
-
-    [data-theme="dark"] .pythos-unverified-banner-body {
-      color: #fef3c7;
-    }
-
-    [data-theme="dark"] .msg.assistant.is-unverified,
-    [data-theme="dark"] .msg.assistant.is-partial-unverified {
-      border-left: 3px solid #f59e0b;
-      background: rgba(245, 158, 11, 0.05);
     }
 
     [data-theme="dark"] .pythos-audit-panel {
@@ -1315,7 +1264,8 @@
       border-color: rgba(74, 222, 128, 0.2);
     }
 
-    [data-theme="dark"] .pythos-audit-panel.is-partial {
+    [data-theme="dark"] .pythos-audit-panel.is-partial,
+    [data-theme="dark"] .pythos-audit-panel.is-unverified {
       background: rgba(180, 83, 9, 0.12);
       border-color: rgba(245, 158, 11, 0.28);
     }
@@ -4437,6 +4387,7 @@
       .msg-actions .msg-audit-btn {
         flex: 1 1 100%;
         width: 100%;
+        margin-right: 0;
         justify-content: flex-start;
         padding: 5px 8px;
         font-size: 0.74rem;
@@ -5297,7 +5248,7 @@
           <a href="accessibility.html">Accessibility</a>
           <a href="license.html">License</a>
           <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" title="Official Facebook Page" aria-label="Facebook — Official Facebook Page">Facebook</a>
-          <a href="changelog.html#pythos-1-9-6" title="View Changelog" aria-label="v1.9.6 — Version 1.9.6 Release Notes">v1.9.6</a>
+          <a href="changelog.html#pythos-1-9-7" title="View Changelog" aria-label="v1.9.7 — Version 1.9.7 Release Notes">v1.9.7</a>
         </nav>
       </div>
     </aside>
@@ -5317,7 +5268,7 @@
           <div class="header-info">
             <div class="header-title-row">
               <h1>PYTHOS</h1>
-              <a href="changelog.html#pythos-1-9-6" style="font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; border: 1px solid var(--border-color); text-decoration: none; color: var(--text-muted); font-family: 'Inter', sans-serif; font-weight: 500;" title="Release Notes (v1.9.6)" aria-label="v1.9.6 — Version 1.9.6 Release Notes">v1.9.6</a>
+              <a href="changelog.html#pythos-1-9-7" style="font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; border: 1px solid var(--border-color); text-decoration: none; color: var(--text-muted); font-family: 'Inter', sans-serif; font-weight: 500;" title="Release Notes (v1.9.7)" aria-label="v1.9.7 — Version 1.9.7 Release Notes">v1.9.7</a>
             </div>
             <p>Mathematics &amp; Physics Oracle</p>
           </div>
@@ -6244,7 +6195,7 @@
   <!-- =====================================
      Scripts
 ===================================== -->
-<script type="module" src="app.js?v=1.9.6"></script>
+<script type="module" src="app.js?v=1.9.7"></script>
 
   <!-- CLASSICAL SIMULATION LAB MODAL (PhET-style Interactive Lab Shelf) -->
   <div id="simLabOverlay" class="sim-lab-overlay" role="dialog" aria-modal="true" aria-labelledby="simLabHeading" tabindex="-1">
