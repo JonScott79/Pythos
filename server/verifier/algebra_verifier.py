@@ -1289,6 +1289,73 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                 pass
             return ineq_restr
 
+        def _extract_raw_denoms_list(norm_s):
+            denom_list = []
+            try:
+                raw_expr = safe_sympify(norm_s, locals=local_syms, evaluate=False)
+                for atom in sp.preorder_traversal(raw_expr):
+                    if isinstance(atom, sp.Pow) and (atom.exp.is_negative or (atom.exp.is_Number and float(atom.exp) < 0)):
+                        if atom.base.free_symbols:
+                            denom_list.append(atom.base)
+                    elif isinstance(atom, (sp.csc, sp.cot)):
+                        if atom.args[0].free_symbols:
+                            denom_list.append(sp.sin(atom.args[0]))
+                    elif isinstance(atom, (sp.sec, sp.tan)):
+                        if atom.args[0].free_symbols:
+                            denom_list.append(sp.cos(atom.args[0]))
+            except Exception:
+                pass
+            return denom_list
+
+        def _denom_zero_sets_equal():
+            if not use_real_domain or primary_sym is None:
+                return False
+            d1_list = _extract_raw_denoms_list(norm1)
+            d2_list = _extract_raw_denoms_list(norm2)
+            if bool(d1_list) != bool(d2_list):
+                return False
+            if not d1_list and not d2_list:
+                return True
+            try:
+                d1_prod = sp.Mul(*d1_list)
+                d2_prod = sp.Mul(*d2_list)
+                if d1_prod.free_symbols != {primary_sym} or d2_prod.free_symbols != {primary_sym}:
+                    return False
+                ratio = sp.simplify(sp.trigsimp(d1_prod / d2_prod))
+                if ratio.is_number and ratio != 0:
+                    return True
+                # Compare real zero sets on [0, 2*pi) when both denominators are purely 2*pi-periodic trig expressions
+                def _is_2pi_periodic_trig_only(expr_node):
+                    if not expr_node.has(sp.sin, sp.cos, sp.tan, sp.cot, sp.sec, sp.csc):
+                        return False
+                    stripped_t = expr_node.replace(
+                        lambda a: isinstance(a, (sp.sin, sp.cos, sp.tan, sp.cot, sp.sec, sp.csc)),
+                        lambda _: sp.Integer(1)
+                    )
+                    if stripped_t.free_symbols:
+                        return False
+                    for fn_node in expr_node.atoms(sp.sin, sp.cos, sp.tan, sp.cot, sp.sec, sp.csc):
+                        try:
+                            p_arg = sp.Poly(fn_node.args[0], primary_sym)
+                            if p_arg.degree() != 1:
+                                return False
+                            coeff_x = p_arg.all_coeffs()[0]
+                            if not (coeff_x.is_Integer and coeff_x != 0):
+                                return False
+                        except Exception:
+                            return False
+                    return True
+                if _is_2pi_periodic_trig_only(d1_prod) and _is_2pi_periodic_trig_only(d2_prod):
+                    iv = sp.Interval(0, 2 * sp.pi, right_open=True)
+                    z1 = sp.solveset(sp.Eq(d1_prod, 0), primary_sym, domain=iv)
+                    z2 = sp.solveset(sp.Eq(d2_prod, 0), primary_sym, domain=iv)
+                    if isinstance(z1, (sp.FiniteSet, sp.EmptySet.__class__)) or z1 is sp.EmptySet:
+                        if (isinstance(z2, sp.FiniteSet) or z2 is sp.EmptySet) and z1 == z2:
+                            return True
+            except Exception:
+                return False
+            return False
+
         restrictions_1 = _extract_denom_restrictions(norm1)
         restrictions_2 = _extract_denom_restrictions(norm2)
         ineq_1 = _extract_real_ineq_restrictions(norm1)
@@ -1297,6 +1364,20 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
         sorted_restr = sorted(domain_restrictions, key=lambda x: (0 if isinstance(x, (int, float)) else 1, str(x)))
 
         diff = sp.simplify(sp.trigsimp(e1 - e2))
+        if diff != 0 and (e1.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot) or e2.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot)):
+            has_branch_ops = (e1 - e2).has(sp.Abs, sp.sign, sp.floor, sp.ceiling, sp.asin, sp.acos, sp.atan, sp.acsc, sp.asec, sp.acot) or any(
+                isinstance(node, sp.Pow) and isinstance(node.exp, sp.Rational) and node.exp.q % 2 == 0
+                for node in sp.preorder_traversal(e1 - e2)
+            )
+            if not has_branch_ops:
+                try:
+                    # Euler complex-exponential isomorphism proves identities like tan(x)+cot(x) === sec(x)*csc(x)
+                    # where SymPy's default trigsimp stalls in mixed tan/sin(2x) form.
+                    diff_exp = sp.simplify(sp.expand((e1 - e2).rewrite(sp.exp)))
+                    if diff_exp == 0:
+                        diff = sp.Integer(0)
+                except Exception:
+                    pass
         if diff != 0:
             try:
                 diff_log = sp.simplify(sp.logcombine(e1 - e2, force=False))
@@ -1370,7 +1451,7 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                                 return True
                 return False
 
-            if (restrictions_1 != restrictions_2 or ineq_1 != ineq_2) and not _is_pythagorean_trig_square_diff_identity(e1, e2):
+            if ((restrictions_1 != restrictions_2 and not _denom_zero_sets_equal()) or ineq_1 != ineq_2) and not _is_pythagorean_trig_square_diff_identity(e1, e2):
                 mismatched = (restrictions_1 ^ restrictions_2) | (ineq_1 ^ ineq_2)
 
                 # Limit Replacement Theorem: When simplifying algebraically inside a finite limit

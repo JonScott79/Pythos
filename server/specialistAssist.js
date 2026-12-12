@@ -512,6 +512,12 @@ function extractSpecialistTask(userText) {
     return rootTask;
   }
 
+  // 8b. Trigonometric & Algebraic Identity Proof Pre-flight (Prove/Verify LHS = RHS)
+  const idTask = extractIdentityVerificationTask(rawClean);
+  if (idTask) {
+    return idTask;
+  }
+
   // 9. Symbolic Expression Simplification (Trigonometric, Radical, Rational expressions & Alternative Method turns)
   const simpTask = extractSimplificationTask(rawClean);
   if (simpTask) {
@@ -519,6 +525,47 @@ function extractSpecialistTask(userText) {
   }
 
   return null;
+}
+
+function extractIdentityVerificationTask(rawText) {
+  if (!rawText || typeof rawText !== 'string' || !rawText.includes('=')) return null;
+  if (!/\b(?:prove|verify|show(?:\s+that)?|establish|demonstrate|identity|identities)\b/i.test(rawText)) return null;
+  if (/[<>≤≥]/.test(rawText) || /\b(?:solve|roots?|solutions?|zeros?|derivative|differentiate|integrate|integral|limit|counterexample|always\s+(?:true|mean|imply))\b/i.test(rawText)) {
+    return null;
+  }
+  const normalizedInput = normalizeUnicodeSuperscriptsForSolver(rawText)
+    .replace(/^(?:please\s+)?(?:can\s+you\s+)?(?:prove|verify|show|establish|demonstrate)(?:\s+(?:that|the\s+(?:trigonometric\s+|trig\s+)?identity))?\s*[:\-]?\s*/i, '')
+    .replace(/,?\s*\b(?:for\s+all\s+real|where|when|assuming|step\s+by\s+step)\b[\s\S]*$/i, '')
+    .trim();
+  const unwrapped = normalizedInput
+    .replace(/\\left|\\right/g, '')
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\$([^$]+)\$/g, '$1')
+    .replace(/[.,;?!]+$/g, '')
+    .trim();
+  const eqParts = unwrapped.split('=');
+  if (eqParts.length !== 2) return null;
+  try {
+    const { toCanonicalMath, extractCanonicalVariables } = require('./mathCanonical');
+    const lhs = toCanonicalMath(eqParts[0].trim());
+    const rhs = toCanonicalMath(eqParts[1].trim());
+    if (!lhs || !rhs || /[\\{}]/.test(lhs) || /[\\{}]/.test(rhs)) return null;
+    const hasTrig = /\b(?:sin|cos|tan|csc|sec|cot)\s*\(/i.test(`${lhs} ${rhs}`);
+    if (!hasTrig) return null;
+    const vars = extractCanonicalVariables(`${lhs} + ${rhs}`);
+    return {
+      domain: 'algebra',
+      operation: 'IDENTITY_VERIFICATION',
+      lhs,
+      rhs,
+      variable: vars[0] || 'x',
+      rawPrompt: rawText
+    };
+  } catch (_) {
+    return null;
+  }
 }
 
 function extractSimplificationTask(rawText) {
@@ -748,6 +795,33 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
     });
   }
 
+  if (task.domain === 'algebra' && task.operation === 'IDENTITY_VERIFICATION') {
+    const { runDeterministicVerification } = require('./verificationBridge');
+    const vr = await runDeterministicVerification({
+      domain: 'algebra',
+      claim_type: 'symbolic_equivalence',
+      data: {
+        expr1: task.lhs,
+        expr2: task.rhs,
+        variable: task.variable,
+        userPrompt: task.rawPrompt || ''
+      },
+      userPrompt: task.rawPrompt || ''
+    }, task.rawPrompt || '');
+    if (!vr || vr.status === 'UNKNOWN' || vr.status === 'ERROR') {
+      return { status: 'UNRESOLVED', error: vr?.reason || 'Identity check inconclusive' };
+    }
+    const isIdentityValid = vr.verified === true || vr.error_type === 'DOMAIN_RESTRICTION_MISMATCH';
+    return {
+      status: 'VERIFIED',
+      operation: 'IDENTITY_VERIFICATION',
+      isIdentityValid,
+      domainRestrictions: Array.isArray(vr.domain_restrictions) ? vr.domain_restrictions : [],
+      exactResult: isIdentityValid ? `${task.lhs} === ${task.rhs}` : 'NOT_AN_IDENTITY',
+      details: vr.details || vr.reason || ''
+    };
+  }
+
   if (task.domain === 'algebra' && task.operation === 'EXPRESSION_SIMPLIFICATION') {
     return await calculusEngine.simplifyExpression(task.expression, {
       variable: task.variable,
@@ -918,6 +992,23 @@ function formatGroundTruthContext(task, result, userText = '') {
 - Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
     ? 'Authoritative Result is NO_REAL_SOLUTION. State clearly that this equation has no real solution (do not invent roots).'
     : 'Use ONLY these deterministically computed and verified numerical roots. NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
+    }
+    if (task.operation === 'IDENTITY_VERIFICATION') {
+      const restrStr = Array.isArray(result.domainRestrictions) && result.domainRestrictions.length > 0
+        ? result.domainRestrictions.join(', ')
+        : 'None';
+      if (result.isIdentityValid) {
+        return `${header} [CAS AUTHORITATIVE IDENTITY CHECK]
+- Operation: IDENTITY_VERIFICATION
+- Target Identity: ${task.lhs} = ${task.rhs} (PROVEN TRUE in SymPy over its natural real domain)
+- Excluded Domain Points: ${restrStr}
+- Pedagogical Directive: Prove this identity step-by-step starting from one side (typically the more complex side) and transforming it into the other without assuming equality mid-proof. State excluded domain values (${restrStr}) cleanly and keep all angles in radians.\n`;
+      }
+      return `${header} [CAS AUTHORITATIVE IDENTITY CHECK]
+- Operation: IDENTITY_VERIFICATION
+- Target Claim: ${task.lhs} = ${task.rhs} (PROVEN FALSE — NOT an identity!)
+- CAS Refutation: ${result.details}
+- Pedagogical Directive: Do NOT attempt to prove this false identity. Explain clearly why it fails and show the counterexample above.\n`;
     }
     if (task.operation === 'EXPRESSION_SIMPLIFICATION') {
       const restrStr = Array.isArray(result.domainRestrictions) && result.domainRestrictions.length > 0
