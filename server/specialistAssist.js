@@ -817,7 +817,9 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
       operation: 'IDENTITY_VERIFICATION',
       isIdentityValid,
       domainRestrictions: Array.isArray(vr.domain_restrictions) ? vr.domain_restrictions : [],
-      exactResult: isIdentityValid ? `${task.lhs} === ${task.rhs}` : 'NOT_AN_IDENTITY',
+      exactResult: isIdentityValid ? `${task.lhs} = ${task.rhs}` : 'Not an identity',
+      latexResult: isIdentityValid ? `${task.lhs} = ${task.rhs}` : '\\text{Not an identity}',
+      formattedResult: isIdentityValid ? `${task.lhs} = ${task.rhs}` : `Not an identity (${vr.details || 'counterexample exists'})`,
       details: vr.details || vr.reason || ''
     };
   }
