@@ -135,7 +135,7 @@ async function check(name, fn) {
     assert.notStrictEqual(invalidRes.verificationState, 'UNVERIFIED');
   });
 
-  await check('TEST-A2: Calm Bottom-Left Trust Pills & 4-State visual distinction for VERIFIED / PARTIALLY_VERIFIED / UNVERIFIED / WITHHELD', async () => {
+  await check('TEST-A2: Calm Bottom-Right Trust Pills & 4-State visual distinction for VERIFIED / PARTIALLY_VERIFIED / UNVERIFIED / WITHHELD', async () => {
     const { buildTrustBannerSpec } = require('../server/deliveryGate');
     const verifiedSpec = buildTrustBannerSpec({ verificationState: 'VERIFIED', verifiedClaimCount: 3, unknownClaimCount: 0 });
     const partialSpec = buildTrustBannerSpec({ verificationState: 'PARTIALLY_VERIFIED', verifiedClaimCount: 2, unknownClaimCount: 1 });
@@ -145,30 +145,31 @@ async function check(name, fn) {
     assert.strictEqual(verifiedSpec.showAmberBanner, false);
     assert.strictEqual(verifiedSpec.showGreenBadge, true);
     assert.strictEqual(verifiedSpec.showBottomBadge, true);
-    assert.strictEqual(verifiedSpec.placement, 'bottom-left');
+    assert.strictEqual(verifiedSpec.placement, 'bottom-right');
 
     assert.strictEqual(partialSpec.showAmberBanner, false, 'Top emergency banner must stay disabled');
     assert.strictEqual(partialSpec.showGreenBadge, false);
     assert.strictEqual(partialSpec.showBottomBadge, true);
-    assert.strictEqual(partialSpec.placement, 'bottom-left');
+    assert.strictEqual(partialSpec.placement, 'bottom-right');
     assert(/Partially Verified/i.test(partialSpec.badgeLabel));
 
     assert.strictEqual(unverifiedSpec.showAmberBanner, false, 'Top emergency banner must stay disabled');
     assert.strictEqual(unverifiedSpec.showGreenBadge, false);
     assert.strictEqual(unverifiedSpec.showBottomBadge, true);
-    assert.strictEqual(unverifiedSpec.placement, 'bottom-left');
+    assert.strictEqual(unverifiedSpec.placement, 'bottom-right');
     assert(/Unverified/i.test(unverifiedSpec.badgeLabel));
 
     assert.strictEqual(withheldSpec.showAmberBanner, false);
     assert.strictEqual(withheldSpec.showGreenBadge, false);
     assert.strictEqual(withheldSpec.showBottomBadge, false);
 
-    // Check client app.js and index.html implement calm bottom-left trust pills without top emergency banners
+    // Check client app.js and index.html implement calm bottom-right trust pills without top emergency banners
     const appJs = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
     const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-    assert(appJs.includes('is-unverified') && appJs.includes('is-partial'), 'app.js must render bottom-left .msg-audit-btn states for UNVERIFIED / PARTIALLY_VERIFIED');
+    assert(appJs.includes('is-unverified') && appJs.includes('is-partial'), 'app.js must render bottom-right .msg-audit-btn states for UNVERIFIED / PARTIALLY_VERIFIED');
     assert(!appJs.includes('pythos-unverified-banner'), 'app.js must not inject top-of-message .pythos-unverified-banner alert boxes');
     assert(indexHtml.includes('.msg-audit-btn.is-unverified') && indexHtml.includes('.msg-audit-btn.is-partial'), 'index.html must define .msg-audit-btn.is-unverified and .is-partial styles');
+    assert(!/\.msg-audit-btn\s*\{[^}]*margin-right:\s*auto/i.test(indexHtml), '.msg-audit-btn must align on the right instead of margin-right: auto');
   });
 
   await check('TEST-A3: Verified-Before-Reveal Streaming buffers math draft tokens until verification finishes', async () => {

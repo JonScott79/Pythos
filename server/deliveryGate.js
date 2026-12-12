@@ -125,7 +125,7 @@ function buildTrustBannerSpec({
   if (verificationState === 'VERIFIED') {
     return {
       level: 'VERIFIED',
-      placement: 'bottom-left',
+      placement: 'bottom-right',
       showGreenBadge: true,
       showBottomBadge: true,
       showAmberBanner: false,
@@ -144,7 +144,7 @@ function buildTrustBannerSpec({
       : 'Partially Verified';
     return {
       level: 'PARTIALLY_VERIFIED',
-      placement: 'bottom-left',
+      placement: 'bottom-right',
       showGreenBadge: false,
       showBottomBadge: true,
       showAmberBanner: false,
@@ -158,7 +158,7 @@ function buildTrustBannerSpec({
   if (verificationState === 'UNVERIFIED') {
     return {
       level: 'UNVERIFIED',
-      placement: 'bottom-left',
+      placement: 'bottom-right',
       showGreenBadge: false,
       showBottomBadge: true,
       showAmberBanner: false,

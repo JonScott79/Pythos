@@ -2546,7 +2546,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
   // Safe Withholding Secondary Control: "Why do I need more information?"
   const isWithheld = Boolean(metadata.withheld) || metadata.verificationState === "WITHHELD" || (role === "assistant" && typeof text === "string" && text.includes("I need a little more information to solve this problem"));
 
-  // 4-State Trust System: calm trust spec for bottom-left pill & expandable audit panel (no top emergency banner)
+  // 4-State Trust System: calm trust spec for bottom-right pill & expandable audit panel (no top emergency banner)
   const trustBannerSpec = (metadata.verificationSummary && metadata.verificationSummary.trustBanner) || null;
 
   if (role === "assistant" && isWithheld) {
@@ -2817,7 +2817,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
     actionRow.appendChild(thumbsDownBtn);
   }
 
-  // Unified Verification Trust & Audit Badge (Bottom-Left Pill across Verified / Partially Verified / Unverified)
+  // Unified Verification Trust & Audit Badge (Bottom-Right Pill across Verified / Partially Verified / Unverified)
   const auditSteps = Array.isArray(metadata.verificationAudit) ? metadata.verificationAudit : [];
   const isUnverifiedMathState =
     role === "assistant" &&
@@ -2991,7 +2991,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
       auditBtn.setAttribute("aria-expanded", isVisible ? "false" : "true");
     });
 
-    // Place upgraded Trust badge on the left of actionRow
+    // Place upgraded Trust badge cleanly in right-aligned actionRow
     actionRow.insertBefore(auditBtn, actionRow.firstChild);
     div.appendChild(auditPanel);
   }
