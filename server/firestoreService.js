@@ -326,6 +326,19 @@ async function listBugReports({ status, source, includeTest = false, limit = 50,
   const col = bugReportsRef();
   if (!col) return [];
 
+  const filterSnapDocs = (snap) => {
+    const results = [];
+    snap.forEach(docSnap => {
+      const data = docSnap.data();
+      const reportSource = data.source || 'student';
+      if (source && reportSource !== source) return;
+      if (status && (data.review?.status || 'unreviewed') !== status) return;
+      if (!source && !includeTest && reportSource === 'test') return;
+      results.push(data);
+    });
+    return (typeof limit === 'number' && limit > 0) ? results.slice(0, limit) : results;
+  };
+
   try {
     let q = col;
     if (status) {
@@ -347,18 +360,26 @@ async function listBugReports({ status, source, includeTest = false, limit = 50,
     }
 
     const snap = await q.get();
-    const results = [];
-    snap.forEach(docSnap => {
-      const data = docSnap.data();
-      const reportSource = data.source || 'student';
-      if (!source && !includeTest && reportSource === 'test') {
-        return;
-      }
-      results.push(data);
-    });
-    return results;
+    return filterSnapDocs(snap);
   } catch (err) {
-    console.error('[FIRESTORE] Failed to list bug reports:', err.message);
+    // Graceful resilience if composite index is still building or missing (FAILED_PRECONDITION):
+    // query via guaranteed single-field createdAt DESC index and filter in memory.
+    const msg = String(err?.message || '');
+    if (err?.code === 9 || /FAILED_PRECONDITION|requires an index/i.test(msg)) {
+      console.warn('[FIRESTORE] Composite index unavailable for bug_reports filter; falling back to ordered scan:', msg);
+      try {
+        const scanLimit = (typeof limit === 'number' && limit > 0) ? Math.min(1000, Math.max(limit * 4, 250)) : 500;
+        let fallbackQ = col.orderBy('createdAt', 'desc');
+        if (startAfter) fallbackQ = fallbackQ.startAfter(startAfter);
+        fallbackQ = fallbackQ.limit(scanLimit);
+        const fallbackSnap = await fallbackQ.get();
+        return filterSnapDocs(fallbackSnap);
+      } catch (fallbackErr) {
+        console.error('[FIRESTORE] Fallback listBugReports also failed:', fallbackErr.message);
+        return [];
+      }
+    }
+    console.error('[FIRESTORE] Failed to list bug reports:', msg);
     return [];
   }
 }

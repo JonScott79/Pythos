@@ -2732,6 +2732,20 @@ function appendMessage(role, text, images = null, metadata = {}) {
   const actionRow = document.createElement("div");
   actionRow.className = "msg-actions";
 
+  const resolveReportQuestion = () => {
+    if (metadata.question) return metadata.question;
+    let prev = div.previousElementSibling;
+    while (prev) {
+      if (prev.classList && prev.classList.contains("user")) {
+        const bodyEl = prev.querySelector(".msg-content");
+        if (bodyEl && bodyEl.textContent.trim()) return bodyEl.textContent.trim();
+      }
+      prev = prev.previousElementSibling;
+    }
+    const lastUser = [...messages].reverse().find(m => m && m.role === "user");
+    return lastUser?.content || "";
+  };
+
   // Report button (Priority 1 & 6) — only for assistant responses and when feature flag is active
   if (role === "assistant" && reportingEnabled) {
     const reportBtn = document.createElement("button");
@@ -2742,7 +2756,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
     reportBtn.addEventListener("click", () => {
       openReportModal({
         response: text,
-        question: metadata.question || (messages.find(m => m.role === "user")?.content || ""),
+        question: resolveReportQuestion(),
         claims: metadata.claims || [],
         verification: metadata.verification || [],
         model: metadata.model || "pythos:latest"
@@ -2791,7 +2805,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
       if (typeof openReportModal === "function") {
         openReportModal({
           response: text,
-          question: metadata.question || (messages.find(m => m.role === "user")?.content || ""),
+          question: resolveReportQuestion(),
           claims: metadata.claims || [],
           verification: metadata.verification || [],
           model: metadata.model || "pythos:latest"
@@ -8626,14 +8640,14 @@ if (_hasIncomingLanzarAuthParams) {
 }
 
 if (document.readyState === "complete") {
+  checkReportingStatus();
   setTimeout(() => {
-    checkReportingStatus();
     ensureFirebaseInitialized().catch(() => {});
   }, _hasIncomingLanzarAuthParams ? 0 : 2500);
 } else {
   window.addEventListener("load", () => {
+    checkReportingStatus();
     setTimeout(() => {
-      checkReportingStatus();
       ensureFirebaseInitialized().catch(() => {});
     }, _hasIncomingLanzarAuthParams ? 0 : 2500);
   }, { once: true });

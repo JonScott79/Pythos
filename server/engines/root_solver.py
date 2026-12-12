@@ -23,15 +23,27 @@ from safe_sympify import safe_sympify, validate_payload_strings, UnsafeMathExpre
 
 def _normalize_equation_str(raw: str) -> str:
     s = str(raw or "").strip()
+    s = s.replace("²", "^2").replace("³", "^3").replace("⁴", "^4")
     s = s.replace("\\left(", "(").replace("\\right)", ")")
     s = s.replace("\\left[", "(").replace("\\right]", ")")
-    s = re.sub(r'\\(sin|cos|tan|sec|csc|cot)\s*\^\s*\{?(\d+)\}?\s*\(?\s*([a-zA-Z])\s*\)?', r'(\1(\3))**\2', s)
-    s = re.sub(r'\b(sin|cos|tan|sec|csc|cot)\s*\^\s*\{?(\d+)\}?\s*\(?\s*([a-zA-Z])\s*\)?', r'(\1(\3))**\2', s)
-    # Spaceless LaTeX functions: \ln5 -> log(5), \sin2x -> sin(2x)
-    s = re.sub(r'\\(sin|cos|tan|sec|csc|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()', r'\1(\2)', s)
+    # Insert implicit multiplication before function tokens like 2sin^2X, 4sinX, 3cos(x)
+    s = re.sub(
+        r'(?<![a-zA-Z_.])(\d+(?:\.\d+)?)\s*(?=\\?(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|sqrt|abs)\b|\\?(?:sin|cos|tan|sec|csc|cot)(?:\s*\^|[a-zA-Z]|2x))',
+        r'\1*',
+        s
+    )
+    # Replace \sin^2 x, sin^2 x, \sin^{2}(x), sin^2X -> (sin(x))**2
+    s = re.sub(
+        r'(?<![a-zA-Z])\\?(sin|cos|tan|sec|csc|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*(?:\(([^()]+)\)|([a-zA-Z])(?![a-zA-Z(]))',
+        lambda m: f"({m.group(1)}({m.group(3) or m.group(4)}))**{m.group(2)}",
+        s
+    )
+    # Spaceless functions: \ln5 -> log(5), \sin2x -> sin(2x), sinX -> sin(X)
+    s = re.sub(r'(?<![a-zA-Z])\\?(sin|cos|tan|sec|csc|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()', r'\1(\2)', s)
+    s = re.sub(r'(?<![a-zA-Z])\\?(sin|cos|tan|sec|csc|cot)(?!h(?![A-Z0-9]))([a-zA-Z])(?![a-zA-Z(])', r'\1(\2)', s)
     s = re.sub(r'\\(sin|cos|tan|sec|csc|cot|log|ln)\b', r'\1', s)
     s = re.sub(r'\bln\b', 'log', s)
-    s = re.sub(r'\b(sin|cos|tan|sec|csc|cot|log)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?![a-zA-Z(])', r'\1(\2)', s)
+    s = re.sub(r'(?<![a-zA-Z])(sin|cos|tan|sec|csc|cot|log)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?![a-zA-Z(])', r'\1(\2)', s)
     s = re.sub(r'\\cdot|\\times', '*', s)
     s = s.replace('^', '**')
     # Preserve scientific notation like 1e-5 or 2.5E+3 while inserting implicit multiplication for 2x / 3(x)
@@ -71,6 +83,26 @@ def _detect_trig_substitution(expr_str: str, var_sym: sp.Symbol):
     has_tan = expr.has(sp.tan) or expr.has(sp.cot)
 
     active_families = sum([1 if has_sin else 0, 1 if has_cos else 0, 1 if has_tan else 0])
+    if active_families != 1 and has_sin and has_cos and not has_tan:
+        # Apply Pythagorean identity sin^2(x) <-> 1 - cos^2(x) if even powers allow single-family reduction
+        cand_cos = sp.expand(expr).replace(
+            lambda p: isinstance(p, sp.Pow) and p.base == sp.sin(var_sym) and p.exp.is_Integer and p.exp >= 2 and p.exp % 2 == 0,
+            lambda p: (1 - sp.cos(var_sym)**2)**(p.exp // 2)
+        )
+        if not cand_cos.has(sp.sin, sp.csc):
+            expr = cand_cos
+        else:
+            cand_sin = sp.expand(expr).replace(
+                lambda p: isinstance(p, sp.Pow) and p.base == sp.cos(var_sym) and p.exp.is_Integer and p.exp >= 2 and p.exp % 2 == 0,
+                lambda p: (1 - sp.sin(var_sym)**2)**(p.exp // 2)
+            )
+            if not cand_sin.has(sp.cos, sp.sec):
+                expr = cand_sin
+        has_sin = expr.has(sp.sin) or expr.has(sp.csc)
+        has_cos = expr.has(sp.cos) or expr.has(sp.sec)
+        has_tan = expr.has(sp.tan) or expr.has(sp.cot)
+        active_families = sum([1 if has_sin else 0, 1 if has_cos else 0, 1 if has_tan else 0])
+
     if active_families != 1:
         return None
 
@@ -413,6 +445,68 @@ def solve_equation_roots(payload: dict) -> dict:
             "excluded_t_roots": [round(r["value_precise"], 8) for r in excluded],
             "general_solutions": general_solutions,
             "exactResult": ", ".join(g["formatted"] for g in general_solutions) if general_solutions else "NO_REAL_SOLUTION",
+            "latexResult": ",\\; ".join(f"{var_name} = {g['formatted']}" for g in general_solutions) if general_solutions else "\\text{No solution}",
+            "formattedResult": ", ".join(f"{var_name} = {g['formatted']}" for g in general_solutions) if general_solutions else "No real solution",
+        }
+
+    # 1b. General Trigonometric Solveset (mixed families like sin(x)cos(x)=sqrt(2)/4 or unbounded periodic trig)
+    if diff_expr.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot):
+        try:
+            dom_t = bounded_interval if bounded_interval is not None else sp.S.Reals
+            ss_t = sp.solveset(sp.Eq(lhs_expr, rhs_expr), x, domain=dom_t)
+            if ss_t is sp.EmptySet or (isinstance(ss_t, sp.FiniteSet) and len(ss_t) == 0):
+                return {
+                    "status": "VERIFIED",
+                    "operation": "TRIG_SOLVESET_GENERAL",
+                    "general_solutions": [],
+                    "exactResult": "NO_REAL_SOLUTION",
+                    "latexResult": "\\text{No solution}",
+                    "formattedResult": "No real solution",
+                }
+            branches = list(ss_t.args) if isinstance(ss_t, sp.Union) else [ss_t]
+            gen_sols = []
+            exact_terms = []
+            latex_terms = []
+            for br in branches:
+                if isinstance(br, sp.ImageSet) and br.base_sets == (sp.S.Integers,) and hasattr(br.lamda, "variables") and len(br.lamda.variables) == 1:
+                    n_sym = br.lamda.variables[0]
+                    k_sym = sp.Symbol("k", integer=True)
+                    expr_n = sp.simplify(br.lamda.expr)
+                    p0 = sp.simplify(expr_n.subs(n_sym, 0))
+                    p1 = sp.simplify(expr_n.subs(n_sym, 1))
+                    res0 = abs(complex(sp.N(diff_expr.subs(x, p0), 20)))
+                    if res0 < 1e-7:
+                        step = sp.simplify(p1 - p0)
+                        expr_k = sp.simplify(expr_n.subs(n_sym, k_sym))
+                        exact_terms.append(f"{var_name} = {expr_k}")
+                        latex_terms.append(f"{var_name} = {sp.latex(expr_k)}")
+                        gen_sols.append({
+                            "principal_rad": float(f"{float(sp.N(p0, 15)):.8f}"),
+                            "period": str(step * k_sym),
+                            "formatted": str(expr_k),
+                            "trig_residual": res0,
+                        })
+                elif isinstance(br, sp.FiniteSet):
+                    for item in br:
+                        res_i = abs(complex(sp.N(diff_expr.subs(x, item), 20)))
+                        if res_i < 1e-7:
+                            s_item = sp.simplify(item)
+                            exact_terms.append(f"{var_name} = {s_item}")
+                            latex_terms.append(f"{var_name} = {sp.latex(s_item)}")
+            if exact_terms:
+                return {
+                    "status": "VERIFIED",
+                    "operation": "TRIG_SOLVESET_GENERAL",
+                    "general_solutions": gen_sols,
+                    "exactResult": ", ".join(exact_terms),
+                    "latexResult": ",\\; ".join(latex_terms),
+                    "formattedResult": ", ".join(exact_terms),
+                }
+        except Exception:
+            pass
+        return {
+            "status": "UNSOLVED",
+            "error": "Trigonometric equation could not be solved in elementary closed form",
         }
 
     # 2. Direct polynomial / rational equation (strict pole exclusion + parametric symbolic fallback)

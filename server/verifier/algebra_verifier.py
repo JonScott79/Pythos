@@ -628,6 +628,15 @@ def verify_algebra(claim: dict) -> dict:
             except Exception:
                 solved_bounded_trig = False
 
+        solved_trig_empty = False
+        if has_trig and bounded_interval is None:
+            try:
+                trig_real_set = sp.solveset(equation, var, domain=sp.S.Reals)
+                if trig_real_set is sp.EmptySet or (isinstance(trig_real_set, sp.FiniteSet) and len(trig_real_set) == 0):
+                    solved_trig_empty = True
+            except Exception:
+                solved_trig_empty = False
+
         poly_obj = None
         if not has_trig:
             try:
@@ -823,7 +832,7 @@ def verify_algebra(claim: dict) -> dict:
                 "extraneous_roots": extraneous_found,
                 "true_solutions": [str(s) for s in true_solutions],
                 "true_solutions_latex": [sp.latex(s) for s in true_solutions],
-                "no_solution": len(true_solutions) == 0 and (not has_trig or solved_bounded_trig),
+                "no_solution": len(true_solutions) == 0 and (not has_trig or solved_bounded_trig or solved_trig_empty),
                 "details": f"Proposed value(s) {extraneous_found} do not satisfy original equation {eq_str}"
             }
 
@@ -883,7 +892,8 @@ def verify_algebra(claim: dict) -> dict:
             "verified": True,
             "status": "VERIFIED",
             "solutions": [str(s) for s in true_solutions],
-            "no_solution": len(true_solutions) == 0 and (not has_trig or solved_bounded_trig),
+            "true_solutions": [str(s) for s in true_solutions],
+            "no_solution": len(true_solutions) == 0 and (not has_trig or solved_bounded_trig or solved_trig_empty),
             "details": f"Equation {eq_str} correctly solved for {variable_str} = {true_solutions}"
         }
 

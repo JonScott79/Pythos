@@ -347,7 +347,10 @@ function extractVerifiedGroundTruth({
       });
       continue;
     }
-    if (verification.no_solution === true && Array.isArray(verification.true_solutions) && verification.true_solutions.length === 0) {
+    if (verification.no_solution === true && (
+      (Array.isArray(verification.true_solutions) && verification.true_solutions.length === 0) ||
+      (!Array.isArray(verification.true_solutions) && Array.isArray(verification.solutions) && verification.solutions.length === 0)
+    )) {
       const eq = cData.equation || '';
       truthItems.push({
         source: 'VERIFIER_CAS',

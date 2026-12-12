@@ -1259,11 +1259,11 @@ function buildEffectivePrompt(messages = []) {
     .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
     .replace(/\$([^$]+)\$/g, '$1')
     .trim();
-  const isStandaloneEquation = /^[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0\s]+=[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0\s]+$/i.test(latestUnwrapped) ||
-                               /^(?:does|is|solve|evaluate|find|calculate|graph|plot|simplify|verify|prove|differentiate|integrate|factor|expand)\s*:?\s+[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0\s<>]+=[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0\s<>]+(?:\s+(?:for|where|on|in)\s+[\s\S]+)?\.?$/i.test(latestUnwrapped);
+  const isStandaloneEquation = /^[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0√∛²³⁴\s]+=[a-zA-Z0-9().+\-*\/^|_\\{}\u03C0√∛²³⁴\s]+$/i.test(latestUnwrapped) ||
+                               /^(?:does|is|solve|evaluate|find|calculate|graph|plot|simplify|verify|prove|differentiate|integrate|factor|expand)\s*:?\s+[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0√∛²³⁴\s<>]+=[a-zA-Z0-9().+\-*\/^|_\\{}\[\],\u03C0√∛²³⁴\s<>]+(?:\s+(?:for|where|on|in)\s+[\s\S]+)?\.?$/i.test(latestUnwrapped);
   const isStandaloneExpression =
     (/(?:\\(?:frac|dfrac|tfrac|sin|cos|tan|sec|csc|cot|sqrt|int|lim|ln|log|boxed)\b|\\\(|\\\[|(?:sin|cos|tan|sec|csc|cot)\s*(?:\^|[⁰¹²³⁴⁵⁶⁷⁸⁹])|\$\$[\s\S]+\$\$|^(?:simplify|solve|evaluate|integrate|differentiate|factor|expand|(?:what\s+is|find|compute|calculate)\s+the\s+(?:derivative|integral|antiderivative|limit)\s+of)\s*:?\s+.+)/i.test(latestUser)) &&
-    /[=+\-*/^|]|\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|sec|csc|cot|ln|log|lim|int|pi)\b|\\\(|\\\[|\$[^$]+\$|\b(?:sin|cos|tan|sec|csc|cot|ln|log|sqrt|exp|f|g|h)\s*\(/i.test(latestUser) &&
+    /[=+\-*/^|√∛]|\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|sec|csc|cot|ln|log|lim|int|pi)\b|\\\(|\\\[|\$[^$]+\$|\b(?:sin|cos|tan|sec|csc|cot|ln|log|sqrt|exp|f|g|h)\s*\(/i.test(latestUser) &&
     !/^\s*(?:yes|no|that|this|it)\b/i.test(latestUser);
   const hasBackReference = /\b(?:that|this|it|previous|earlier|instead|from\s+that|actually|meant|typo|sorry|wait|no|now)\b/i.test(latestUser);
   const priorMessages = messages.slice(0, -1);

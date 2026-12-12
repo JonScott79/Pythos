@@ -74,11 +74,11 @@ function sanitizeMemoryString(str) {
   return str
     .replace(/[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+/g, '[REDACTED_EMAIL]')
     .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_SSN]')
-    .replace(/\b(?:\d[ -]*?){13,16}\b/g, (match) => {
+    .replace(/(?<![.\d])\b(?:\d[ -]*?){13,16}\b(?!\.\d)/g, (match) => {
       const digitsOnly = match.replace(/\D/g, '');
       return (digitsOnly.length >= 13 && digitsOnly.length <= 19) ? '[REDACTED_CARD]' : match;
     })
-    .replace(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g, '[REDACTED_PHONE]')
+    .replace(/(?<![.\d])(?:\+?\d{1,3}[-\s]?)?(?:\(\d{3}\)[-\s]?\d{3}[-\s]\d{4}|\d{3}([-\s.])\d{3}\1\d{4})(?![.\d])/g, '[REDACTED_PHONE]')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]')
     .trim();
 }

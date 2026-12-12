@@ -53,11 +53,11 @@ const SAFE_WITHHOLDING_CONFIG = {
   },
   CLAIM_NOT_VERIFIED: {
     code: 'CLAIM_NOT_VERIFIED',
-    headline: "I caught a mathematical snag I couldn't resolve automatically.",
-    explanation: "Part of my draft didn't hold up under an independent check, and I couldn't construct a clean verified replacement automatically—so I held back rather than showing you a broken step.",
-    cause: "One or more mathematical steps conflicted under independent verification and could not be repaired automatically.",
-    help: "Breaking the problem into one self-contained equation or step makes it much easier to pinpoint and verify cleanly.",
-    nextStep: "Try sending just the core equation on its own, or ask me to walk through the first step together."
+    headline: "I checked part of this problem, but I couldn't confirm the final answer.",
+    explanation: "Some intermediate steps checked out, or the main result couldn't be verified independently, so I held back rather than guessing.",
+    cause: "Pythos could not independently confirm every mathematical step needed to verify the final answer.",
+    help: "Checking each step independently prevents wrong numbers or unverified jumps from slipping through.",
+    nextStep: "Try sending just the equation on its own, or ask me to walk through it one step at a time."
   },
   UNDEFINED_EXPRESSION: {
     code: 'UNDEFINED_EXPRESSION',
@@ -398,9 +398,23 @@ function resolveWithholdingDecision({
     return { reason: WITHHOLDING_REASONS.INFRASTRUCTURE_FAILURE, overrides: null };
   }
 
-  // 3. Images
-  if (hasImages) {
-    const missingDiagMatch = combinedReasons.match(/missing\s+(?:measurement|label|angle|side|value)[^.;\n]*/i);
+  // 3. Images (do not mask explicit CAS domain/symbolic/arithmetic refutations unless visual/diagram ambiguity is also present)
+  const missingDiagMatch = combinedReasons.match(/missing\s+(?:measurement|label|angle|side|value)[^.;\n]*/i);
+  const hasExplicitDomainError = allEntries.some(e =>
+    e?.verification?.status === 'DOMAIN_ERROR' ||
+    e?.verification?.error_type === 'DOMAIN_VIOLATION' ||
+    e?.verification?.error_type === 'DOMAIN_RESTRICTION_MISMATCH' ||
+    /domain\s+restriction/i.test(`${e?.verification?.reason || ''} ${e?.verification?.details || ''}`)
+  );
+  const hasConcreteCasRefutation = safeInvalid.some(e =>
+    ['NON_EQUIVALENT_EXPRESSIONS', 'EXTRANEOUS_ROOT', 'LOST_ROOT', 'INCORRECT_RESULT', 'INCORRECT_SUBSTITUTION', 'FALSE_ASSERTION'].includes(e?.verification?.error_type) ||
+    ['NON_EQUIVALENT', 'EXTRANEOUS_ROOT', 'LOST_ROOT', 'INCORRECT_RESULT', 'INCORRECT_SUBSTITUTION'].includes(e?.verification?.status)
+  );
+  const hasExplicitVisualAmbiguity = Boolean(
+    missingDiagMatch ||
+    /\b(?:unreadable|blurry|unclear|illegible|cannot\s+read|diagram\s+missing|image\s+unverifiable)\b/i.test(combinedReasons)
+  );
+  if (hasImages && (hasExplicitVisualAmbiguity || (!hasExplicitDomainError && !hasConcreteCasRefutation))) {
     const diagDetail = missingDiagMatch ? sanitizePublicDetail(missingDiagMatch[0], 140) : '';
     return {
       reason: WITHHOLDING_REASONS.IMAGE_UNVERIFIABLE,
@@ -417,6 +431,7 @@ function resolveWithholdingDecision({
   const domainEntry = allEntries.find(e =>
     e?.verification?.status === 'DOMAIN_ERROR' ||
     e?.verification?.error_type === 'DOMAIN_VIOLATION' ||
+    e?.verification?.error_type === 'DOMAIN_RESTRICTION_MISMATCH' ||
     /division by zero|mathematically undefined|domain violation|square root of a negative|domain_excluded/i.test(
       `${e?.verification?.reason || ''} ${e?.verification?.details || ''}`
     )

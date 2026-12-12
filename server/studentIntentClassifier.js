@@ -92,10 +92,11 @@ function isMathematicalExpression(str) {
   }
 
   const hasDigitsOrPi = /\d|[⁰¹²³⁴⁵⁶⁷⁸⁹]|θ|\bpi\b/i.test(s);
-  const hasOperators = /[-+*/^√]/.test(s);
+  const hasOperators = /[-+*/^√∛]/.test(s);
+  const hasMathFuncCall = /\b(?:sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|sqrt|cbrt|abs)\s*\(/i.test(s);
   const isSingleVarTerm = /^[+-]?\d*\s*\*?\s*[a-zA-Z]$/.test(s);
 
-  return hasDigitsOrPi || hasOperators || isSingleVarTerm;
+  return hasDigitsOrPi || hasOperators || hasMathFuncCall || isSingleVarTerm;
 }
 
 /**
@@ -693,7 +694,7 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
       const lastAssistantMsg = Array.isArray(conversationHistory)
         ? [...conversationHistory].reverse().find(m => m && m.role === 'assistant')?.content || ''
         : '';
-      const lastTurnWasWithheld = /\b(?:hit\s+a\s+snag|couldn'?t\s+(?:independently\s+)?verify|unable\s+to\s+verify|try\s+re-?entering|re-?enter(?:ing)?\s+the\s+equation|check\s+failed|withheld)\b/i.test(lastAssistantMsg);
+      const lastTurnWasWithheld = /\b(?:couldn'?t\s+(?:independently\s+)?confirm\s+the\s+final\s+answer|caught\s+a\s+mathematical\s+snag|hit\s+a\s+snag|couldn'?t\s+(?:independently\s+)?verify|unable\s+to\s+verify|try\s+re-?entering|re-?enter(?:ing)?\s+the\s+equation|check\s+failed|withheld)\b/i.test(lastAssistantMsg);
 
       const isIdenticalResubmit =
         Boolean(candNorm) && (
@@ -701,8 +702,22 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
           (origPromptNorm && (candNorm === origPromptNorm || origPromptNorm.includes(candNorm)))
         );
 
-      if (isIdenticalResubmit || lastTurnWasWithheld) {
-        signals.push(isIdenticalResubmit ? 'identical_active_equation_resubmit' : 'post_withheld_equation_resubmit');
+      // A standalone multi-function/new-problem equation (e.g. "sin(x)cos(x)=sqrt(2)/4", "x^2-5x+6=0")
+      // that uses different trig/log/radical structure from the prior equation is a fresh problem, not a step.
+      const extractFuncSig = (s) => (String(s || '').match(/\b(?:sin|cos|tan|csc|sec|cot|log|ln|sqrt)\b/gi) || []).map(x => x.toLowerCase()).sort().join(',');
+      const isFreshUnrelatedEq =
+        Boolean(candNorm) &&
+        Boolean(activeExprNorm || origPromptNorm) &&
+        candNorm !== activeExprNorm &&
+        !/\^2.*\bcos\b|\bcos\b.*\^2/.test(candNorm) === false ? false : (
+          (extractFuncSig(candNorm) && extractFuncSig(candNorm) !== extractFuncSig(activeExprNorm || origPromptNorm))
+        );
+
+      if (isIdenticalResubmit || lastTurnWasWithheld || isFreshUnrelatedEq) {
+        signals.push(
+          isIdenticalResubmit ? 'identical_active_equation_resubmit'
+            : (lastTurnWasWithheld ? 'post_withheld_equation_resubmit' : 'distinct_new_equation')
+        );
         return {
           intent: INTENTS.NEW_PROBLEM,
           confidence: 'high',

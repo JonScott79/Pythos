@@ -1424,6 +1424,11 @@ function evaluateEquationCandidate(targetExpr, activeEq, originalEq = null, opti
           };
         }
 
+        // Unbound free variables or non-evaluable multi-variable identities yield NaN; bail cleanly instead of emitting "gives ... = NaN"
+        if (!origLRes.isRealFinite || !origRRes.isRealFinite || !Number.isFinite(origLRes.value) || !Number.isFinite(origRRes.value)) {
+          return null;
+        }
+
         const lhsVal = origLRes.value;
         const rhsVal = origRRes.value;
         const satisfies = Number.isFinite(lhsVal) && Number.isFinite(rhsVal) && Math.abs(lhsVal - rhsVal) < 1e-4;
@@ -1466,8 +1471,10 @@ function evaluateEquationCandidate(targetExpr, activeEq, originalEq = null, opti
         }
 
         const isRadicalInput = /sqrt|√/i.test(rawCandidateValStr);
-        const radMatch = rawCandidateValStr.match(/(?:\\?sqrt|√)\s*[\({]?\s*(\d+(?:\.\d+)?)\s*[\)}]?/i);
-        const cleanRootLatex = radMatch ? `\\sqrt{${radMatch[1]}}` : String(proposedVal);
+        const radMatch = rawCandidateValStr.match(/(\d+(?:\.\d+)?\s*\*?\s*)?(?:\\?sqrt|√)\s*[\({]?\s*(\d+(?:\.\d+)?)\s*[\)}]?/i);
+        const cleanRootLatex = radMatch
+          ? `${(radMatch[1] || '').replace(/\s*\*?\s*$/, '')}\\sqrt{${radMatch[2]}}`
+          : String(proposedVal);
         const subExpr = eqParts[0].trim().replace(new RegExp(`(?<![a-zA-Z])${proposedVar}(?![a-zA-Z])`, 'g'), `(${isRadicalInput ? cleanRootLatex : proposedVal})`);
         const roundedLhs = Number.isFinite(lhsVal) ? Number(lhsVal.toFixed(6)) : lhsVal;
 

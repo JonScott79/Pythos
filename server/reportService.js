@@ -124,8 +124,8 @@ function sanitizeForPrivacy(text) {
   return text
     // Redact email addresses
     .replace(/[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+/g, '[REDACTED_EMAIL]')
-    // Redact phone numbers (e.g. 555-123-4567, (555) 123-4567)
-    .replace(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g, '[REDACTED_PHONE]')
+    // Redact phone numbers (e.g. 555-123-4567, (555) 123-4567) without redacting decimal floats like 4.2426406871
+    .replace(/(?<![.\d])(?:\+?\d{1,3}[-\s]?)?(?:\(\d{3}\)[-\s]?\d{3}[-\s]\d{4}|\d{3}([-\s.])\d{3}\1\d{4})(?![.\d])/g, '[REDACTED_PHONE]')
     // Redact IPv4 addresses
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]')
     // Redact Bearer / JWT / Auth tokens
@@ -191,9 +191,9 @@ function createReport({
   const targetDir = ensureDateDir(dateFolder);
   const filePath = path.join(targetDir, `${reportId}.json`);
 
-  // Resolve classification: 'student' | 'system_auto_flag' | 'test'
+  // Resolve classification: 'student' | 'system_auto_flag' | 'system_unverified_blind_spot' | 'test'
   let resolvedSource = source;
-  if (resolvedSource !== 'system_auto_flag' && resolvedSource !== 'test') {
+  if (resolvedSource !== 'system_auto_flag' && resolvedSource !== 'system_unverified_blind_spot' && resolvedSource !== 'test') {
     // If explicitly marked as test or run within automated test environment with test metadata
     const isTestMetadata = metadata && (metadata.testId || metadata.isTest || metadata.client_version === 'v2.1');
     if (isTestMetadata || process.env.NODE_ENV === 'test' && source === 'test') {
@@ -282,7 +282,7 @@ async function createReportAsync({
   }
 
   let resolvedSource = source;
-  if (resolvedSource !== 'system_auto_flag' && resolvedSource !== 'test') {
+  if (resolvedSource !== 'system_auto_flag' && resolvedSource !== 'system_unverified_blind_spot' && resolvedSource !== 'test') {
     const isTestMetadata = metadata && (metadata.testId || metadata.isTest || metadata.client_version === 'v2.1');
     if (isTestMetadata || (process.env.NODE_ENV === 'test' && source === 'test')) {
       resolvedSource = 'test';
@@ -746,6 +746,8 @@ function formatReportAsMarkdown(report) {
 module.exports = {
   isReportingEnabled,
   setReportingEnabled,
+  sanitizeForPrivacy,
+  sanitizeObjectDeep,
   createReport,
   createReportAsync,
   isValidReportId,

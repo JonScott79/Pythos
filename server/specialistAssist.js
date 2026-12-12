@@ -579,14 +579,18 @@ function normalizeEquationForRootSolver(rawEq) {
     s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
     s = s.replace(/\\?log_\s*\{?(\d+(?:\.\d+)?)\}?\s*\(([^()]+)\)/g, '(log($2)/log($1))');
   }
-  // Replace \sin^2 x, sin^2 x, \sin^{2}(x) -> (sin(x))^2
-  s = s.replace(/\\?(sin|cos|tan|csc|sec|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*\(?\s*([a-zA-Z])\s*\)?/g, '($1($3))^$2');
-  // Replace spaceless LaTeX functions (\ln5 -> ln(5), \sin2x -> sin(2x), \cos3x -> cos(3x))
-  s = s.replace(/\\(sin|cos|tan|csc|sec|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '$1($2)');
+  // Normalize implicit digit-function multiplication: 2sin^2X -> 2*sin^2X, 4sinX -> 4*sinX
+  s = s.replace(/(?<![a-zA-Z_.])(\d+(?:\.\d+)?)\s*(?=\\?(?:sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|sqrt|abs)\b|\\?(?:sin|cos|tan|csc|sec|cot)(?:\s*\^|[a-zA-Z]|2x))/g, '$1*');
+  // Replace \sin^2 x, sin^2 x, \sin^{2}(x), 2sin^2X -> (sin(x))^2
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*(?:\(([^()]+)\)|([a-zA-Z])(?![a-zA-Z(]))/g, (_, fn, p, g1, g2) => `(${fn}(${g1 || g2}))^${p}`);
+  // Replace spaceless LaTeX/ASCII trig/log functions (\ln5 -> ln(5), \sin2x -> sin(2x), sinX -> sin(X))
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '$1($2)');
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot)(?!h(?![A-Z0-9]))([a-zA-Z])(?![a-zA-Z(])/g, '$1($2)');
   // Replace \sin x, \csc x, sin x, \ln x, \ln 5 -> fn(arg)
-  s = s.replace(/\\?(sin|cos|tan|csc|sec|cot|log|ln)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?!\s*\()/g, '$1($2)');
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot|log|ln)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?!\s*\()/g, '$1($2)');
   s = s.replace(/\\(sin|cos|tan|csc|sec|cot|log|ln)\b/g, '$1');
   s = s.replace(/\bln\b/g, 'log');
+  s = s.replace(/\)\s*([a-zA-Z])/g, ')*$1');
   s = s.replace(/\\pi\b|π/g, 'pi');
   // Clean braces around exponents ^{3} -> ^3
   s = s.replace(/\^\{\s*([^}]+)\s*\}/g, '^($1)');
@@ -622,7 +626,7 @@ function extractRootSolvingTask(cleanText) {
     if (colonSplit) {
       eqCandidate = colonSplit[1].trim();
     } else {
-      const bareEq = strippedDelims.match(/([0-9a-zA-Z\\()|{}^{}+\-*/.\s]+=[0-9a-zA-Z\\()|{}^{}+\-*/.\s]+)/);
+      const bareEq = strippedDelims.match(/([0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+=[0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+)/);
       if (bareEq) eqCandidate = bareEq[1].trim();
     }
   }
@@ -895,13 +899,25 @@ function formatGroundTruthContext(task, result, userText = '') {
 - Admissible Substitution Roots: ${admStr}
 - Excluded Substitution Roots (outside [-1, 1] or singular): ${exclStr || 'None'}
 - Authoritative General Solutions: ${result.exactResult}
-- Pedagogical Directive: Use ONLY these deterministically computed and verified numerical roots and general solutions. NEVER substitute, round-guess, or invent different numerical approximations.\n`;
+- Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
+    ? 'Authoritative Result is NO_REAL_SOLUTION. Explain clearly that this equation has no real solution (every root of the substituted polynomial lies outside [-1, 1] or violates domain exclusions) and conclude cleanly with \\boxed{\\text{No solution}}.'
+    : 'Use ONLY these deterministically computed and verified numerical roots and general solutions. NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
+      }
+      if (result.operation === 'TRIG_SOLVESET_GENERAL') {
+        return `${header}
+- Operation: ${result.operation}
+- Authoritative General Solutions: ${result.exactResult}${result.latexResult ? ` (LaTeX: ${result.latexResult})` : ''}
+- Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
+    ? 'Authoritative Result is NO_REAL_SOLUTION. State clearly that the equation has no real solution.'
+    : 'Use ONLY these deterministically verified general periodic solutions. Present them in clean exact form and avoid inventing different roots.'}\n`;
       }
       return `${header}
 - Operation: ${result.operation}
-- Polynomial Equation: ${result.polynomial}
+- Polynomial Equation: ${result.polynomial || 'Equation'}
 - Authoritative Verified Real Roots: ${result.exactResult}
-- Pedagogical Directive: Use ONLY these deterministically computed and verified numerical roots. NEVER substitute, round-guess, or invent different numerical approximations.\n`;
+- Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
+    ? 'Authoritative Result is NO_REAL_SOLUTION. State clearly that this equation has no real solution (do not invent roots).'
+    : 'Use ONLY these deterministically computed and verified numerical roots. NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
     }
     if (task.operation === 'EXPRESSION_SIMPLIFICATION') {
       const restrStr = Array.isArray(result.domainRestrictions) && result.domainRestrictions.length > 0

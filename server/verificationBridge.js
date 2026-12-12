@@ -862,18 +862,34 @@ function extractClaims(text, userPrompt = '') {
   const hasAbstractFunctionPlaceholder = (s) =>
     typeof s === 'string' &&
     (/\\Delta\b|Δ|\b[fFgGhH]\s*'+|\b(?:df|dg|dy)\s*\/\s*d[a-zA-Z]|\b[fFgGhH]\s*\(\s*[a-zA-Z0-9+\-*/\s\\Δ,]+\)/.test(s));
+  const stripTrailingUnbalancedBraces = (str) => {
+    let s = String(str || '').replace(/\\(?:\)|\]|\$)/g, '').trim();
+    s = s.replace(/[.,;:]+$/, '').trim();
+    while (s.endsWith('}')) {
+      const opens = (s.match(/\{/g) || []).length;
+      const closes = (s.match(/\}/g) || []).length;
+      if (closes > opens) {
+        s = s.slice(0, -1).trim();
+      } else {
+        break;
+      }
+    }
+    return s.replace(/[.,;:]+$/, '').trim();
+  };
 
   // 1. Definite & Improper Integrals (e.g. \int_0^\infty e^{-x} dx = 1, \int_{0}^{2} 4x\,dx = 8)
   const integralRegex = /\\int_\{?([^}\s]+)\}?\^\{?([^}\s]+)\}?\s*(?:\\left\(|\()?\s*([^=]+?)\s*(?:\\right\))?\s*(?:\\,|\\;|\\!|\s|\*)*d([a-zA-Z])\s*=\s*([^$\n]+)/g;
   let match;
   while ((match = integralRegex.exec(text)) !== null) {
     if (hasAbstractFunctionPlaceholder(match[0])) continue;
-    const cleanIntegrand = match[3].trim().replace(/(?:\\,|\\;|\\!|\s)+$/g, '').trim();
-    const cleanPropVal = match[5].trim()
-      .replace(/\\boxed\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, '$1')
-      .replace(/\\\]|\$\$/g, '')
-      .replace(/[.,;:]+$/, '')
-      .trim();
+    const cleanIntegrand = stripTrailingUnbalancedBraces(match[3].trim().replace(/(?:\\,|\\;|\\!|\s)+$/g, '').trim());
+    const cleanPropVal = stripTrailingUnbalancedBraces(
+      match[5].trim()
+        .replace(/\\boxed\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, '$1')
+        .replace(/\\\]|\$\$/g, '')
+        .replace(/[.,;:]+$/, '')
+        .trim()
+    );
     claims.push({
       domain: 'calculus',
       claim_type: 'definite_integral',
@@ -909,6 +925,8 @@ function extractClaims(text, userPrompt = '') {
         rawRhsChain = rhsSegments[rhsSegments.length - 1];
       }
     }
+    rawIntegrand = stripTrailingUnbalancedBraces(rawIntegrand);
+    rawRhsChain = stripTrailingUnbalancedBraces(rawRhsChain);
     if (rawIntegrand && rawRhsChain && !/\\int|∫/.test(rawRhsChain) && !hasAbstractFunctionPlaceholder(rawRhsChain)) {
       claims.push({
         domain: 'calculus',
@@ -945,15 +963,17 @@ function extractClaims(text, userPrompt = '') {
         .trim();
     };
 
+    const derivScanText = unwrapBoxedLatex(text)
+      .replace(/\\underbrace\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}_\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g, '$1');
     const derivHeaderRe = /\\(?:d|t)?frac\{d(?:\^\s*\{?(\d+)\}?)?\}\{d([a-zA-Z])(?:\^\s*\{?\d+\}?)?\}/g;
     let dhm;
-    while ((dhm = derivHeaderRe.exec(text)) !== null) {
+    while ((dhm = derivHeaderRe.exec(derivScanText)) !== null) {
       const order = dhm[1] ? parseInt(dhm[1], 10) : 1;
       const dVar = dhm[2].trim();
       // Check if \frac{d}{dVar} is preceded by a constant/parameter multiplicative prefactor on the same segment
       // (e.g. "= L^{2}\frac{d}{dr}\left[\frac{1}{r^2} - \frac{r_s}{r^3}\right] = L^{2}\left[...\right]")
       let segmentPreFactor = '';
-      const beforeHeader = text.slice(Math.max(0, dhm.index - 80), dhm.index);
+      const beforeHeader = derivScanText.slice(Math.max(0, dhm.index - 80), dhm.index);
       const segStartMatch = beforeHeader.match(/(?:^|[=$\n]|\\\[)\s*([a-zA-Z0-9_^{}\\]+(?:\s*\\!|\s*\\,|\s)*)$/);
       if (segStartMatch && segStartMatch[1]) {
         const candPre = segStartMatch[1].replace(/\\(?:!|,|;|:)\s*/g, '').trim();
@@ -962,49 +982,50 @@ function extractClaims(text, userPrompt = '') {
         }
       }
       let cursor = dhm.index + dhm[0].length;
-      while (cursor < text.length && /(?:\s|\\,|\\;|\\!)/.test(text.slice(cursor, cursor + 2))) {
-        if (text[cursor] === '\\') cursor += 2;
+      while (cursor < derivScanText.length && /(?:\s|\\,|\\;|\\!)/.test(derivScanText.slice(cursor, cursor + 2))) {
+        if (derivScanText[cursor] === '\\') cursor += 2;
         else cursor++;
       }
-      if (text.slice(cursor, cursor + 5) === '\\left') {
+      if (derivScanText.slice(cursor, cursor + 5) === '\\left') {
         cursor += 5;
-        while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+        while (cursor < derivScanText.length && /\s/.test(derivScanText[cursor])) cursor++;
       }
 
       let rawExpr = '';
       let afterExprIdx = -1;
-      const openCh = text[cursor];
+      const openCh = derivScanText[cursor];
       if (openCh === '[' || openCh === '(' || openCh === '{') {
         const closeCh = openCh === '[' ? ']' : (openCh === '(' ? ')' : '}');
         let depth = 0;
-        for (let k = cursor; k < text.length; k++) {
-          if (text[k] === openCh) depth++;
-          else if (text[k] === closeCh) {
+        for (let k = cursor; k < derivScanText.length; k++) {
+          if (derivScanText[k] === openCh) depth++;
+          else if (derivScanText[k] === closeCh) {
             depth--;
             if (depth === 0) {
-              rawExpr = text.slice(cursor + 1, k).replace(/\\right\s*$/, '').trim();
+              rawExpr = derivScanText.slice(cursor + 1, k).replace(/\\right\s*$/, '').trim();
               afterExprIdx = k + 1;
               break;
             }
           }
         }
       } else {
-        const simpleArgMatch = text.slice(cursor).match(/^([a-zA-Z0-9_^+\-*/.(){}\s\\]+?)(?=\s*=)/);
+        const simpleArgMatch = derivScanText.slice(cursor).match(/^([a-zA-Z0-9_^+\-*/.(){}\s\\]+?)(?=\s*=)/);
         if (simpleArgMatch) {
           rawExpr = simpleArgMatch[1].trim();
           afterExprIdx = cursor + simpleArgMatch[0].length;
         }
       }
 
+      rawExpr = stripTrailingUnbalancedBraces(rawExpr);
       if (!rawExpr || afterExprIdx === -1) continue;
       if (segmentPreFactor) {
         rawExpr = `(${segmentPreFactor})*(${rawExpr})`;
       }
-      const tailAfterExpr = text.slice(afterExprIdx);
+      const tailAfterExpr = derivScanText.slice(afterExprIdx);
       const eqTailMatch = tailAfterExpr.match(/^\s*=\s*([^$\n]+?)(?=\s*(?:\\quad|\\qquad|\$|\\\)|\\\]|\||\\\\|\n|\\end|$))/);
       if (!eqTailMatch) continue;
 
-      const rawPropVal = extractFirstDerivativeRhsSegment(eqTailMatch[1]);
+      const rawPropVal = stripTrailingUnbalancedBraces(extractFirstDerivativeRhsSegment(eqTailMatch[1]));
       if (!rawPropVal || rawPropVal === '0') continue;
       if (hasAbstractFunctionPlaceholder(rawExpr) || hasAbstractFunctionPlaceholder(rawPropVal) || /\\lim\b/i.test(rawPropVal)) continue;
 
@@ -1016,7 +1037,7 @@ function extractClaims(text, userPrompt = '') {
       // Skip general symbolic power-rule template formulas (e.g. d/dx[c*x^n] = c*n*x^(n-1) with symbolic exponent n)
       if (/\^\s*\(?n\b/.test(cleanExpr) && /\bn\b/.test(propVal)) continue;
 
-      const rawMatchFull = text.slice(dhm.index, afterExprIdx + eqTailMatch[0].length).trim();
+      const rawMatchFull = derivScanText.slice(dhm.index, afterExprIdx + eqTailMatch[0].length).trim();
       if (!claims.some(c => c.claim_type === 'derivative' && c.data?.expression === cleanExpr && (c.data?.order || 1) === order)) {
         claims.push({
           domain: 'calculus',
@@ -1107,7 +1128,7 @@ function extractClaims(text, userPrompt = '') {
         const fnEntry = resolveNearestNamedFunction(fnKey, ndm.index);
         if (!fnEntry || (fnEntry.hasExplicitVar && fnEntry.variable !== dVar)) continue;
         if (!new RegExp(`\\b${dVar}\\b`).test(fnEntry.expr)) continue;
-        const rawProp = extractFirstDerivativeRhsSegment(ndm[5]);
+        const rawProp = stripTrailingUnbalancedBraces(extractFirstDerivativeRhsSegment(ndm[5]));
         if (!rawProp || rawProp === '0' || /\\(?:d|t)?frac\{d/.test(rawProp)) continue;
         const normProp = normalizeSymbolicSide(rawProp);
         if (!normProp || normProp === '0' || !new RegExp(`\\b${dVar}\\b`).test(normProp)) continue;
@@ -1155,7 +1176,7 @@ function extractClaims(text, userPrompt = '') {
         const dVar = explicitArgVar || fnEntry.variable;
         if (!dVar || (fnEntry.hasExplicitVar && explicitArgVar && fnEntry.variable !== explicitArgVar)) continue;
 
-        const rawProp = extractFirstDerivativeRhsSegment(rawRhs);
+        const rawProp = stripTrailingUnbalancedBraces(extractFirstDerivativeRhsSegment(rawRhs));
         if (!rawProp || rawProp === '0' || /\\(?:d|t)?frac\{d/.test(rawProp)) continue;
         if (hasAbstractFunctionPlaceholder(rawProp)) continue;
         const normProp = normalizeSymbolicSide(rawProp);
@@ -1181,20 +1202,6 @@ function extractClaims(text, userPrompt = '') {
 
 // 3. Limits (e.g. \lim_{x \to 0} \frac{\sin x}{x} = 1)
   // Math-block-bounded extraction: NEVER cross \], \), $, blank lines, or prose headings!
-  const stripTrailingUnbalancedBraces = (str) => {
-    let s = String(str || '').replace(/\\(?:\)|\]|\$)/g, '').trim();
-    s = s.replace(/[.,;:]+$/, '').trim();
-    while (s.endsWith('}')) {
-      const opens = (s.match(/\{/g) || []).length;
-      const closes = (s.match(/\}/g) || []).length;
-      if (closes > opens) {
-        s = s.slice(0, -1).trim();
-      } else {
-        break;
-      }
-    }
-    return s.replace(/[.,;:]+$/, '').trim();
-  };
   const limitRegex = /\\lim_\{?([a-zA-Z])\s*\\to\s*([^}\n$]+)\}?\s*([^=\n$]{1,140}?)\s*=\s*([^\n$]+)/g;
   while ((match = limitRegex.exec(text)) !== null) {
     const rawExprPart = match[3];
@@ -1845,13 +1852,14 @@ function extractClaims(text, userPrompt = '') {
       const found = [];
       // Match v_1 = 0.1129, v_{1} \approx -2.018, v \approx 0.1132 (+ 2k\pi)
       const re = new RegExp(
-        `(?:^|[^a-zA-Z0-9_\\\\])${targetVar}(?:_\\{?\\d+\\}?)?\\s*${approxOp}\\s*(${numTok})(?:\\s*\\+\\s*(?:2\\s*)?[knm]\\s*(?:\\\\pi|pi))?`,
+        `(?:^|[^a-zA-Z0-9_\\\\])${targetVar}(?:_\\{?\\d+\\}?)?\\s*${approxOp}\\s*(${numTok})(?!\\s*(?:\\/|\\^|\\*|√|\\(|\\\\(?!;)|(?:sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|sqrt|pi)\\b)|[a-zA-Z])(?:\\s*\\+\\s*(?:2\\s*)?[knm]\\s*(?:\\\\pi|pi))?`,
         'g'
       );
       let m;
       while ((m = re.exec(sourceText)) !== null) {
-        const prefix = sourceText.slice(Math.max(0, m.index - 25), m.index);
-        if (/\b(?:let|test|try|check|at|no\s+real)\s*$/i.test(prefix)) continue;
+        const prefix = sourceText.slice(Math.max(0, m.index - 35), m.index + 1);
+        if (/\b(?:let|test|try|check|at|no\s+real)\s*$/i.test(prefix.slice(0, -1))) continue;
+        if (/(?:\\?(?:sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln)\s*(?:\^\s*\{?\s*\d+\s*\}?)?\s*)$/i.test(prefix)) continue;
         if (!found.includes(m[1])) found.push(m[1]);
       }
       // Also match comma/or-separated additional roots after "+ 2k\pi", e.g. "x ≈ 0.1132 + 2k\pi, 3.0284 + 2k\pi"
@@ -2767,12 +2775,16 @@ function extractClaims(text, userPrompt = '') {
     }
   }
 
-  // 7. Square root claims
-  const sqrtMatch = text.match(/(?:sqrt|square\s+root\s+of)\s*\(?(\d+(?:\.\d+)?)\)?\s*(?:is|=|is\s+equal\s+to)\s*(\d+(?:\.\d+)?)/i);
-  if (sqrtMatch) {
+  // 7. Square root claims (strict prefix/suffix boundaries so "3\sqrt{2}" or "coefficient of \sqrt{2} is 3" never misparses as "sqrt(2) = 3")
+  const sqrtRegex = /\b(?:sqrt|square\s+root\s+of)\s*\(?(\d+(?:\.\d+)?)\)?\s*(?:is(?:\s+equal\s+to)?|=)\s*([-+]?\d+(?:\.\d+)?)(?!\s*(?:\\|√|\*|\/|\^|\(|[a-zA-Z]))/gi;
+  let sqrtMatch;
+  while ((sqrtMatch = sqrtRegex.exec(text)) !== null) {
+    const preCtx = text.slice(Math.max(0, sqrtMatch.index - 35), sqrtMatch.index);
+    if (/\b(?:coefficient\s+of|multiplier(?:\s+(?:on|of))?|term\s+(?:with|for)|factor\s+of|number\s+of)\s*$/i.test(preCtx)) continue;
     claims.push({
       domain: 'arithmetic',
       claim_type: 'arithmetic',
+      raw_match: sqrtMatch[0],
       data: {
         operation: 'sqrt',
         radicand: parseFloat(sqrtMatch[1]),
@@ -3192,8 +3204,17 @@ function extractClaims(text, userPrompt = '') {
     const normCleanBoxed = normalizeSymbolicSide(cleanBoxedStr);
     const normBoxedRhsTail = boxedRhsTail ? normalizeSymbolicSide(boxedRhsTail) : '';
     const isAlreadyClaimed = claims.some(c => {
-      if (c.data?.raw_val_str === cleanBoxedStr) return true;
-      if (c.data?.proposed_derivative === cleanBoxedStr || c.data?.proposed_antiderivative === cleanBoxedStr) return true;
+      if (c.data?.raw_val_str === cleanBoxedStr || (boxedRhsTail && c.data?.raw_val_str === boxedRhsTail)) return true;
+      if (
+        c.data?.proposed_derivative === cleanBoxedStr ||
+        c.data?.proposed_antiderivative === cleanBoxedStr ||
+        (boxedRhsTail && (
+          c.data?.proposed_derivative === boxedRhsTail ||
+          c.data?.proposed_antiderivative === boxedRhsTail ||
+          normalizeSymbolicSide(c.data?.proposed_derivative) === normBoxedRhsTail ||
+          normalizeSymbolicSide(c.data?.proposed_antiderivative) === normBoxedRhsTail
+        ))
+      ) return true;
       if (c.claim_type === 'symbolic_equivalence' && (
         c.data?.expr2 === cleanBoxedStr ||
         c.data?.expr2 === normCleanBoxed ||
@@ -3215,27 +3236,29 @@ function extractClaims(text, userPrompt = '') {
       if (!isAlreadyClaimed) {
         const isDirectCalculusPrompt = /\b(?:derivative|differentiate|integral|integrate|antiderivative)\b|\\int\b|\\frac\{d\}\{d/i.test(promptStr || '');
         const isBoxedNamedAssignment = /^[a-zA-Z](?:'+|_\{?[a-zA-Z0-9\s]+\}?|\s+_[a-zA-Z0-9]+)*(?:\s*\([a-zA-Z0-9,\s]+\))?\s*=/.test(cleanBoxedStr);
+        const boxedHasIntegral = /\\int\b|∫/.test(cleanBoxedStr);
         const calcClaims = (isDirectCalculusPrompt && !isBoxedNamedAssignment)
           ? claims.filter(c => c.domain === 'calculus' && (c.claim_type === 'derivative' || c.claim_type === 'antiderivative'))
           : [];
         if (calcClaims.length > 0 && cleanBoxedStr) {
           const lastCalc = calcClaims[calcClaims.length - 1];
-          if (lastCalc.claim_type === 'antiderivative' && lastCalc.data?.proposed_antiderivative !== cleanBoxedStr) {
+          const boxedCalcCandidate = (boxedRhsTail || cleanBoxedStr).trim();
+          if (lastCalc.claim_type === 'antiderivative' && boxedCalcCandidate && !/\\int|∫/.test(boxedCalcCandidate) && lastCalc.data?.proposed_antiderivative !== boxedCalcCandidate) {
             claims.push({
               domain: 'calculus',
               claim_type: 'antiderivative',
-              raw_match: `\\int ${lastCalc.data.integrand} d${lastCalc.data.variable || 'x'} = ${cleanBoxedStr}`,
+              raw_match: `\\int ${lastCalc.data.integrand} d${lastCalc.data.variable || 'x'} = ${boxedCalcCandidate}`,
               data: {
                 integrand: lastCalc.data.integrand,
                 variable: lastCalc.data.variable || 'x',
-                proposed_antiderivative: cleanBoxedStr,
-                proposed_value: cleanBoxedStr,
+                proposed_antiderivative: boxedCalcCandidate,
+                proposed_value: boxedCalcCandidate,
                 from_boxed_conclusion: true,
                 userPrompt: promptStr
               },
               userPrompt: promptStr
             });
-          } else if (lastCalc.claim_type === 'derivative' && lastCalc.data?.proposed_derivative !== (normalizeSymbolicSide(cleanBoxedStr) || cleanBoxedStr)) {
+          } else if (lastCalc.claim_type === 'derivative' && !boxedHasIntegral && !cleanBoxedStr.includes('=') && lastCalc.data?.proposed_derivative !== (normalizeSymbolicSide(cleanBoxedStr) || cleanBoxedStr)) {
             const normDerivBoxed = normalizeSymbolicSide(cleanBoxedStr) || cleanBoxedStr;
             claims.push({
               domain: 'calculus',

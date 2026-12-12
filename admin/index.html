@@ -668,6 +668,7 @@
             <select id="queueFilter" class="filter-select" aria-label="Select report queue category" style="font-weight:600;">
               <option value="user" selected>👤 User Reports Only</option>
               <option value="system">🤖 System Auto-Flags</option>
+              <option value="blind_spot">🟡 Checker Blind-Spots (Unverified)</option>
               <option value="all_production">⚡ All Production (User + Auto-Flags)</option>
               <option value="test">🧪 Test Fixture Reports</option>
             </select>
@@ -891,6 +892,10 @@
         sourceParam = "&source=system_auto_flag";
         queueHeading = "🤖 System Auto-Flags";
         metricLabelText = "System Flags";
+      } else if (queue === "blind_spot") {
+        sourceParam = "&source=system_unverified_blind_spot";
+        queueHeading = "🟡 Checker Blind-Spots (Unverified)";
+        metricLabelText = "Blind-Spot Logs";
       } else if (queue === "all_production") {
         includeTestParam = "&includeTest=false";
         queueHeading = "⚡ All Production Reports";
