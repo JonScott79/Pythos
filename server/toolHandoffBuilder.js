@@ -108,7 +108,24 @@ function extractVariables(expr) {
 
 function extractEquationFromPrompt(prompt) {
   if (!prompt || typeof prompt !== 'string') return null;
-  let s = stripOuterMathDelimiters(prompt);
+  // Strip auxiliary piecewise blocks and checklist sections before isolating the primary equation
+  const strippedCases = prompt
+    .replace(/\\begin\{cases\}[\s\S]*?\\end\{cases\}/gi, ' ')
+    .replace(/\bSubject\s+to\s*:?[\s\S]*$/i, '')
+    .replace(/\bAdditional\s+requirements?\s*:?[\s\S]*$/i, '')
+    .trim();
+  const scanSrc = strippedCases.includes('=') ? strippedCases : prompt;
+  // Prefer explicit math delimiter blocks containing '=' (ignoring standalone f(x)=... helper definitions)
+  for (const mb of scanSrc.matchAll(/\$\$([\s\S]*?)\$\$|\$([^$]+)\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/g)) {
+    const inner = (mb[1] || mb[2] || mb[3] || mb[4] || '').trim();
+    if (!inner.includes('=') || /^\s*[fgh]\s*\(\s*[a-zA-Z]\s*\)\s*=/.test(inner)) continue;
+    const normInner = normalizeMathForTools(inner);
+    const parts = normInner.split('=');
+    if (parts.length === 2 && parts[0].trim() && parts[1].trim()) {
+      return `${parts[0].trim()} = ${parts[1].trim()}`;
+    }
+  }
+  let s = stripOuterMathDelimiters(scanSrc);
   // Strip common leading imperatives cleanly
   s = s
     .replace(/^(?:please\s+)?(?:can\s+you\s+|help\s+me\s+)?(?:solve|verify|check|simplify|factor|find\s+(?:all\s+)?(?:real\s+)?(?:values\s+of\s+[a-zA-Z]\s+(?:for|where|such\s+that)\s+|solutions?\s+(?:to|of|for)\s+|roots?\s+(?:to|of|for)\s+)?|graph|plot|sketch|evaluate)\s+(?:for\s+[a-zA-Z]\s*[:,-]?\s*)?(?:the\s+(?:equation|function|identity)\s+)?(?:that\s+)?/i, '')
@@ -267,7 +284,7 @@ function collectDeterministicRestrictions(verificationResults = [], normalizedEx
     for (const r of sources) {
       if (typeof r === 'number' && Number.isFinite(r)) {
         out.add(`${varName} != ${Number.isInteger(r) ? r : Number(r.toFixed(6))}`);
-      } else if (typeof r === 'string' && r.trim()) {
+      } else if (typeof r === 'string' && r.trim() && !/\\begin|\\\\|\n/.test(r)) {
         out.add(r.trim());
       }
     }
@@ -494,7 +511,13 @@ function buildToolHandoffContract({
     }
   }
 
-  normalizedExpr = equationForCheck || graphExpression || normalizeMathForTools(prompt);
+  const rawCompactFallback = normalizeMathForTools(
+    prompt
+      .replace(/\\begin\{cases\}[\s\S]*?\\end\{cases\}/gi, ' ')
+      .replace(/\bSubject\s+to\s*:?[\s\S]*$/i, '')
+      .replace(/\bAdditional\s+requirements?\s*:?[\s\S]*$/i, '')
+  );
+  normalizedExpr = equationForCheck || graphExpression || (rawCompactFallback.length <= 140 ? rawCompactFallback : 'Equation');
   const variables = extractVariables(normalizedExpr);
   if (variables.length > 0 && !variables.includes(primaryVar)) {
     primaryVar = variables[0];

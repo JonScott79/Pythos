@@ -141,6 +141,10 @@ function extractVerifiedGroundTruth({
         exactAnswer: exactAns,
         exactLatex: specRes.latexResult || toCleanMathDisplay(exactAns),
         formattedResult: specRes.formattedResult || exactAns,
+        realDomain: specRes.realDomain || null,
+        realDomainLatex: specRes.realDomainLatex || null,
+        excludedCandidates: Array.isArray(specRes.excludedCandidates) ? specRes.excludedCandidates : [],
+        piecewiseAnalysis: specRes.piecewiseAnalysis || null,
         domainRestrictions: Array.isArray(specRes.domainRestrictions) ? specRes.domainRestrictions : [],
         derivationSteps: Array.isArray(specRes.derivationSteps) ? specRes.derivationSteps : [],
         summary: `${op}: ${specRes.formattedResult || exactAns}`
@@ -554,10 +558,50 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
     if (op === 'ROOT_SOLVING' && /^NO_REAL_SOLUTION$/i.test(String(primary.exactAnswer || ''))) {
       lines.push("Here's the verified result:");
       lines.push('');
-      if (expr) {
+      const hasRichDomainDetail = Boolean(
+        primary.realDomain ||
+        primary.realDomainLatex ||
+        (Array.isArray(primary.excludedCandidates) && primary.excludedCandidates.length > 0) ||
+        primary.piecewiseAnalysis
+      );
+      if (hasRichDomainDetail) {
+        if (expr) {
+          lines.push(`Evaluating the real domain and original equation $${toCleanMathDisplay(expr)}$:`);
+          lines.push('');
+        }
+        if (primary.realDomainLatex || primary.realDomain) {
+          const domDisplay = primary.realDomainLatex
+            ? `$${primary.realDomainLatex}$`
+            : `$${toCleanMathDisplay(primary.realDomain)}$`;
+          const asciiNote = primary.realDomain && primary.realDomainLatex && primary.realDomain !== primary.realDomainLatex
+            ? ` ($${toCleanMathDisplay(primary.realDomain)}$)`
+            : '';
+          lines.push(`- **Real domain:** ${domDisplay}${asciiNote}`);
+        }
+        if (Array.isArray(primary.excludedCandidates) && primary.excludedCandidates.length > 0) {
+          const exclText = primary.excludedCandidates
+            .map(c => `$${primary.variable || 'x'} = ${toCleanMathDisplay(c.value)}$ (${c.reason})`)
+            .join('; ');
+          lines.push(`- **Why algebraic candidates fail:** ${exclText}.`);
+        } else if (expr) {
+          lines.push(`- **Candidate check:** No algebraic candidate simultaneously satisfies all original domain restrictions and the unsimplified equation.`);
+        }
+        const pw = primary.piecewiseAnalysis;
+        if (pw && pw.point !== undefined && pw.point !== null) {
+          const vName = pw.variable || 'x';
+          const limDisp = pw.limitValue !== undefined && pw.limitValue !== null ? toCleanMathDisplay(String(pw.limitValue)) : '';
+          let pwText = `- **Piecewise auxiliary function:** At $${vName} = ${pw.point}$, the rational branch has a removable discontinuity (limit $= ${limDisp}$).`;
+          if (pw.definedValue !== null && pw.definedValue !== undefined) {
+            pwText += pw.holeFilledByPiecewise
+              ? ` Because $f(${pw.point}) = ${pw.definedValue}$ equals that limit, the piecewise rule fills the hole at $(${pw.point}, ${pw.definedValue})$, making $f$ continuous there (while the unsimplified rational expression itself remains undefined at $${vName} = ${pw.point}$).`
+              : ` Since $f(${pw.point}) = ${pw.definedValue}$ differs from the limit, the discontinuity is not filled.`;
+          }
+          lines.push(pwText);
+        }
+      } else if (expr) {
         lines.push(`Checking the domain restrictions and original equation $${toCleanMathDisplay(expr)}$ shows that no real value satisfies the equation (any algebraic candidate is excluded from the domain or extraneous).`);
-        lines.push('');
       }
+      lines.push('');
       lines.push('Therefore, there is **no solution**.');
       lines.push('');
       lines.push(`$$\\boxed{\\text{No solution}}$$`);

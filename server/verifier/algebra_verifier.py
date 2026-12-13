@@ -1021,16 +1021,58 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
         norm1 = _split_juxtaposed_vars(norm1)
         norm2 = _split_juxtaposed_vars(norm2)
 
-        # Collect non-contradictory sign assumptions from stated_restrictions / inline condition (e.g. h > 0, h < 0, x >= 0)
+        # Collect non-contradictory sign assumptions and shifted linear domain bounds from stated_restrictions / inline condition (e.g. h > 0, x > 3, 1 <= x < 5)
         sign_assumptions = {}
+        var_bounds = {}  # var -> {"lo": (Rational, strict) | None, "hi": (Rational, strict) | None, "bad": bool}
         sign_sources = [str(sr) for sr in stated_restrictions if isinstance(sr, str)]
         cond_val = claim.get("condition", "")
         if isinstance(cond_val, str) and cond_val.strip():
             sign_sources.append(cond_val)
+
+        def _record_bound(v_name, op, raw_num_str):
+            if v_name in RESERVED_WORDS:
+                return
+            try:
+                num_val = sp.Rational(raw_num_str)
+            except Exception:
+                return
+            entry = var_bounds.setdefault(v_name, {"lo": None, "hi": None, "bad": False})
+            strict = op in ('>', '<')
+            if op in ('>', '>='):
+                cur = entry["lo"]
+                if cur is None or num_val > cur[0] or (num_val == cur[0] and strict and not cur[1]):
+                    entry["lo"] = (num_val, strict)
+            elif op in ('<', '<='):
+                cur = entry["hi"]
+                if cur is None or num_val < cur[0] or (num_val == cur[0] and strict and not cur[1]):
+                    entry["hi"] = (num_val, strict)
+
         for src in sign_sources:
-            for m_sign in _re.finditer(r'(?<![a-zA-Z0-9_])([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*0(?![0-9.])', src):
+            norm_src = src.replace('\\ge', '>=').replace('\\le', '<=').replace('\\gt', '>').replace('\\lt', '<').replace('≥', '>=').replace('≤', '<=')
+            for m_sign in _re.finditer(r'(?<![a-zA-Z0-9_])([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*0(?![0-9.])', norm_src):
                 v_name, op = m_sign.group(1), m_sign.group(2)
                 sign_assumptions.setdefault(v_name, set()).add(op)
+            for m_b1 in _re.finditer(r'(?<![a-zA-Z0-9_.])([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*([-+]?\d+(?:\.\d+)?)(?![a-zA-Z0-9_.])', norm_src):
+                _record_bound(m_b1.group(1), m_b1.group(2), m_b1.group(3))
+            flip_op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}
+            for m_b2 in _re.finditer(r'(?<![a-zA-Z0-9_.])([-+]?\d+(?:\.\d+)?)\s*(>=|<=|>|<)\s*([a-zA-Z_][a-zA-Z0-9_]*)(?![a-zA-Z0-9_.])', norm_src):
+                _record_bound(m_b2.group(3), flip_op[m_b2.group(2)], m_b2.group(1))
+
+        for v_name, b_entry in var_bounds.items():
+            lo_b, hi_b = b_entry["lo"], b_entry["hi"]
+            if lo_b is not None and hi_b is not None:
+                if lo_b[0] > hi_b[0] or (lo_b[0] == hi_b[0] and (lo_b[1] or hi_b[1] or lo_b[0] == hi_b[0])):
+                    b_entry["bad"] = True
+            # Propagate strictly positive / negative constants into sign_assumptions too
+            if not b_entry["bad"]:
+                if lo_b is not None and (lo_b[0] > 0 or (lo_b[0] == 0 and lo_b[1])):
+                    sign_assumptions.setdefault(v_name, set()).add('>')
+                elif lo_b is not None and lo_b[0] == 0 and not lo_b[1]:
+                    sign_assumptions.setdefault(v_name, set()).add('>=')
+                if hi_b is not None and (hi_b[0] < 0 or (hi_b[0] == 0 and hi_b[1])):
+                    sign_assumptions.setdefault(v_name, set()).add('<')
+                elif hi_b is not None and hi_b[0] == 0 and not hi_b[1]:
+                    sign_assumptions.setdefault(v_name, set()).add('<=')
 
         # Build symbol table with real=True by default (unless complex domain); strip scientific numbers before scanning identifiers
         ident_src = _re.sub(r'\b\d+(?:\.\d+)?[eE][+-]?\d+\b', '', norm1 + ' ' + norm2)
@@ -1038,6 +1080,8 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
         local_syms = {"e": sp.E, "pi": sp.pi, "ln": sp.log, "Abs": sp.Abs, "abs": sp.Abs, "real_root": sp.real_root}
         signed_local_syms = dict(local_syms)
         has_sign_assumptions = False
+        has_shifted_bounds = False
+        shifted_subs = {}
         strict_nonzero_vars = set()
         for ident in all_identifiers:
             if ident == 'I':
@@ -1064,6 +1108,30 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                     has_sign_assumptions = True
                 else:
                     signed_local_syms[ident] = local_syms[ident]
+                b_entry = var_bounds.get(ident)
+                if b_entry and not b_entry["bad"]:
+                    lo_b, hi_b = b_entry["lo"], b_entry["hi"]
+                    if lo_b is not None and hi_b is not None:
+                        u_kw = {"positive": True} if (lo_b[1] and hi_b[1]) else {"nonnegative": True}
+                        u_sym = sp.Symbol(f"_pythos_shift_{ident}", **u_kw)
+                        if not lo_b[1] and hi_b[1]:
+                            shifted_subs[signed_local_syms[ident]] = (lo_b[0] + hi_b[0] * u_sym) / (1 + u_sym)
+                        elif lo_b[1] and not hi_b[1]:
+                            shifted_subs[signed_local_syms[ident]] = (hi_b[0] + lo_b[0] * u_sym) / (1 + u_sym)
+                        else:
+                            # (lo, hi) or [lo, hi]: positive u maps strictly inside (lo, hi)
+                            shifted_subs[signed_local_syms[ident]] = (lo_b[0] + hi_b[0] * u_sym) / (1 + u_sym)
+                        has_shifted_bounds = True
+                    elif lo_b is not None and (lo_b[0] != 0 or not has_sign_assumptions):
+                        u_kw = {"positive": True} if lo_b[1] else {"nonnegative": True}
+                        u_sym = sp.Symbol(f"_pythos_shift_{ident}", **u_kw)
+                        shifted_subs[signed_local_syms[ident]] = lo_b[0] + u_sym
+                        has_shifted_bounds = True
+                    elif hi_b is not None and (hi_b[0] != 0 or not has_sign_assumptions):
+                        u_kw = {"positive": True} if hi_b[1] else {"nonnegative": True}
+                        u_sym = sp.Symbol(f"_pythos_shift_{ident}", **u_kw)
+                        shifted_subs[signed_local_syms[ident]] = hi_b[0] - u_sym
+                        has_shifted_bounds = True
             else:
                 local_syms[ident] = sp.Symbol(ident)
                 signed_local_syms[ident] = local_syms[ident]
@@ -1407,12 +1475,81 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
             except Exception:
                 pass
 
-        # Piecewise / branch sign-scoped conditional equivalence (e.g. For h > 0: |h|/h = h/h; For h < 0: |h|/h = -h/h)
-        if diff != 0 and use_real_domain and has_sign_assumptions:
+        # Piecewise / branch sign-scoped & shifted linear-domain conditional equivalence
+        # e.g. For h > 0: |h|/h = h/h; For x > 3: sqrt((x-2)(x-3)) = sqrt(x-2)*sqrt(x-3)
+        if diff != 0 and use_real_domain and (has_sign_assumptions or has_shifted_bounds):
             try:
                 e1_signed = _apply_real_negative_odd_roots(safe_sympify(norm1, locals=signed_local_syms))
                 e2_signed = _apply_real_negative_odd_roots(safe_sympify(norm2, locals=signed_local_syms))
-                if sp.simplify(sp.trigsimp(e1_signed - e2_signed)) == 0:
+                if shifted_subs:
+                    e1_signed = e1_signed.subs(shifted_subs)
+                    e2_signed = e2_signed.subs(shifted_subs)
+                signed_diff = sp.simplify(sp.trigsimp(e1_signed - e2_signed))
+                if signed_diff != 0:
+                    try:
+                        # Factor polynomial radicands after shift substitution so SymPy splits positive-factor products cleanly
+                        e1_fac = e1_signed.replace(
+                            lambda n: isinstance(n, sp.Pow) and isinstance(n.exp, sp.Rational) and n.exp.q % 2 == 0,
+                            lambda n: sp.Pow(sp.factor(n.base), n.exp)
+                        )
+                        e2_fac = e2_signed.replace(
+                            lambda n: isinstance(n, sp.Pow) and isinstance(n.exp, sp.Rational) and n.exp.q % 2 == 0,
+                            lambda n: sp.Pow(sp.factor(n.base), n.exp)
+                        )
+                        signed_diff = sp.simplify(sp.trigsimp(e1_fac - e2_fac))
+                    except Exception:
+                        pass
+                if signed_diff != 0 and (e1_signed.has(sp.log) or e2_signed.has(sp.log)):
+                    try:
+                        signed_diff = sp.simplify(sp.logcombine(signed_diff, force=False))
+                    except Exception:
+                        pass
+                denom_domain_ok = True
+                if signed_diff == 0 and has_shifted_bounds and restrictions_1 != restrictions_2 and primary_sym is not None:
+                    b_primary = var_bounds.get(str(primary_sym))
+                    if b_primary and not b_primary["bad"]:
+                        lo_b, hi_b = b_primary["lo"], b_primary["hi"]
+                        iv_sym = sp.Interval(
+                            lo_b[0] if lo_b is not None else -sp.oo,
+                            hi_b[0] if hi_b is not None else sp.oo,
+                            left_open=(lo_b[1] if lo_b is not None else True),
+                            right_open=(hi_b[1] if hi_b is not None else True),
+                        )
+                        try:
+                            raw_e1_d = safe_sympify(norm1, locals=local_syms, evaluate=False)
+                            raw_e2_d = safe_sympify(norm2, locals=local_syms, evaluate=False)
+                            d1_zeros = sp.EmptySet
+                            d2_zeros = sp.EmptySet
+                            for atom in sp.preorder_traversal(raw_e1_d):
+                                if isinstance(atom, sp.Pow) and (atom.exp.is_negative or (atom.exp.is_Number and float(atom.exp) < 0)):
+                                    z = sp.solveset(sp.Eq(atom.base, 0), primary_sym, domain=iv_sym)
+                                    if isinstance(z, (sp.FiniteSet, sp.EmptySet.__class__)) or z is sp.EmptySet:
+                                        d1_zeros = d1_zeros | z
+                                    else:
+                                        denom_domain_ok = False
+                            for atom in sp.preorder_traversal(raw_e2_d):
+                                if isinstance(atom, sp.Pow) and (atom.exp.is_negative or (atom.exp.is_Number and float(atom.exp) < 0)):
+                                    z = sp.solveset(sp.Eq(atom.base, 0), primary_sym, domain=iv_sym)
+                                    if isinstance(z, (sp.FiniteSet, sp.EmptySet.__class__)) or z is sp.EmptySet:
+                                        d2_zeros = d2_zeros | z
+                                    else:
+                                        denom_domain_ok = False
+                            if denom_domain_ok and d1_zeros != d2_zeros:
+                                denom_domain_ok = False
+                        except Exception:
+                            denom_domain_ok = False
+                # If shifted closed-bound (both non-strict) was mapped via (lo + hi*w)/(1+w), check hi endpoint too
+                if signed_diff == 0 and denom_domain_ok and has_shifted_bounds and primary_sym is not None:
+                    b_primary = var_bounds.get(str(primary_sym))
+                    if b_primary and b_primary["lo"] and b_primary["hi"] and not b_primary["lo"][1] and not b_primary["hi"][1]:
+                        try:
+                            v1_hi = complex(e1.subs(primary_sym, float(b_primary["hi"][0])).evalf())
+                            v2_hi = complex(e2.subs(primary_sym, float(b_primary["hi"][0])).evalf())
+                            if abs(v1_hi - v2_hi) > 1e-6:
+                                denom_domain_ok = False
+                        except Exception:
+                            denom_domain_ok = False
+                if signed_diff == 0 and denom_domain_ok:
                     return {
                         "verified": True,
                         "status": "CONDITIONALLY_EQUIVALENT",
@@ -1420,7 +1557,7 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                         "domain_assumptions": domain_policy,
                         "stated_restrictions": sorted(list(stated_restrictions), key=str),
                         "domain_restrictions": sorted_restr,
-                        "details": f"Conditional symbolic equivalence verified under stated sign assumption(s): {expr1_str} ≡ {expr2_str}."
+                        "details": f"Conditional symbolic equivalence verified under stated domain/sign assumption(s): {expr1_str} ≡ {expr2_str}."
                     }
             except Exception:
                 pass
@@ -1575,15 +1712,61 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
         else:
             counterexample = None
             if primary_sym is not None and len( (e1.free_symbols | e2.free_symbols) ) == 1:
-                for test_pt in [-3.0, -1.0, 0.0, 1.0, 2.0]:
+                p_name = str(primary_sym)
+                b_p = var_bounds.get(p_name) if not (var_bounds.get(p_name) or {}).get("bad") else None
+                ops_p = sign_assumptions.get(p_name, set())
+                probe_pts = [-3.0, -1.0, 0.0, 1.0, 2.0, 4.0, 5.0]
+                if b_p:
+                    lo_b, hi_b = b_p["lo"], b_p["hi"]
+                    if lo_b is not None and hi_b is not None:
+                        lo_f, hi_f = float(lo_b[0]), float(hi_b[0])
+                        probe_pts = [0.5 * (lo_f + hi_f), (2.0 * lo_f + hi_f) / 3.0, (lo_f + 2.0 * hi_f) / 3.0] + probe_pts
+                    elif lo_b is not None:
+                        lo_f = float(lo_b[0])
+                        probe_pts = [lo_f + 0.5, lo_f + 1.0, lo_f + 2.0, lo_f + 5.0] + probe_pts
+                    elif hi_b is not None:
+                        hi_f = float(hi_b[0])
+                        probe_pts = [hi_f - 0.5, hi_f - 1.0, hi_f - 2.0, hi_f - 5.0] + probe_pts
+
+                def _pt_in_bounds(pt):
+                    if b_p:
+                        lo_b, hi_b = b_p["lo"], b_p["hi"]
+                        if lo_b is not None:
+                            lo_f = float(lo_b[0])
+                            if (pt <= lo_f) if lo_b[1] else (pt < lo_f):
+                                return False
+                        if hi_b is not None:
+                            hi_f = float(hi_b[0])
+                            if (pt >= hi_f) if hi_b[1] else (pt > hi_f):
+                                return False
+                    if '>' in ops_p and pt <= 0:
+                        return False
+                    if '>=' in ops_p and pt < 0:
+                        return False
+                    if '<' in ops_p and pt >= 0:
+                        return False
+                    if '<=' in ops_p and pt > 0:
+                        return False
+                    return True
+
+                fallback_ce = None
+                for test_pt in probe_pts:
+                    if not _pt_in_bounds(test_pt):
+                        continue
                     try:
                         v1 = complex(e1.subs(primary_sym, test_pt).evalf())
                         v2 = complex(e2.subs(primary_sym, test_pt).evalf())
                         if abs(v1 - v2) > 1e-6:
-                            counterexample = f"{primary_sym}={test_pt:g} (LHS={v1.real:g}, RHS={v2.real:g})"
-                            break
+                            both_real = abs(v1.imag) <= 1e-7 and abs(v2.imag) <= 1e-7
+                            if both_real:
+                                counterexample = f"{primary_sym}={test_pt:g} (LHS={v1.real:g}, RHS={v2.real:g})"
+                                break
+                            elif fallback_ce is None and not use_real_domain:
+                                fallback_ce = f"{primary_sym}={test_pt:g} (LHS={v1:g}, RHS={v2:g})"
                     except Exception:
                         pass
+                if counterexample is None and fallback_ce is not None:
+                    counterexample = fallback_ce
             ce_note = f" Counterexample in {domain_policy} domain: {counterexample}." if counterexample else ""
             simp_lhs = None
             simp_lhs_latex = None

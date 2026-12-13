@@ -356,6 +356,66 @@ def solve_equation_roots(payload: dict) -> dict:
                 except Exception:
                     continue
 
+            # Compute exact real domain (intersecting denom != 0, log > 0, even roots >= 0) and excluded algebraic candidates
+            real_domain_str = None
+            real_domain_latex = None
+            excluded_candidates = []
+            try:
+                real_dom = sp.S.Reals if bounded_interval is None else bounded_interval
+                for d_g in raw_dens_g:
+                    if d_g.has(x):
+                        d_zeros = sp.solveset(sp.Eq(d_g, 0), x, domain=sp.S.Reals)
+                        if not isinstance(d_zeros, sp.ConditionSet):
+                            real_dom = real_dom - d_zeros
+                for la in raw_logs_g:
+                    if la.has(x):
+                        la_dom = sp.solveset(la > 0, x, domain=sp.S.Reals)
+                        if not isinstance(la_dom, sp.ConditionSet):
+                            real_dom = real_dom.intersect(la_dom)
+                for sa in raw_sqrts_g:
+                    if sa.has(x):
+                        sa_dom = sp.solveset(sa >= 0, x, domain=sp.S.Reals)
+                        if not isinstance(sa_dom, sp.ConditionSet):
+                            real_dom = real_dom.intersect(sa_dom)
+                if not isinstance(real_dom, sp.ConditionSet):
+                    real_domain_latex = sp.latex(real_dom)
+                    if isinstance(real_dom, sp.Interval) and real_dom.end is sp.oo and real_dom.start.is_number:
+                        op_str = ">" if real_dom.left_open else ">="
+                        real_domain_str = f"{var_name} {op_str} {real_dom.start}"
+                    else:
+                        real_domain_str = str(real_dom)
+            except Exception:
+                pass
+
+            # Surface candidate algebraic roots that solve log-stripped / squared form but fail the original real domain
+            try:
+                alg_cands = []
+                if getattr(lhs_expr, "func", None) == sp.log and getattr(rhs_expr, "func", None) == sp.log and len(lhs_expr.args) == 1 and len(rhs_expr.args) == 1:
+                    alg_cands = sp.solve(sp.Eq(lhs_expr.args[0], rhs_expr.args[0]), x)
+                else:
+                    alg_cands = sp.solve(sp.Eq(lhs_expr, rhs_expr), x)
+                for ac in alg_cands:
+                    try:
+                        ac_c = complex(sp.N(ac, 20))
+                        if not (math.isfinite(ac_c.real) and math.isfinite(ac_c.imag)) or abs(ac_c.imag) > 1e-9:
+                            continue
+                        ac_r = ac_c.real
+                        if any(abs(ac_r - vv) < 1e-9 for vv in valid_vals):
+                            continue
+                        reason = None
+                        if any(abs(complex(sp.N(d.subs(x, ac), 15))) < 1e-9 for d in raw_dens_g if d.has(x)):
+                            reason = "division by zero in original equation"
+                        elif any(abs(complex(sp.N(la.subs(x, ac), 15)).imag) > 1e-9 or complex(sp.N(la.subs(x, ac), 15)).real <= 1e-12 for la in raw_logs_g):
+                            reason = "makes logarithm argument <= 0 (ln(0) or negative log is undefined)"
+                        elif any(abs(complex(sp.N(sa.subs(x, ac), 15)).imag) > 1e-9 or complex(sp.N(sa.subs(x, ac), 15)).real < -1e-9 for sa in raw_sqrts_g):
+                            reason = "makes even-root radicand negative"
+                        if reason:
+                            excluded_candidates.append({"value": str(sp.simplify(ac)), "reason": reason})
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+
             paired = sorted(zip(valid_vals, valid_syms), key=lambda p: p[0])
             valid_vals = [p[0] for p in paired]
             valid_syms = [p[1] for p in paired]
@@ -369,6 +429,8 @@ def solve_equation_roots(payload: dict) -> dict:
                     "exactResult": ", ".join(str(s) for s in valid_syms) if valid_syms else "NO_REAL_SOLUTION",
                     "latexResult": latex_sols,
                     "formattedResult": ", ".join(f"{var_name} = {s}" for s in valid_syms) if valid_syms else "No real solution",
+                    **({"realDomain": real_domain_str, "realDomainLatex": real_domain_latex} if real_domain_str else {}),
+                    **({"excludedCandidates": excluded_candidates} if excluded_candidates else {}),
                 }
         except Exception:
             pass

@@ -613,12 +613,12 @@ function extractSimplificationTask(rawText) {
 function normalizeEquationForRootSolver(rawEq) {
   let s = normalizeUnicodeSuperscriptsForSolver(String(rawEq || '').trim());
   s = s.replace(/^\\\(|\\\)$|^\\\[|\\\]$|^\$\$?|\$\$?$/g, '').trim();
-  s = s.replace(/\\left|\\right/g, '');
+  s = s.replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr)\b/g, '');
   s = s.replace(/\\boxed\{([^}]*)\}/g, '$1');
   // Replace LaTeX fractions \frac{a}{b} -> ((a)/(b)) and radicals \sqrt{a} / √(a) -> sqrt(a)
-  // Loop 3 passes so nested structures like \frac{\sqrt{3}}{2} or \sqrt{\frac{x}{2}} expand completely!
+  // Loop 5 passes so deeply nested structures like \ln(\frac{\sqrt{x^2-5x+6}}{x-2}) expand completely!
   s = s.replace(/\\√/g, '√').replace(/\\∛/g, '∛');
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
     s = s.replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)');
     s = s.replace(/√\s*(\d+(?:\.\d+)?|[a-zA-Z])\b/g, 'sqrt($1)');
     s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
@@ -645,26 +645,72 @@ function normalizeEquationForRootSolver(rawEq) {
   return s;
 }
 
+function extractPiecewiseHoleSpec(rawText) {
+  if (!rawText || typeof rawText !== 'string' || !/\\begin\{cases\}/i.test(rawText)) return null;
+  const m = rawText.match(/([fygh]\s*\(\s*([a-zA-Z])\s*\)\s*=\s*\\begin\{cases\}([\s\S]*?)\\end\{cases\})/i);
+  if (!m) return null;
+  const varName = m[2];
+  const body = m[3];
+  const rows = body.split(/\\\\|\r?\n/).map(r => r.trim()).filter(Boolean);
+  let branchExprRaw = null;
+  let point = null;
+  let definedAtPoint = null;
+  const branchRe = new RegExp(`^(.+?)\\s*,\\s*(?:&\\s*)?${varName}\\s*(?:\\\\neq|!=|≠)\\s*([-+]?\\d+(?:\\.\\d+)?)`, 'i');
+  const valRe = new RegExp(`^([-+]?\\d+(?:\\.\\d+)?)\\s*,\\s*(?:&\\s*)?${varName}\\s*=\\s*([-+]?\\d+(?:\\.\\d+)?)`, 'i');
+  for (const row of rows) {
+    if (!branchExprRaw) {
+      const bm = row.match(branchRe);
+      if (bm) {
+        branchExprRaw = bm[1].replace(/^&\s*/, '').trim();
+        point = bm[2].trim();
+        continue;
+      }
+    }
+    const vm = row.match(valRe);
+    if (vm) {
+      if (!point || vm[2].trim() === point) {
+        definedAtPoint = vm[1].trim();
+      }
+    }
+  }
+  if (!branchExprRaw || !point) return null;
+  const branchExpr = normalizeEquationForRootSolver(branchExprRaw);
+  return { branchExpr, variable: varName, point, definedAtPoint };
+}
+
 function extractRootSolvingTask(cleanText) {
   if (!cleanText || !cleanText.includes('=')) return null;
   const normalizedInput = normalizeUnicodeSuperscriptsForSolver(cleanText);
+  const piecewiseHole = extractPiecewiseHoleSpec(normalizedInput);
+  // Strip auxiliary piecewise "Subject to: f(x) = \begin{cases}...\end{cases}" and requirement checklists before equation extraction
+  const inputWithoutPiecewise = normalizedInput
+    .replace(/\\begin\{cases\}[\s\S]*?\\end\{cases\}/gi, ' ')
+    .replace(/\bSubject\s+to\s*:?[\s\S]*$/i, '')
+    .replace(/\bAdditional\s+requirements?\s*:?[\s\S]*$/i, '')
+    .trim();
+  const scanText = inputWithoutPiecewise.includes('=') ? inputWithoutPiecewise : normalizedInput;
   // Avoid hijacking inequality, graphing prompts, implicit differentiation, logical quantifiers, physics constant assignments, complex-conjugate loci, or conceptual implication questions
-  if (/[<>≤≥]/.test(normalizedInput)) return null;
-  if (/\b(?:graph|plot|sketch|draw)\b/i.test(normalizedInput)) return null;
-  if (/\b(?:dy\s*\/\s*dx|dx\s*\/\s*dt|implicit(?:ly)?\s+differenti|differential\s+equation)\b/i.test(normalizedInput)) return null;
-  if (/\b(?:is\s+the\s+statement|for\s+every\s+real|there\s+exists\s+a\s+real|counterexample|prove\s+that|is\s+.*?\s+true\??)\b/i.test(normalizedInput)) return null;
-  if (/\\(?:overline|bar)\b/.test(normalizedInput)) return null;
-  if (/^\s*if\b[\s\S]*\b(?:does\s+(?:that|it|this)\s+(?:always\s+)?mean|is\s+it\s+(?:always\s+)?true|must\s+(?:it|that)|always\s+imply)\b/i.test(normalizedInput) && !/\bsolve\s+for\b/i.test(normalizedInput)) {
+  if (/[<>≤≥]/.test(scanText)) return null;
+  if (/\b(?:graph|plot|sketch|draw)\b/i.test(scanText)) return null;
+  if (/\b(?:dy\s*\/\s*dx|dx\s*\/\s*dt|implicit(?:ly)?\s+differenti|differential\s+equation)\b/i.test(scanText)) return null;
+  if (/\b(?:is\s+the\s+statement|for\s+every\s+real|there\s+exists\s+a\s+real|counterexample|prove\s+that|is\s+.*?\s+true\??)\b/i.test(scanText)) return null;
+  if (/\\(?:overline|bar)\b/.test(scanText)) return null;
+  if (/^\s*if\b[\s\S]*\b(?:does\s+(?:that|it|this)\s+(?:always\s+)?mean|is\s+it\s+(?:always\s+)?true|must\s+(?:it|that)|always\s+imply)\b/i.test(scanText) && !/\bsolve\s+for\b/i.test(scanText)) {
     return null;
   }
 
-  // Find candidate equation substring containing '=' (non-greedy \(...\) so inner parens like sin(2x) work!)
-  let eqCandidate = normalizedInput;
-  const mathBlock = normalizedInput.match(/\$\$([\s\S]*?)\$\$|\$([^$]+)\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/);
-  if (mathBlock && (mathBlock[1] || mathBlock[2] || mathBlock[3] || mathBlock[4] || '').includes('=')) {
-    eqCandidate = (mathBlock[1] || mathBlock[2] || mathBlock[3] || mathBlock[4] || '').trim();
-  } else {
-    const strippedDelims = normalizedInput
+  // Scan ALL math blocks and pick the primary equation block containing '=' (never stop at an earlier inline \(x\) or \(f(x)=...\) block!)
+  let eqCandidate = null;
+  const mathBlocks = [...scanText.matchAll(/\$\$([\s\S]*?)\$\$|\$([^$]+)\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/g)];
+  for (const mb of mathBlocks) {
+    const inner = (mb[1] || mb[2] || mb[3] || mb[4] || '').trim();
+    if (!inner.includes('=') || /\\begin\{cases\}/i.test(inner)) continue;
+    if (/^\s*[fgh]\s*\(\s*[a-zA-Z]\s*\)\s*=/.test(inner)) continue;
+    eqCandidate = inner;
+    break;
+  }
+  if (!eqCandidate) {
+    const strippedDelims = scanText
       .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
       .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
       .replace(/\s+\b(?:on|in|for|where)\b[\s\S]*$/i, '')
@@ -714,6 +760,7 @@ function extractRootSolvingTask(cleanText) {
     operation: 'ROOT_SOLVING',
     equation: normalized,
     variable,
+    ...(piecewiseHole ? { piecewiseHole } : {}),
     ...(interval ? { interval } : {}),
     ...(complexDomain ? { complexDomain: true } : {})
   };
@@ -787,12 +834,33 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
   }
 
   if (task.domain === 'algebra' && task.operation === 'ROOT_SOLVING') {
-    return await rootSolver.solveEquationRoots(task.equation, {
+    const rootRes = await rootSolver.solveEquationRoots(task.equation, {
       variable: task.variable,
       ...(task.interval ? { interval: task.interval } : {}),
       ...(task.complexDomain ? { complexDomain: true } : {}),
       timeoutMs
     });
+    if (rootRes && task.piecewiseHole && task.piecewiseHole.branchExpr) {
+      try {
+        const limRes = await calculusEngine.limit(task.piecewiseHole.branchExpr, {
+          variable: task.piecewiseHole.variable || task.variable,
+          target: task.piecewiseHole.point,
+          direction: '+-',
+          timeoutMs: Math.min(2500, timeoutMs)
+        });
+        if (limRes && limRes.status === 'VERIFIED') {
+          rootRes.piecewiseAnalysis = {
+            point: task.piecewiseHole.point,
+            variable: task.piecewiseHole.variable || task.variable,
+            branchExpr: task.piecewiseHole.branchExpr,
+            limitValue: limRes.exactResult,
+            definedValue: task.piecewiseHole.definedAtPoint,
+            holeFilledByPiecewise: task.piecewiseHole.definedAtPoint !== null && String(limRes.exactResult).trim() === String(task.piecewiseHole.definedAtPoint).trim()
+          };
+        }
+      } catch (_) {}
+    }
+    return rootRes;
   }
 
   if (task.domain === 'algebra' && task.operation === 'IDENTITY_VERIFICATION') {
@@ -987,13 +1055,21 @@ function formatGroundTruthContext(task, result, userText = '') {
     ? 'Authoritative Result is NO_REAL_SOLUTION. State clearly that the equation has no real solution.'
     : 'Use ONLY these deterministically verified general periodic solutions. Present them in clean exact form and avoid inventing different roots.'}\n`;
       }
+      const domainNote = result.realDomain ? `\n- Authoritative Real Domain: ${result.realDomain}` : '';
+      const exclNote = Array.isArray(result.excludedCandidates) && result.excludedCandidates.length > 0
+        ? `\n- Excluded Algebraic Candidates (fail domain/logs/denominators): ${result.excludedCandidates.map(e => `${e.value} (${e.reason})`).join('; ')}`
+        : '';
+      const pw = result.piecewiseAnalysis;
+      const piecewiseNote = pw
+        ? `\n- Piecewise Auxiliary Function Check: At ${pw.variable} = ${pw.point}, the rational branch has a removable discontinuity (limit = ${pw.limitValue}); ${pw.definedValue !== null ? (pw.holeFilledByPiecewise ? `since f(${pw.point}) = ${pw.definedValue} matches this limit, the piecewise definition fills the removable hole (f is continuous at ${pw.point}), though the unsimplified rational formula itself is undefined at ${pw.point}.` : `f(${pw.point}) = ${pw.definedValue} differs from the limit ${pw.limitValue}.`) : ''}`
+        : '';
       return `${header}
 - Operation: ${result.operation}
-- Polynomial Equation: ${result.polynomial || 'Equation'}
+- Polynomial Equation: ${result.polynomial || result.equation || 'Equation'}${domainNote}${exclNote}${piecewiseNote}
 - Authoritative Verified Real Roots: ${result.exactResult}
 - Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
-    ? 'Authoritative Result is NO_REAL_SOLUTION. State clearly that this equation has no real solution (do not invent roots).'
-    : 'Use ONLY these deterministically computed and verified numerical roots. NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
+    ? 'Authoritative Result is NO_REAL_SOLUTION. Explain clearly WHY (state the exact real domain restrictions, explain why any algebraic candidate fails the original domain/log/denominator, and note any piecewise removable hole if shown above) and conclude with \\boxed{\\text{No solution}}.'
+    : 'Use ONLY these deterministically computed and verified numerical roots and domain bounds. NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
     }
     if (task.operation === 'IDENTITY_VERIFICATION') {
       const restrStr = Array.isArray(result.domainRestrictions) && result.domainRestrictions.length > 0

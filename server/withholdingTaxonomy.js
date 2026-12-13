@@ -750,15 +750,94 @@ function resolveWithholdingDecision({
         }
       };
     }
+
+    // 10e. Non-equivalent expressions & domain restriction mismatches with explicit why/counterexample
+    if (v.status === 'NON_EQUIVALENT' || v.error_type === 'NON_EQUIVALENT_EXPRESSIONS' || v.error_type === 'DOMAIN_RESTRICTION_MISMATCH') {
+      const expr1 = sanitizePlainDetailsText(c?.data?.expr1 || '', 60);
+      const expr2 = sanitizePlainDetailsText(c?.data?.expr2 || '', 60);
+      const pairStr = expr1 && expr2 ? `${expr1} and ${expr2}` : 'the two expressions';
+      const rawDetails = String(v.details || '');
+      const ceMatch = rawDetails.match(/Counterexample[^:]*:\s*([^\n]+?)(?:\.\s*$|\.$|$)/i);
+      const ceText = ceMatch ? sanitizePlainDetailsText(ceMatch[1], 120) : '';
+      if (v.error_type === 'DOMAIN_RESTRICTION_MISMATCH') {
+        const restrList = formatValuesList(v.domain_restrictions || [], 4);
+        const restrClause = restrList ? ` (${restrList})` : '';
+        return {
+          reason: WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED,
+          overrides: {
+            diagnosticHeadline: "An algebraic step dropped a required domain restriction.",
+            diagnosticExplanation: `Simplifying ${pairStr} removed a restriction${restrClause} where one expression is undefined in the real domain, so they are not identical everywhere unless that exclusion is kept.`,
+            diagnosticCause: `Domain mismatch between ${pairStr}${restrClause}.`,
+            diagnosticHelp: "Always keep values that make a denominator zero, a logarithm argument <= 0, or an even-root radicand < 0 before canceling factors.",
+            diagnosticNextStep: "Explicitly preserve the domain exclusions or ask me to check the domain step by step."
+          }
+        };
+      }
+      return {
+        reason: WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED,
+        overrides: {
+          diagnosticHeadline: "An algebraic step failed symbolic equivalence verification.",
+          diagnosticExplanation: `Exact symbolic checking showed that ${pairStr} are not identically equal across the active domain${ceText ? ` (counterexample: ${ceText})` : ''}.`,
+          diagnosticCause: ceText
+            ? `Expressions ${pairStr} give different values at ${ceText}.`
+            : `Symbolic difference between ${pairStr} did not simplify to zero.`,
+          diagnosticHelp: "Check branch cuts (square roots, logarithms), sign assumptions (e.g. positive vs. negative intervals), or missing terms.",
+          diagnosticNextStep: "State the domain constraint if one applies, or resend the equation on its own."
+        }
+      };
+    }
   }
 
-  // 10e. Honest uncertainty diagnostic when intermediate calculations checked out
+  // 10f. Honest uncertainty diagnostic when intermediate calculations checked out
   //      or primary claim returned UNKNOWN / unconfirmed (never branded as invalid or prompt mismatch)
   if (fidelityOutcome && fidelityOutcome.kind === 'UNCERTAINTY') {
     return {
       reason: WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED,
       overrides: fidelityOutcome.overrides
     };
+  }
+
+  // 10g. Informative CAS uncomputable / closed-form unavailable explanations
+  if (safeUnknown.length > 0) {
+    const unk = safeUnknown[0];
+    const uv = unk?.verification || {};
+    const reasonRaw = String(uv.reason || uv.details || '').trim();
+    const cleanReason = sanitizePlainDetailsText(reasonRaw, 150);
+    if (/non[\s-]?elementary|closed[\s-]?form|no\s+elementary/i.test(reasonRaw)) {
+      return {
+        reason: WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED,
+        overrides: {
+          diagnosticHeadline: "This expression has no elementary closed-form formula.",
+          diagnosticExplanation: "The symbolic engine checked this expression and found that it cannot be written in closed form using elementary functions alone (such as polynomials, trig functions, exponentials, or logarithms).",
+          diagnosticCause: cleanReason || "No elementary closed-form expression exists.",
+          diagnosticHelp: "For expressions like this, exact definite bounds can be evaluated numerically or expressed via special functions (e.g., erf, Ei, or Si).",
+          diagnosticNextStep: "Ask for a numerical approximation over specific bounds or a Taylor series expansion instead."
+        }
+      };
+    }
+    if (/ConditionSet|transcendental|unable\s+to\s+solve|cannot\s+solve|unsolvable|not\s+algebraically\s+solvable/i.test(reasonRaw)) {
+      return {
+        reason: WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED,
+        overrides: {
+          diagnosticHeadline: "This equation cannot be solved cleanly in closed elementary form.",
+          diagnosticExplanation: "Symbolic isolation stalled because variables appear inside both algebraic and transcendental terms (or high-degree combinations), so no exact closed-form root formula could be certified.",
+          diagnosticCause: cleanReason || "Symbolic solver could not isolate an elementary closed-form root.",
+          diagnosticHelp: "Equations mixing algebraic and transcendental terms (like x + cos(x) = 0 or e^x = 3x) usually require numerical root finding or special functions like Lambert W.",
+          diagnosticNextStep: "Ask for numerical root approximations on a specific interval, or simplify the equation if possible."
+        }
+      };
+    }
+    if (/timed?\s*out|complexity\s+budget|too\s+complex|limit\s+exceeded/i.test(reasonRaw)) {
+      return {
+        reason: WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED,
+        overrides: {
+          diagnosticHeadline: "Symbolic verification exceeded its computation limit.",
+          diagnosticExplanation: "Simplifying or solving this expression ran past the verifier's deterministic computation budget, so I held back rather than guessing.",
+          diagnosticCause: cleanReason || "Symbolic verification timed out.",
+          diagnosticNextStep: "Break the derivation into smaller steps or send the core equation on its own."
+        }
+      };
+    }
   }
 
   // 11. Honest fallback when structured evidence cannot pinpoint why verification could not confirm it
