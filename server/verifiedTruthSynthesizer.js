@@ -753,8 +753,9 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
         if (primary.realDomainLatex || origRestr.length > 0) {
           const domParts = [];
           if (primary.realDomainLatex) domParts.push(`$${primary.realDomainLatex}$`);
-          if (origRestr.length > 0) {
-            domParts.push(origRestr.map(r => `$${String(r).replace(/!=/g, '\\neq').replace(/>=/g, '\\ge').replace(/<=/g, '\\le')}$`).join(', '));
+          const cleanRestr = origRestr.filter(r => !/\b(?:radicand|logarithm\s+argument|for\s+real\s+values)\b/i.test(String(r || '')));
+          if (cleanRestr.length > 0) {
+            domParts.push(cleanRestr.map(r => `$${String(r).replace(/!=/g, '\\neq').replace(/>=/g, '\\ge').replace(/<=/g, '\\le')}$`).join(', '));
           }
           lines.push(`- **Original domain restrictions (must be fixed before simplifying):** ${domParts.join(' — requiring ')}`);
         }
@@ -768,7 +769,7 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
           for (const c of primary.excludedCandidates) {
             const cDisp = c.latex ? `$${v} = ${c.latex}$` : `$${v} = ${toCleanMathDisplay(c.value)}$`;
             let cleanReason = String(c.reason || '').replace(/!=/g, '\\neq').replace(/<=/g, '\\le').replace(/>=/g, '\\ge');
-            cleanReason = cleanReason.replace(/substitution yields\s+([^)]+)$/i, (_, exprPair) => `substitution yields $${toCleanMathDisplay(exprPair)}$`);
+            cleanReason = cleanReason.replace(/substitution yields\s+([^)]+)(\))?$/i, (_, exprPair, closeP) => `substitution yields $${toCleanMathDisplay(exprPair.trim())}$${closeP || ''}`);
             lines.push(`- **Rejected candidate ${cDisp}:** ${cleanReason}.`);
           }
         }
