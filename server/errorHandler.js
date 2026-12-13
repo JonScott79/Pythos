@@ -83,6 +83,106 @@ function formatRetryNotice(seconds) {
   return ` Please try again in about ${mins} minute${mins === 1 ? '' : 's'}.`;
 }
 
+const PROVIDER_FAILURE_CATEGORIES = Object.freeze({
+  RPM_EXHAUSTION: 'RPM_EXHAUSTION',
+  TPM_EXHAUSTION: 'TPM_EXHAUSTION',
+  CONTEXT_WINDOW_EXHAUSTED: 'CONTEXT_WINDOW_EXHAUSTED',
+  MAX_OUTPUT_TOKENS: 'MAX_OUTPUT_TOKENS',
+  REQUEST_PAYLOAD_TOO_LARGE: 'REQUEST_PAYLOAD_TOO_LARGE',
+  PROVIDER_TIMEOUT: 'PROVIDER_TIMEOUT',
+  MODEL_NOT_FOUND: 'MODEL_NOT_FOUND',
+  AUTH_ERROR: 'AUTH_ERROR',
+  QUOTA_BILLING: 'QUOTA_BILLING',
+  SERVICE_OVERLOADED: 'SERVICE_OVERLOADED',
+  BAD_REQUEST: 'BAD_REQUEST',
+  NETWORK_UNREACHABLE: 'NETWORK_UNREACHABLE',
+  CLIENT_ABORT: 'CLIENT_ABORT',
+  EMPTY_RESPONSE: 'EMPTY_RESPONSE',
+  UNKNOWN: 'UNKNOWN'
+});
+
+/**
+ * Classifies raw upstream provider errors by parsing HTTP status codes, JSON error codes,
+ * and token/limit diagnostics (e.g. Groq 413 TPM Limit vs byte payload vs context window vs RPM).
+ */
+function classifyProviderFailure(err) {
+  if (!err) {
+    return {
+      category: PROVIDER_FAILURE_CATEGORIES.UNKNOWN,
+      statusCode: null,
+      limitTokens: null,
+      requestedTokens: null,
+      singleRequestExceedsTpmLimit: false,
+      retryAfter: undefined
+    };
+  }
+
+  const rawParts = [err.message || '', err.body || ''];
+  const rawText = rawParts.filter(Boolean).join(' ');
+  const msg = rawText.toLowerCase();
+  const statusCode = err.statusCode || err.status || null;
+  const retryAfter = extractRetrySeconds(err);
+
+  let parsedBody = null;
+  if (err.body && typeof err.body === 'string') {
+    try { parsedBody = JSON.parse(err.body); } catch (_) { parsedBody = null; }
+  }
+  const errObj = parsedBody?.error || parsedBody || {};
+  const bodyCode = String(errObj.code || err.code || '').toLowerCase();
+  const bodyType = String(errObj.type || '').toLowerCase();
+  const bodyMsg = String(errObj.message || msg).toLowerCase();
+
+  // Parse explicit Limit / Requested token numbers (e.g., "Limit 8000, Requested 10298")
+  const limitMatch = rawText.match(/\blimit\s*[:=]?\s*(\d+)\b/i);
+  const reqMatch = rawText.match(/\brequested\s*[:=]?\s*(\d+)\b/i);
+  const limitTokens = limitMatch ? parseInt(limitMatch[1], 10) : null;
+  const requestedTokens = reqMatch ? parseInt(reqMatch[1], 10) : null;
+  const singleRequestExceedsTpmLimit = Boolean(
+    limitTokens && requestedTokens && Number.isFinite(limitTokens) && Number.isFinite(requestedTokens) && requestedTokens > limitTokens
+  );
+
+  const isAbort = err.name === 'AbortError' || msg.includes('aborted') || msg.includes('aborterror');
+  const isTimeout = err.code === 'ETIMEDOUT' || err.code === 'ESOCKETTIMEDOUT' || msg.includes('etimedout') || msg.includes('timed out') || msg.includes('timeout');
+  const isNetwork = err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || msg.includes('econnrefused') || msg.includes('enotfound');
+  const isAuth = statusCode === 401 || statusCode === 403 || msg.includes('unauthorized') || msg.includes('forbidden') || bodyCode.includes('invalid_api_key');
+  const isBilling = statusCode === 402 || /\b402\b|payment\s+required|insufficient\s+credits|out\s+of\s+credits/i.test(rawText);
+  const isModelNotFound = statusCode === 404 || bodyCode.includes('model_not_found') || bodyMsg.includes('not_found') || bodyMsg.includes('no longer available');
+  const isEmpty = err.code === 'PRIMARY_EMPTY_RESPONSE' || err.code === 'BACKUP_EMPTY_RESPONSE' || msg.includes('empty candidate response');
+
+  const mentionsTpm = /\b(?:tokens?\s+per\s+minute|tpm|tokens?\s+per\s+day|tpd|token\s+quota)\b/i.test(rawText);
+  const mentionsRpm = /\b(?:requests?\s+per\s+minute|rpm|requests?\s+per\s+day|rpd)\b/i.test(rawText);
+  const mentionsContextWindow = /\b(?:maximum\s+context\s+length|context_length_exceeded|context\s+window|input\s+token\s+count|reduce\s+the\s+length\s+of\s+the\s+messages|exceeds\s+(?:the\s+)?maximum\s+number\s+of\s+tokens)\b/i.test(rawText);
+  const mentionsMaxOutput = /\b(?:max_tokens|max_completion_tokens|maxoutputtokens|output\s+tokens?\s+(?:limit|exceeded))\b/i.test(rawText) || bodyCode === 'max_output_tokens';
+  const mentionsPayloadBytes = /\b(?:entity\s+too\s+large|payload\s+too\s+large|body\s+size|content[-\s]length|image\s+(?:too\s+large|size))\b/i.test(rawText);
+  const isRateLimitSignal = statusCode === 429 || bodyCode === 'rate_limit_exceeded' || bodyType === 'tokens' || bodyType === 'requests' || err.code === 'UPSTREAM_RATE_LIMITED' || msg.includes('rate_limit') || msg.includes('rate limit') || msg.includes('resource_exhausted') || msg.includes('quota');
+
+  let category = PROVIDER_FAILURE_CATEGORIES.UNKNOWN;
+  if (isAbort) category = PROVIDER_FAILURE_CATEGORIES.CLIENT_ABORT;
+  else if (isBilling) category = PROVIDER_FAILURE_CATEGORIES.QUOTA_BILLING;
+  else if (isAuth) category = PROVIDER_FAILURE_CATEGORIES.AUTH_ERROR;
+  else if (isTimeout) category = PROVIDER_FAILURE_CATEGORIES.PROVIDER_TIMEOUT;
+  else if (isModelNotFound) category = PROVIDER_FAILURE_CATEGORIES.MODEL_NOT_FOUND;
+  else if (mentionsContextWindow && !mentionsTpm) category = PROVIDER_FAILURE_CATEGORIES.CONTEXT_WINDOW_EXHAUSTED;
+  else if (mentionsMaxOutput && statusCode === 400) category = PROVIDER_FAILURE_CATEGORIES.MAX_OUTPUT_TOKENS;
+  else if (mentionsTpm || (statusCode === 413 && (bodyCode === 'rate_limit_exceeded' || isRateLimitSignal))) category = PROVIDER_FAILURE_CATEGORIES.TPM_EXHAUSTION;
+  else if (statusCode === 413 || (mentionsPayloadBytes && !isRateLimitSignal)) category = PROVIDER_FAILURE_CATEGORIES.REQUEST_PAYLOAD_TOO_LARGE;
+  else if (mentionsRpm || isRateLimitSignal) category = PROVIDER_FAILURE_CATEGORIES.RPM_EXHAUSTION;
+  else if (isEmpty) category = PROVIDER_FAILURE_CATEGORIES.EMPTY_RESPONSE;
+  else if (isNetwork) category = PROVIDER_FAILURE_CATEGORIES.NETWORK_UNREACHABLE;
+  else if (statusCode === 503 || (statusCode >= 500 && statusCode < 600) || /high\s+demand|overloaded|unavailable/i.test(rawText)) category = PROVIDER_FAILURE_CATEGORIES.SERVICE_OVERLOADED;
+  else if (statusCode === 400 || msg.includes('bad request') || msg.includes('invalid request')) category = PROVIDER_FAILURE_CATEGORIES.BAD_REQUEST;
+
+  return {
+    category,
+    statusCode,
+    bodyCode: bodyCode || null,
+    limitTokens,
+    requestedTokens,
+    singleRequestExceedsTpmLimit,
+    retryAfter
+  };
+}
+
 /**
  * Classifies any upstream or internal error into the standardized Pythos taxonomy.
  * 
@@ -99,29 +199,33 @@ function classifyUpstreamError(err, context = 'text') {
     };
   }
 
+  const failureDiag = classifyProviderFailure(err);
   const msg = (err.message || '').toLowerCase();
-  const statusCode = err.statusCode || err.status || null;
-  const isTimeout = err.code === 'ETIMEDOUT' || msg.includes('etimedout') || msg.includes('timed out') || msg.includes('timeout');
-  const isAbort = err.name === 'AbortError' || msg.includes('aborted') || msg.includes('aborterror');
-  const isNetworkRefused = err.code === 'ECONNREFUSED' || msg.includes('econnrefused') || err.code === 'ENOTFOUND' || msg.includes('enotfound');
-  const isRateLimit = statusCode === 429 || err.code === 'UPSTREAM_RATE_LIMITED' || msg.includes('rate_limit') || msg.includes('rate limit') || msg.includes('tokens per day') || msg.includes('resource_exhausted') || msg.includes('quota');
-  const isPayloadTooLarge = statusCode === 413 || msg.includes('request too large') || msg.includes('payload too large');
-  const isModelNotFound = statusCode === 404 || msg.includes('not_found') || msg.includes('no longer available');
-  const isEmptyResponse = err.code === 'PRIMARY_EMPTY_RESPONSE' || err.code === 'BACKUP_EMPTY_RESPONSE' || msg.includes('empty candidate response');
-  const isAuthError = statusCode === 401 || statusCode === 403 || msg.includes('unauthorized') || msg.includes('forbidden') || msg.includes('invalid_api_key');
-  const isBadRequest = statusCode === 400 || msg.includes('bad request') || msg.includes('invalid request');
-  const isServerError = (statusCode >= 500 && statusCode < 600) || isEmptyResponse;
+  const statusCode = failureDiag.statusCode;
+  const isTimeout = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.PROVIDER_TIMEOUT;
+  const isAbort = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.CLIENT_ABORT;
+  const isNetworkRefused = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.NETWORK_UNREACHABLE;
+  const isRateLimit = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.RPM_EXHAUSTION || failureDiag.category === PROVIDER_FAILURE_CATEGORIES.TPM_EXHAUSTION;
+  const isContextExhausted = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.CONTEXT_WINDOW_EXHAUSTED;
+  const isMaxOutputViolation = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.MAX_OUTPUT_TOKENS;
+  const isPayloadTooLarge = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.REQUEST_PAYLOAD_TOO_LARGE;
+  const isModelNotFound = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.MODEL_NOT_FOUND;
+  const isEmptyResponse = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.EMPTY_RESPONSE;
+  const isAuthError = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.AUTH_ERROR;
+  const isBadRequest = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.BAD_REQUEST;
+  const isServerError = failureDiag.category === PROVIDER_FAILURE_CATEGORIES.SERVICE_OVERLOADED || isEmptyResponse;
 
-  const retrySeconds = extractRetrySeconds(err);
+  const retrySeconds = failureDiag.retryAfter;
   const effectiveRetrySeconds = retrySeconds || (isRateLimit && context === 'vision' ? 15 : undefined);
   const retryNotice = formatRetryNotice(effectiveRetrySeconds);
 
-  // 1. Rate Limit (HTTP 429)
+  // 1. Rate Limit (RPM / TPM Exhaustion — including Groq 413 TPM exceedances)
   if (isRateLimit) {
     const isVision = context === 'vision' || msg.includes('vision') || msg.includes('qwen') || msg.includes('gemini');
     return {
       status: 429,
       error: 'UPSTREAM_RATE_LIMITED',
+      failureCategory: failureDiag.category,
       message: isVision
         ? `⏳ The vision reasoning service is temporarily busy with high demand.${retryNotice || ' Please try again in a few moments.'}`
         : `⏳ Pythos is temporarily handling many queries.${retryNotice || ' Please wait a moment and try again.'}`,
@@ -130,12 +234,26 @@ function classifyUpstreamError(err, context = 'text') {
     };
   }
 
-  // 1b. Payload / Image Request Too Large (HTTP 413)
+  // 1a. Context Window / Max Output Token violations
+  if (isContextExhausted || isMaxOutputViolation) {
+    return {
+      status: 400,
+      error: isContextExhausted ? 'CONTEXT_WINDOW_EXHAUSTED' : 'MAX_OUTPUT_TOKENS',
+      failureCategory: failureDiag.category,
+      message: isContextExhausted
+        ? '⚠️ This conversation exceeded the model context limit. Please start a fresh chat or shorten the prompt.'
+        : '⚠️ Output length limit was reached. Please try again.',
+      sanitizedDetail: sanitizeErrorDetail(err)
+    };
+  }
+
+  // 1b. Payload / Image Request Too Large (true byte/image HTTP 413)
   if (isPayloadTooLarge) {
     return {
       status: 413,
       error: 'UPSTREAM_PAYLOAD_TOO_LARGE',
-      message: '⚠️ That image request was too large to process at once. Please crop more tightly around the problem and try again.',
+      failureCategory: failureDiag.category,
+      message: '⚠️ That request payload was too large to process at once. Please crop or trim it and try again.',
       sanitizedDetail: sanitizeErrorDetail(err)
     };
   }
@@ -223,6 +341,8 @@ function classifyUpstreamError(err, context = 'text') {
 }
 
 module.exports = {
+  PROVIDER_FAILURE_CATEGORIES,
+  classifyProviderFailure,
   sanitizeErrorDetail,
   extractRetrySeconds,
   classifyUpstreamError

@@ -66,6 +66,30 @@ const PROPOSITION_ROLES = Object.freeze({
   EXPLANATORY_NON_ASSERTION: 'EXPLANATORY_NON_ASSERTION'
 });
 
+const CLAIM_PROVENANCE = Object.freeze({
+  ASSISTANT_ASSERTED: 'ASSISTANT_ASSERTED',
+  USER_PROPOSED_QUOTE: 'USER_PROPOSED_QUOTE',
+  CONDITIONAL_CANDIDATE_EVAL: 'CONDITIONAL_CANDIDATE_EVAL',
+  HYPOTHETICAL_SUPPOSITION: 'HYPOTHETICAL_SUPPOSITION',
+  VERIFIED_CONCLUSION: 'VERIFIED_CONCLUSION'
+});
+
+const ASSERTION_POLARITY = Object.freeze({
+  ENDORSED: 'ENDORSED',
+  REJECTED: 'REJECTED',
+  QUOTED_NEUTRAL: 'QUOTED_NEUTRAL'
+});
+
+const TASK_TYPES = Object.freeze({
+  SOLVE: 'SOLVE',
+  EXPLAIN: 'EXPLAIN',
+  VERIFY: 'VERIFY',
+  CRITIQUE: 'CRITIQUE',
+  COMPARE: 'COMPARE',
+  IDENTIFY_ERRORS: 'IDENTIFY_ERRORS',
+  PROVE_OR_DISPROVE: 'PROVE_OR_DISPROVE'
+});
+
 const KNOWN_SYMBOLIC_PARAMETERS = new Set([
   'r_s', 'rs', 'L', 'G', 'M', 'c', 'g', 'm', 'k', 'n', 'C', 'R', 'T_H', 'T_C', 'v_0', 'b_crit'
 ]);
@@ -357,6 +381,10 @@ function buildMathIR(rawInput, options = {}) {
   const canonical = options.canonical || toCanonicalMath(raw);
   const astSummary = parseCanonicalToAstSummary(canonical);
   const explicitRestrictions = extractCanonicalRestrictions(`${options.userPrompt || ''}\n${raw}`);
+  const originalDomainProfile = options.originalDomainProfile || (options.userPrompt ? extractOriginalDomainProfile(options.userPrompt) : null);
+  const originalRestrictions = Array.isArray(options.originalDomainRestrictions)
+    ? options.originalDomainRestrictions
+    : (originalDomainProfile ? originalDomainProfile.restrictions : []);
 
   const allSymbols = astSummary.symbols || [];
   const variables = [];
@@ -420,8 +448,285 @@ function buildMathIR(rawInput, options = {}) {
     variables,
     parameters,
     assumptions: options.assumptions || ['domain:real'],
-    domainRestrictions: [...new Set([...explicitRestrictions, ...naturalRestrictions])],
+    originalDomainRestrictions: [...new Set(originalRestrictions)],
+    domainRestrictions: [...new Set([...explicitRestrictions, ...naturalRestrictions, ...originalRestrictions])],
     ast: astSummary
+  };
+}
+
+/**
+ * Normalizes a mathematical equation side for structural provenance matching.
+ */
+function canonicalPairKey(lhsRaw, rhsRaw) {
+  const normSide = (s) => toCanonicalMath(String(s || ''))
+    .replace(/\blog\s*\(/gi, 'ln(')
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3')
+    .replace(/\s+/g, '')
+    .trim();
+  const l = normSide(lhsRaw);
+  const r = normSide(rhsRaw);
+  if (!l || !r) return null;
+  return { lhs: l, rhs: r, key: `${l}=${r}`, swappedKey: `${r}=${l}` };
+}
+
+/**
+ * Classifies the requested task semantics from the user prompt so recovery and
+ * verification preserve Critique, Explain, Verify, Compare, Identify Errors, Prove/Disprove, or Solve goals.
+ */
+function classifyUserTask(promptText = '') {
+  const p = String(promptText || '');
+  const hasProposedWork = /\b(?:a\s+proposed\s+(?:solution|derivation|proof|method)|proposed\s+(?:solution|derivation|steps?)|student(?:'s)?\s+(?:solution|work|derivation|attempt))\b/i.test(p);
+  const asksCritique = hasProposedWork || /\b(?:determine\s+whether\s+(?:the\s+)?(?:proposed|derivation|solution|steps?)\s+(?:is|are)\s+correct|critique|audit|evaluate\s+the\s+(?:proposed|derivation))\b/i.test(p);
+  const asksIdentifyErrors = /\b(?:identify\s+(?:every|all|any|the)\s+(?:invalid|wrong|erroneous|incorrect|flawed)\s+steps?|find\s+the\s+(?:error|mistake)|where\s+(?:is|did)\s+the\s+(?:error|mistake))\b/i.test(p);
+  const asksCompare = /\b(?:compare|different\s+method|alternative\s+method|contrast\s+the\s+two)\b/i.test(p);
+  const asksProveOrDisprove = /\b(?:prove\s+or\s+disprove|prove\s+that|show\s+that\s+.*=|verify\s+(?:the\s+)?identity|establish\s+(?:the\s+)?identity)\b/i.test(p);
+  const asksVerify = /\b(?:check\s+my\s+work|verify\s+(?:every|each|the\s+complete|this|whether)|is\s+this\s+(?:correct|right|valid))\b/i.test(p);
+  const asksExplain = /\b(?:explain\s+why|why\s+(?:does|is|do|did|cannot|can't)|demonstrate\s+that|do\s+not\s+simply\s+repeat)\b/i.test(p);
+
+  let primaryTask = TASK_TYPES.SOLVE;
+  if (asksIdentifyErrors) primaryTask = TASK_TYPES.IDENTIFY_ERRORS;
+  else if (asksCritique) primaryTask = TASK_TYPES.CRITIQUE;
+  else if (asksCompare) primaryTask = TASK_TYPES.COMPARE;
+  else if (asksProveOrDisprove) primaryTask = TASK_TYPES.PROVE_OR_DISPROVE;
+  else if (asksVerify && !/\bsolve\b/i.test(p)) primaryTask = TASK_TYPES.VERIFY;
+  else if (asksExplain && !/\bsolve\s+the\s+following\b/i.test(p)) primaryTask = TASK_TYPES.EXPLAIN;
+
+  return {
+    primaryTask,
+    requiresCritique: asksCritique || asksIdentifyErrors,
+    requiresExplanation: asksExplain || asksCritique || asksIdentifyErrors,
+    preserveDomainRequired: /\b(?:preserve\s+.*domain|domain\s+restrictions?|not\s+allow\s+.*back\s+into\s+the\s+domain)\b/i.test(p),
+    verifyRootsRequired: /\b(?:verify\s+(?:every|each|the\s+complete)|why\s+the\s+other\s+.*root\s+is\s+invalid|fails?\s+the\s+original\s+equation)\b/i.test(p),
+    doNotRepeatBareAnswer: /\b(?:do\s+not\s+simply\s+repeat|do\s+not\s+just\s+give)\b/i.test(p)
+  };
+}
+
+/**
+ * Extracts normalized equations from the prompt's user-proposed / student derivation section
+ * (isolated cleanly between "A proposed solution is:" and audit instructions).
+ */
+function extractPromptProposedSteps(promptText = '') {
+  const raw = String(promptText || '');
+  const propStart = raw.search(/\b(?:a\s+proposed\s+(?:solution|derivation|proof)|proposed\s+(?:solution|derivation)|student(?:'s)?\s+(?:solution|work|derivation))\s*(?:is|:)/i);
+  if (propStart === -1) return [];
+  let slice = raw.slice(propStart);
+  const endMatch = slice.match(/\r?\n\s*(?:Determine\s+whether|Identify\s+(?:every|all|any)|Evaluate\s+whether|Check\s+whether|Find\s+(?:all|the)\s+(?:errors?|mistakes?|correct)|Solve\s+independently)\b/i);
+  if (endMatch && endMatch.index > 0) {
+    slice = slice.slice(0, endMatch.index);
+  }
+
+  const stepPairs = [];
+  const mathSegs = [
+    ...[...slice.matchAll(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\\\(([\s\S]*?)\\\)|\$([^$\n]+)\$/g)].map(m => m[1] || m[2] || m[3] || m[4] || ''),
+    ...slice.split(/\r?\n/).filter(l => l.includes('='))
+  ];
+  for (const seg of mathSegs) {
+    const cleanSeg = String(seg || '').replace(/\\boxed\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, '$1').replace(/\s+/g, ' ').trim();
+    if (!cleanSeg.includes('=') || /[<>≤≥]/.test(cleanSeg)) continue;
+    const eqParts = cleanSeg.split('=');
+    if (eqParts.length === 2) {
+      const pair = canonicalPairKey(eqParts[0], eqParts[1]);
+      if (pair && !stepPairs.some(p => p.key === pair.key)) {
+        stepPairs.push(pair);
+      }
+    }
+  }
+  return stepPairs;
+}
+
+/**
+ * Extracts original domain provenance directly from the unsimplified problem equation
+ * BEFORE any user-proposed steps or simplifications.
+ */
+function extractOriginalDomainProfile(promptText = '') {
+  const raw = String(promptText || '');
+  if (!raw.includes('=')) {
+    return { originalEquation: null, restrictions: [], denominators: [], evenRootRadicands: [], logArguments: [], trigPoleArguments: [], excludedNumbers: [] };
+  }
+  const propIdx = raw.search(/\b(?:a\s+proposed\s+(?:solution|derivation)|proposed\s+(?:solution|derivation)|student(?:'s)?\s+(?:solution|work|derivation))\s*(?:is|:)/i);
+  let headText = propIdx > 0 ? raw.slice(0, propIdx) : raw;
+  headText = headText
+    .replace(/(?:Subject\s+to\s*:?\s*)?(?:\\\[|\$\$|\$)?\s*[a-zA-Z]\s*\([a-zA-Z]\)\s*=\s*\\begin\{cases\}[\s\S]*?\\end\{cases\}\s*(?:\\\]|\$\$|\$)?/gi, ' ')
+    .replace(/\bAdditional\s+requirements?\s*:[\s\S]*$/i, '')
+    .trim();
+
+  let origEqRaw = null;
+  for (const mb of headText.matchAll(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\\\(([\s\S]*?)\\\)|\$([^$\n]+)\$/g)) {
+    const inner = (mb[1] || mb[2] || mb[3] || mb[4] || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+    if (!inner.includes('=') || /\\begin\{cases\}|^\s*[fgh]\s*\([a-zA-Z]\)\s*=/.test(inner)) continue;
+    origEqRaw = inner;
+    break;
+  }
+  if (!origEqRaw) {
+    const eqLine = headText.split(/\r?\n/).find(l => l.includes('=') && !/^\s*[fgh]\s*\([a-zA-Z]\)\s*=/.test(l));
+    if (eqLine) origEqRaw = eqLine.trim();
+  }
+  if (!origEqRaw) {
+    return { originalEquation: null, restrictions: [], denominators: [], evenRootRadicands: [], logArguments: [], trigPoleArguments: [], excludedNumbers: [] };
+  }
+
+  const parts = origEqRaw.split('=');
+  if (parts.length !== 2) {
+    return { originalEquation: null, restrictions: [], denominators: [], evenRootRadicands: [], logArguments: [], trigPoleArguments: [], excludedNumbers: [] };
+  }
+  const lhsCanon = toCanonicalMath(parts[0].trim()).replace(/\blog\s*\(/gi, 'ln(');
+  const rhsCanon = toCanonicalMath(parts[1].trim()).replace(/\blog\s*\(/gi, 'ln(');
+  const astL = parseCanonicalToAstSummary(lhsCanon);
+  const astR = parseCanonicalToAstSummary(rhsCanon);
+  const mergeUnique = (a, b) => [...new Set([...(a || []), ...(b || [])])];
+  const denominators = mergeUnique(astL.domainHazards?.denominators, astR.domainHazards?.denominators);
+  const evenRootRadicands = mergeUnique(astL.domainHazards?.evenRootRadicands, astR.domainHazards?.evenRootRadicands);
+  const logArguments = mergeUnique(astL.domainHazards?.logArguments, astR.domainHazards?.logArguments);
+  const trigPoleArguments = mergeUnique(astL.domainHazards?.trigPoleArguments, astR.domainHazards?.trigPoleArguments);
+  const explicit = extractCanonicalRestrictions(headText);
+  const restrictions = [
+    ...new Set([
+      ...explicit,
+      ...denominators.map(d => `${d} != 0`),
+      ...evenRootRadicands.map(r => `${r} >= 0`),
+      ...logArguments.map(a => `${a} > 0`),
+      ...trigPoleArguments
+    ])
+  ];
+
+  // Collect linear excluded numbers like (x - 2) -> 2 for quick checks
+  const excludedNumbers = [];
+  for (const d of denominators) {
+    const linM = String(d).replace(/[()\s]/g, '').match(/^([a-zA-Z])([+\-])(\d+(?:\.\d+)?)$/);
+    if (linM) {
+      const val = linM[2] === '-' ? Number(linM[3]) : -Number(linM[3]);
+      if (Number.isFinite(val)) excludedNumbers.push(val);
+    } else if (/^[a-zA-Z]$/.test(String(d).replace(/[()\s]/g, ''))) {
+      excludedNumbers.push(0);
+    }
+  }
+
+  return {
+    originalEquation: `${lhsCanon} = ${rhsCanon}`,
+    denominators,
+    evenRootRadicands,
+    logArguments,
+    trigPoleArguments,
+    restrictions,
+    excludedNumbers: [...new Set(excludedNumbers)]
+  };
+}
+
+/**
+ * Extracts exact symbolic root bindings (e.g. x_1 = \frac{5-\sqrt{21}}{2}) from response text.
+ * Rejects pure rounded decimal floats (~ 0.21) so symbolic truth is never inferred from rounding.
+ */
+function extractExactBoundRootBindings(responseText = '', originatingEquation = null) {
+  const bindings = {};
+  const txt = String(responseText || '');
+  // Match subscripted root assignments such as x_1 = \frac{5-\sqrt{21}}{2} or x_{2} = 3
+  const assignRe = /(?:^|[\s,$(])([a-zA-Z])_\{?([0-9]+)\}?\s*=\s*([^$\n,;]+?)(?=\s*(?:\\approx|≈|,|;|\\quad|\\qquad|\$|\)|\\\)|\\\]|\r?\n|$))/g;
+  let m;
+  while ((m = assignRe.exec(txt)) !== null) {
+    const baseVar = m[1];
+    const subIdx = m[2];
+    const symKey = `${baseVar}_${subIdx}`;
+    let rhsRaw = m[3].trim();
+    // Never treat approximate or unit expressions as exact symbolic root bindings
+    if (/[≈~]|\\approx|\\pm|±|\\(?:text|mathrm)\s*\{[^}]*(?:m|s|cm|kg|N|J)\}/i.test(rhsRaw)) continue;
+    rhsRaw = rhsRaw.replace(/\\(?:bigl|bigr|Bigl|Bigr|left|right)\b/g, '').replace(/[.)]+$/, '').trim();
+    if (!rhsRaw) continue;
+    const canonRhs = toCanonicalMath(rhsRaw).trim();
+    if (!canonRhs || /[\\{}]/.test(canonRhs)) continue;
+    // Reject bare non-integer decimals unless accompanied by exact fraction/radical syntax
+    if (/^[-+]?\d+\.\d+$/.test(canonRhs)) continue;
+    // Reject self-referential or multi-variable formulas containing the base variable itself
+    if (new RegExp(`(?<![a-zA-Z0-9_])${baseVar}(?![a-zA-Z0-9_])`).test(canonRhs)) continue;
+    if (!bindings[symKey]) {
+      bindings[symKey] = {
+        symbol: symKey,
+        exactExpr: canonRhs,
+        originatingEquation: originatingEquation || null,
+        assumptions: ['domain:real']
+      };
+    }
+  }
+  return bindings;
+}
+
+/**
+ * Classifies explicit claim provenance and assertion polarity from sentence/clause structure
+ * rather than broad negative-word skipping.
+ */
+function classifyClaimProvenanceAndPolarity({
+  lhsRaw = '',
+  rhsRaw = '',
+  enclosingText = '',
+  promptProposedSteps = [],
+  boundRootBindings = {},
+  lhsVars = new Set(),
+  isFinalConclusion = false
+} = {}) {
+  const hasBoundRootVar = [...lhsVars].some(v => Boolean(boundRootBindings && boundRootBindings[v]));
+
+  if (isFinalConclusion) {
+    return {
+      provenance: CLAIM_PROVENANCE.VERIFIED_CONCLUSION,
+      polarity: ASSERTION_POLARITY.ENDORSED
+    };
+  }
+
+  // Isolate the immediate sentence / clause around the claim so negative critique on clause 1
+  // never shields an erroneous assistant endorsement in clause 2!
+  const clauses = String(enclosingText || '')
+    .split(/(?<=[.!?])\s+|\r?\n|;\s*|\b(?:however|but|yet|meanwhile|instead|rather|on\s+the\s+other\s+hand)\b/i)
+    .map(c => c.trim())
+    .filter(Boolean);
+  const pair = canonicalPairKey(lhsRaw, rhsRaw);
+  const lhsCompact = pair ? pair.lhs : '';
+  const rhsCompact = pair ? pair.rhs : '';
+
+  let targetClause = String(enclosingText || '');
+  if (pair) {
+    const exactClause = clauses.find(cl => {
+      const nc = toCanonicalMath(cl).replace(/\s+/g, '');
+      return nc.includes(lhsCompact) && nc.includes(rhsCompact);
+    });
+    if (exactClause) targetClause = exactClause;
+  }
+
+  const matchesPromptProposedStep = Boolean(
+    pair &&
+    Array.isArray(promptProposedSteps) &&
+    promptProposedSteps.some(ps => ps.key === pair.key || ps.swappedKey === pair.key)
+  );
+
+  const hasEndorsementCue = /\b(?:holds?\s+(?:universally|for\s+all|identically)|correctly\s+(?:gives?|yields?|simplifies?|shows?|solves?)|is\s+(?:valid|correct|true|equivalent)|we\s+(?:obtain|get|find|have)|therefore\b|thus\b|hence\b)\b/i.test(targetClause);
+  const hasRejectionCue = /\b(?:invalid|incorrect|erroneous|wrong|flawed|false|fails?|does\s+not\s+(?:hold|satisfy|equal|allow)|not\s+(?:valid|equivalent|reversible|allowed)|drops?\s+(?:the\s+)?(?:domain|restriction)|loses?\s+(?:the\s+)?(?:domain|restriction)|introduces?\s+extraneous|contradiction|excluded|rejected)\b/i.test(targetClause);
+  const hasQuoteAttribution = /\b(?:proposed\s+(?:solution|derivation|step|work|method)|student(?:'s)?\s+(?:solution|derivation|step|work|claim)|step\s*\d+\s+(?:claims?|writes?|cancels?|squares?|asserts?)|in\s+the\s+proposed\s+(?:solution|derivation)|from\s+the\s+proposed)\b/i.test(targetClause);
+
+  if (hasBoundRootVar) {
+    return {
+      provenance: CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL,
+      polarity: hasRejectionCue && !hasEndorsementCue ? ASSERTION_POLARITY.REJECTED : ASSERTION_POLARITY.ENDORSED
+    };
+  }
+
+  // Quoted proposed derivation step is only non-endorsed when structurally present in the prompt's
+  // proposed steps AND syntactically attributed/rejected in the immediate clause without endorsement.
+  if (matchesPromptProposedStep && (hasQuoteAttribution || hasRejectionCue) && !/\b(?:holds?\s+(?:universally|identically|for\s+all)|therefore\b[^.]*correctly)\b/i.test(targetClause)) {
+    return {
+      provenance: CLAIM_PROVENANCE.USER_PROPOSED_QUOTE,
+      polarity: hasRejectionCue ? ASSERTION_POLARITY.REJECTED : ASSERTION_POLARITY.QUOTED_NEUTRAL
+    };
+  }
+
+  if (/\b(?:assume|suppose|hypothetically|if\s+it\s+were)\b/i.test(targetClause) && !hasEndorsementCue) {
+    return {
+      provenance: CLAIM_PROVENANCE.HYPOTHETICAL_SUPPOSITION,
+      polarity: hasRejectionCue ? ASSERTION_POLARITY.REJECTED : ASSERTION_POLARITY.QUOTED_NEUTRAL
+    };
+  }
+
+  return {
+    provenance: CLAIM_PROVENANCE.ASSISTANT_ASSERTED,
+    polarity: ASSERTION_POLARITY.ENDORSED
   };
 }
 
@@ -580,7 +885,9 @@ function enrichClaimsWithContract(claims, verificationResults = [], options = {}
       domain: claim?.domain,
       stepIndex: idx,
       isFinalAnswer,
-      userPrompt: options.userPrompt || claim?.userPrompt
+      userPrompt: options.userPrompt || claim?.userPrompt,
+      originalDomainProfile: options.originalDomainProfile || claim?.data?.originalDomainProfile || null,
+      originalDomainRestrictions: claim?.data?.originalDomainRestrictions
     });
 
     const semanticRole = classifyPropositionRole(claim?.raw_match || exprSource, {
@@ -589,6 +896,9 @@ function enrichClaimsWithContract(claims, verificationResults = [], options = {}
       isChainedStep: total > 1 && idx < total - 1,
       isFinalAnswer
     });
+
+    const provenance = claim?.data?.provenance || (isFinalAnswer ? CLAIM_PROVENANCE.VERIFIED_CONCLUSION : CLAIM_PROVENANCE.ASSISTANT_ASSERTED);
+    const polarity = claim?.data?.polarity || ASSERTION_POLARITY.ENDORSED;
 
     const isVerified = Boolean(verification && verification.verified === true);
     const verificationMethod = verification
@@ -604,12 +914,17 @@ function enrichClaimsWithContract(claims, verificationResults = [], options = {}
       prevStepId,
       nextStepId,
       semanticRole,
+      provenance,
+      polarity,
+      taskType: claim?.data?.taskType || options.taskType || TASK_TYPES.SOLVE,
       claimType: claim?.claim_type || 'unknown',
       domain: claim?.domain || 'general',
       variables: ir.variables,
       parameters: ir.parameters,
       assumptions: ir.assumptions,
+      originalDomainRestrictions: ir.originalDomainRestrictions || [],
       domainRestrictions: ir.domainRestrictions,
+      ...(claim?.data?.symbol_bindings ? { symbolBindings: claim.data.symbol_bindings } : {}),
       ir,
       verificationMethod,
       verificationStatus: verification?.status || 'PENDING',
@@ -624,10 +939,18 @@ function enrichClaimsWithContract(claims, verificationResults = [], options = {}
 module.exports = {
   IR_KINDS,
   PROPOSITION_ROLES,
+  CLAIM_PROVENANCE,
+  ASSERTION_POLARITY,
+  TASK_TYPES,
   buildMathIR,
   analyzeMathjsAst,
   parseCanonicalToAstSummary,
   classifyPropositionRole,
+  classifyUserTask,
+  extractPromptProposedSteps,
+  extractOriginalDomainProfile,
+  extractExactBoundRootBindings,
+  classifyClaimProvenanceAndPolarity,
   extractBoundSubstitutionSpec,
   enrichClaimsWithContract
 };

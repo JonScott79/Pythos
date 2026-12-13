@@ -863,7 +863,14 @@ const { buildTrustedIdentityContext, sanitizeDisplayName, isValidPreferredName }
 
 const contextManager = require('./contextManager');
 const visionExtractor = require('./visionExtractor');
-const { classifyUpstreamError, sanitizeErrorDetail, extractRetrySeconds } = require('./errorHandler');
+const {
+  classifyUpstreamError,
+  sanitizeErrorDetail,
+  extractRetrySeconds,
+  classifyProviderFailure,
+  PROVIDER_FAILURE_CATEGORIES
+} = require('./errorHandler');
+const { classifyUserTask, extractOriginalDomainProfile } = require('./mathIR');
 const { classifyStudentIntent } = require('./studentIntentClassifier');
 const { generatePracticeProblem } = require('./practiceProblemGenerator');
 const { evaluateStudentWork, formatStudentWorkContext, stripModelScratchpad } = require('./studentWorkEvaluator');
@@ -1032,6 +1039,7 @@ function resetAllRateLimits() {
   authRateLimiter.reset();
   mailingRateLimiter.reset();
   if (reportRoutes.resetReportRateLimits) reportRoutes.resetReportRateLimits();
+  if (providerPolicy.clearRateLimits) providerPolicy.clearRateLimits();
 }
 
 app.chatRateLimiter = chatRateLimiter;
@@ -1313,9 +1321,16 @@ async function executeGroqVisionCall(provider, { messages, visionSystemPrompt, o
 /**
  * Discovers a live Gemini model supporting generateContent when the configured model returns 404/deprecated.
  */
+let _geminiModelsCache = { models: null, fetchedAt: 0 };
+
 async function discoverAvailableGeminiModel(geminiApiKey, excludeModel = '') {
   if (!geminiApiKey) return null;
-  const excludeLower = String(excludeModel || '').replace(/^models\//i, '').toLowerCase();
+  const excludeList = Array.isArray(excludeModel) ? excludeModel : [excludeModel];
+  const excludeSet = new Set(
+    excludeList
+      .filter(Boolean)
+      .map(m => String(m).replace(/^models\//i, '').toLowerCase())
+  );
   const preferredModels = [
     'gemini-3.8-flash',
     'gemini-3.0-flash',
@@ -1324,6 +1339,22 @@ async function discoverAvailableGeminiModel(geminiApiKey, excludeModel = '') {
     'gemini-2.0-flash',
     'gemini-2.5-pro'
   ];
+
+  const pickCandidate = (candidates) => {
+    const eligible = candidates.filter(id => id && !excludeSet.has(id.toLowerCase()));
+    for (const pref of preferredModels) {
+      const hit = eligible.find(id => id.toLowerCase() === pref.toLowerCase());
+      if (hit) return hit;
+    }
+    const flashCandidate = eligible.find(id => /^gemini-.*flash/i.test(id) && !/image/i.test(id));
+    if (flashCandidate) return flashCandidate;
+    const anyGemini = eligible.find(id => /^gemini-/i.test(id));
+    return anyGemini || null;
+  };
+
+  if (Array.isArray(_geminiModelsCache.models) && (Date.now() - _geminiModelsCache.fetchedAt) < 3600000) {
+    return pickCandidate(_geminiModelsCache.models);
+  }
 
   return new Promise((resolve) => {
     try {
@@ -1346,16 +1377,11 @@ async function discoverAvailableGeminiModel(geminiApiKey, excludeModel = '') {
             const candidates = (Array.isArray(parsed.models) ? parsed.models : [])
               .filter(m => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
               .map(m => String(m.name || '').replace(/^models\//i, ''))
-              .filter(id => id && id.toLowerCase() !== excludeLower && !/embedding|imagen|veo|tts|robotics|aqa/i.test(id));
+              .filter(id => id && !/embedding|imagen|veo|tts|robotics|aqa/i.test(id));
 
-            for (const pref of preferredModels) {
-              const hit = candidates.find(id => id.toLowerCase() === pref.toLowerCase());
-              if (hit) return resolve(hit);
-            }
-            const flashCandidate = candidates.find(id => /^gemini-.*flash/i.test(id) && !/lite|image/i.test(id));
-            if (flashCandidate) return resolve(flashCandidate);
-            const anyGemini = candidates.find(id => /^gemini-/i.test(id));
-            resolve(anyGemini || null);
+            _geminiModelsCache = { models: candidates, fetchedAt: Date.now() };
+            console.log(`[GEMINI DISCOVERY] Verified live /v1beta/models (${candidates.length} generateContent models): ${candidates.slice(0, 10).join(', ')}`);
+            resolve(pickCandidate(candidates));
           } catch (_) {
             resolve(null);
           }
@@ -1974,8 +2000,10 @@ async function executeGeminiTextCall(provider, { messages, options, timeoutMs = 
   try {
     return await executeCall(currentModel);
   } catch (callErr) {
-    if (callErr.statusCode === 404 || /not_found|no longer available/i.test(String(callErr.body || callErr.message || ''))) {
-      const discoveredModel = await discoverAvailableGeminiModel(geminiApiKey, currentModel);
+    const diag = classifyProviderFailure(callErr);
+    if (diag.category === PROVIDER_FAILURE_CATEGORIES.MODEL_NOT_FOUND) {
+      const exclusions = [currentModel, ...(Array.isArray(options?.excludeGeminiModels) ? options.excludeGeminiModels : [])];
+      const discoveredModel = await discoverAvailableGeminiModel(geminiApiKey, exclusions);
       if (discoveredModel && discoveredModel !== currentModel) {
         console.warn(`[BACKUP TEXT] Gemini model '${currentModel}' unavailable (404). Retrying with discovered model: ${discoveredModel}`);
         return await executeCall(discoveredModel);
@@ -2180,6 +2208,7 @@ async function executeRevisionCall(candidateResult, { revisionPrompt, effectiveO
 
   if (candidateResult.provider && (candidateResult.provider.startsWith('groq-text') || candidateResult.provider.startsWith('gemini-text'))) {
     const triedRev = new Set(['ollama-text']);
+    const failedGeminiModels = [];
     for (let revAttempt = 0; revAttempt < 4; revAttempt++) {
       const revSelection = providerPolicy.selectProvider({ capability: 'text', exclude: Array.from(triedRev) });
       if (!revSelection.provider) break;
@@ -2187,19 +2216,26 @@ async function executeRevisionCall(candidateResult, { revisionPrompt, effectiveO
       triedRev.add(revProv.name);
       try {
         const revRes = revProv.name.startsWith('gemini-text')
-          ? await executeGeminiTextCall(revProv, { messages: revisionPrompt, options: effectiveOptions, timeoutMs, signal })
+          ? await executeGeminiTextCall(revProv, { messages: revisionPrompt, options: { ...(effectiveOptions || {}), excludeGeminiModels: failedGeminiModels }, timeoutMs, signal })
           : await executeGroqTextCall(revProv, { messages: revisionPrompt, options: effectiveOptions, timeoutMs, signal });
         if (revRes && revRes.content && revRes.content.trim()) {
           return revRes.content;
         }
       } catch (revErr) {
-        const revMsg = String(revErr?.message || '');
-        if (revErr?.statusCode === 402 || /\b402\b|payment\s+required/i.test(revMsg)) {
-          providerPolicy.recordRateLimit(revProv.name, 3600);
-        } else if (revErr?.statusCode === 429 || revErr?.statusCode === 503 || /rate_limit|rate limit|quota|high\s+demand|overloaded/i.test(revMsg)) {
-          providerPolicy.recordRateLimit(revProv.name, revErr?.retryAfter || 60);
+        const revDiag = classifyProviderFailure(revErr);
+        if (revProv.name.startsWith('gemini-text') && revProv.model) {
+          failedGeminiModels.push(revProv.model);
         }
-        console.warn(`[VERIFIER] Revision call on '${revProv.name}' failed (${sanitizeErrorDetail(revErr)}). Trying next eligible fallback provider...`);
+        if (revDiag.category === PROVIDER_FAILURE_CATEGORIES.QUOTA_BILLING) {
+          providerPolicy.recordRateLimit(revProv.name, 3600);
+        } else if (revDiag.category === PROVIDER_FAILURE_CATEGORIES.TPM_EXHAUSTION) {
+          providerPolicy.recordRateLimit(revProv.name, revDiag.singleRequestExceedsTpmLimit ? 25 : (revDiag.retryAfter || 45));
+        } else if (revDiag.category === PROVIDER_FAILURE_CATEGORIES.RPM_EXHAUSTION || revDiag.category === PROVIDER_FAILURE_CATEGORIES.SERVICE_OVERLOADED) {
+          providerPolicy.recordRateLimit(revProv.name, revDiag.retryAfter || 60);
+        } else if (revDiag.category === PROVIDER_FAILURE_CATEGORIES.MODEL_NOT_FOUND) {
+          providerPolicy.recordRateLimit(revProv.name, 300);
+        }
+        console.warn(`[VERIFIER] Revision call on '${revProv.name}' failed [category=${revDiag.category}${revDiag.limitTokens ? ` limit=${revDiag.limitTokens} req=${revDiag.requestedTokens}` : ''}] (${sanitizeErrorDetail(revErr)}). Trying next eligible fallback provider...`);
       }
     }
     return '';
@@ -2959,9 +2995,16 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     }
   }
 
-  // Specialist Assist Ground Truth Evaluation (Calculus & Geometry)
+  // Specialist Assist Ground Truth Evaluation (Calculus, Algebra & Geometry)
+  const turnTaskClassification = classifyUserTask(lastUserMsg?.content || effectiveProblemText || '');
+  const turnOriginalDomainProfile =
+    activeProblemState?.active?.originalDomainRestrictions ||
+    extractOriginalDomainProfile(effectiveProblemText || lastUserMsg?.content || '');
   const specialistEval = lastUserMsg
-    ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages)
+    ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages, {
+        activeProblemState,
+        originalDomainProfile: turnOriginalDomainProfile
+      })
     : { contextString: '' };
   const specialistContext = specialistEval?.contextString || '';
 
@@ -3256,6 +3299,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             specialistEval,
             preflightFacts,
             activeProblemState,
+            taskClassification: turnTaskClassification,
+            originalDomainProfile: turnOriginalDomainProfile,
             messages: req.body?.messages || [],
             tutorMode
           });
@@ -3321,6 +3366,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       });
 
       const triedTextProviders = new Set();
+      const failedMainGeminiModels = [];
 
     // Provider Loop: Attempt primary provider (ollama-text).
     // If primary encounters an infrastructure failure (connection drop, timeout, 5xx, or empty response),
@@ -3358,6 +3404,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
               specialistEval,
               preflightFacts,
               activeProblemState,
+              taskClassification: turnTaskClassification,
+              originalDomainProfile: turnOriginalDomainProfile,
               messages: req.body?.messages || [],
               tutorMode
             });
@@ -3488,7 +3536,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           }
           const resGemini = await executeGeminiTextCall(selectedProvider, {
             messages: ollamaMessages,
-            options: effectiveOptions,
+            options: { ...(effectiveOptions || {}), excludeGeminiModels: failedMainGeminiModels },
             timeoutMs: Math.min(REQUEST_TIMEOUT_MS, 20000),
             signal: abortController.signal
           });
@@ -3527,37 +3575,36 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       } catch (callErr) {
         if (abortController.signal.aborted) throw callErr;
 
-        const errMsgStr = String(callErr.message || '');
-        const isPaymentRequired = callErr.statusCode === 402 || /\b402\b|payment\s+required|insufficient\s+credits|out\s+of\s+credits/i.test(errMsgStr);
-        const isRateLimitErr = callErr.statusCode === 429 || /rate_limit|rate limit|quota/i.test(errMsgStr);
-        const isTransientOverload = callErr.statusCode === 503 || /high\s+demand|overloaded|UNAVAILABLE/i.test(errMsgStr);
+        const callDiag = classifyProviderFailure(callErr);
+        if (selectedProvider.name.startsWith('gemini-text') && selectedProvider.model) {
+          failedMainGeminiModels.push(selectedProvider.model);
+        }
+
+        const applyCategoryCooldown = () => {
+          if (callDiag.category === PROVIDER_FAILURE_CATEGORIES.QUOTA_BILLING) {
+            console.warn(`[PROVIDER COOLDOWN] '${selectedProvider.name}' returned HTTP 402 (credits/payment required); placing on 1-hour automatic cooldown.`);
+            providerPolicy.recordRateLimit(selectedProvider.name, 3600);
+          } else if (callDiag.category === PROVIDER_FAILURE_CATEGORIES.TPM_EXHAUSTION) {
+            providerPolicy.recordRateLimit(selectedProvider.name, callDiag.singleRequestExceedsTpmLimit ? 25 : (callDiag.retryAfter || 45));
+          } else if (callDiag.category === PROVIDER_FAILURE_CATEGORIES.RPM_EXHAUSTION || (callDiag.category === PROVIDER_FAILURE_CATEGORIES.SERVICE_OVERLOADED && selectedProvider.name !== 'ollama-text')) {
+            providerPolicy.recordRateLimit(selectedProvider.name, callDiag.retryAfter || 60);
+          } else if (callDiag.category === PROVIDER_FAILURE_CATEGORIES.MODEL_NOT_FOUND) {
+            providerPolicy.recordRateLimit(selectedProvider.name, 300);
+          }
+        };
 
         if (isPrimary) {
           primaryFailureError = callErr;
-          console.warn(`[BACKUP BRAIN] Primary text reasoning failed (${selectedProvider.name}): ${callErr.message}. Checking backup recovery...`);
-          if (isPaymentRequired) {
-            console.warn(`[PROVIDER COOLDOWN] '${selectedProvider.name}' returned HTTP 402 (credits/payment required); placing on 1-hour automatic cooldown.`);
-            providerPolicy.recordRateLimit(selectedProvider.name, 3600);
-          } else if (isRateLimitErr) {
-            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
-          } else if (isTransientOverload) {
-            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
-          }
+          console.warn(`[BACKUP BRAIN] Primary text reasoning failed (${selectedProvider.name}) [category=${callDiag.category}${callDiag.limitTokens ? ` limit=${callDiag.limitTokens} req=${callDiag.requestedTokens}` : ''}]: ${callErr.message}. Checking backup recovery...`);
+          applyCategoryCooldown();
           if (res.headersSent) {
             console.error('[BACKUP BRAIN] Primary failed after HTTP stream headers already sent; cannot recover across stream boundary.');
             throw callErr;
           }
         } else {
           backupFailureError = callErr;
-          console.error(`[BACKUP BRAIN] Backup provider '${selectedProvider.name}' failed:`, callErr.message);
-          if (isPaymentRequired) {
-            console.warn(`[PROVIDER COOLDOWN] '${selectedProvider.name}' returned HTTP 402 (credits/payment required); placing on 1-hour automatic cooldown.`);
-            providerPolicy.recordRateLimit(selectedProvider.name, 3600);
-          } else if (isRateLimitErr) {
-            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
-          } else if (isTransientOverload) {
-            providerPolicy.recordRateLimit(selectedProvider.name, callErr.retryAfter || 60);
-          }
+          console.error(`[BACKUP BRAIN] Backup provider '${selectedProvider.name}' failed [category=${callDiag.category}${callDiag.limitTokens ? ` limit=${callDiag.limitTokens} req=${callDiag.requestedTokens}` : ''}]:`, callErr.message);
+          applyCategoryCooldown();
         }
       }
     }
@@ -3686,7 +3733,9 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
     }
     const stage2VerifyOptions = {
       problemModel: activeProblemModel,
-      studentChallenged: Boolean(challengeAudit?.triggered)
+      studentChallenged: Boolean(challengeAudit?.triggered),
+      taskClassification: turnTaskClassification,
+      originalDomainProfile: turnOriginalDomainProfile
     };
     let { claims, internalContradictions, verificationResults, invalidClaims, unknownClaims, verificationAudit } = await verifyResponseClaims(
       finalContent,
@@ -3705,17 +3754,17 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       try {
         const feedbackLines = [];
         if (Array.isArray(verificationAudit) && verificationAudit.length > 0) {
-          verificationAudit.filter(step => step.verdict !== 'VERIFIED').forEach(step => {
-            feedbackLines.push(`- Step ${step.stepIndex + 1} (${step.verificationMethod}): Evaluated ${step.expressionEvaluated || step.rawClaim}. Expected: ${step.checkedState.expected ?? 'valid mathematical deduction'}, but received ${step.checkedState.proposed ?? 'unverified value'}. ${step.rejectionRationale || ''}`);
+          verificationAudit.filter(step => step.verdict !== 'VERIFIED').slice(0, 4).forEach(step => {
+            feedbackLines.push(`- Step ${step.stepIndex + 1} (${step.verificationMethod}): Evaluated ${String(step.expressionEvaluated || step.rawClaim || '').slice(0, 120)}. Expected: ${step.checkedState.expected ?? 'valid mathematical deduction'}, but received ${step.checkedState.proposed ?? 'unverified value'}. ${String(step.rejectionRationale || '').slice(0, 140)}`.trim());
           });
         }
         if (feedbackLines.length === 0) {
-          invalidClaims.forEach(({ claim, verification }, i) => {
-            feedbackLines.push(`- Step ${i + 1} Error: ${verification.error_type || verification.status}: ${verification.details || verification.reason}`);
+          invalidClaims.slice(0, 4).forEach(({ claim, verification }, i) => {
+            feedbackLines.push(`- Step ${i + 1} Error: ${verification.error_type || verification.status}: ${String(verification.details || verification.reason || '').slice(0, 180)}`);
           });
         }
-        internalContradictions.forEach((ic, i) => {
-          feedbackLines.push(`- Internal Contradiction ${i + 1}: ${ic.details}`);
+        internalContradictions.slice(0, 2).forEach((ic, i) => {
+          feedbackLines.push(`- Internal Contradiction ${i + 1}: ${String(ic.details || '').slice(0, 180)}`);
         });
 
         const hasDomainMismatch = invalidClaims.some(ic => ic?.verification?.error_type === 'DOMAIN_RESTRICTION_MISMATCH');
@@ -3730,7 +3779,10 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           const provenTruthItems = extractVerifiedGroundTruth({
             userPrompt: effectiveVerificationPrompt,
             activeProblemModel,
+            activeProblemState,
             specialistEval,
+            taskClassification: turnTaskClassification,
+            originalDomainProfile: turnOriginalDomainProfile,
             preflightToolResult,
             preflightFacts,
             invalidClaims,
@@ -3984,6 +4036,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             specialistEval,
             preflightFacts,
             activeProblemState,
+            taskClassification: turnTaskClassification,
+            originalDomainProfile: turnOriginalDomainProfile,
             messages: req.body.messages,
             claims,
             verificationResults,
@@ -4436,6 +4490,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         specialistEval,
         preflightFacts,
         activeProblemState,
+        taskClassification: turnTaskClassification,
+        originalDomainProfile: turnOriginalDomainProfile,
         messages: req.body?.messages || [],
         tutorMode
       });
@@ -4449,7 +4505,12 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       let fbVerifications = [];
       let fbValid = true;
       try {
-        const fbAudit = await verifyResponseClaims(fallbackContent, lastUserMsg?.content || '', null);
+        const fbAudit = await verifyResponseClaims(fallbackContent, lastUserMsg?.content || '', null, {
+          problemModel: activeProblemModel,
+          studentChallenged: Boolean(challengeAudit?.triggered),
+          taskClassification: turnTaskClassification,
+          originalDomainProfile: turnOriginalDomainProfile
+        });
         if (fbAudit) {
           fbClaims = fbAudit.claims || [];
           fbVerifications = fbAudit.verificationResults || [];

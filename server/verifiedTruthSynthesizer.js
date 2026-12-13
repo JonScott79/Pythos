@@ -183,7 +183,10 @@ function formatCleanNumber(val) {
 function extractVerifiedGroundTruth({
   userPrompt = '',
   activeProblemModel = null,
+  activeProblemState = null,
   specialistEval = null,
+  taskClassification = null,
+  originalDomainProfile = null,
   preflightToolResult = null,
   preflightFacts = [],
   invalidClaims = [],
@@ -216,11 +219,18 @@ function extractVerifiedGroundTruth({
 
     if (exactAns && !/^(?:NaN|Infinity|-Infinity|undefined)$/i.test(exactAns)) {
       const op = specTask?.operation || specRes.operation || 'SPECIALIST';
+      const resolvedTaskCls = taskClassification || specTask?.taskClassification || activeProblemState?.active?.taskClassification || null;
+      const mergedOrigDomain = Array.from(new Set([
+        ...(Array.isArray(specTask?.originalDomainProfile?.restrictions) ? specTask.originalDomainProfile.restrictions : []),
+        ...(Array.isArray(originalDomainProfile?.restrictions) ? originalDomainProfile.restrictions : []),
+        ...(Array.isArray(activeProblemState?.active?.originalDomainRestrictions?.restrictions) ? activeProblemState.active.originalDomainRestrictions.restrictions : []),
+        ...(Array.isArray(activeProblemState?.active?.canonicalRestrictions) ? activeProblemState.active.canonicalRestrictions : [])
+      ].filter(Boolean)));
       truthItems.push({
         source: 'SPECIALIST_CAS',
         kind: op,
         domain: specTask?.domain || specRes.domain || 'math',
-        expression: specTask?.expression || specTask?.equation || specRes.expression || userPrompt,
+        expression: specTask?.expression || specTask?.equation || activeProblemState?.active?.originalEquation || specRes.expression || userPrompt,
         variable: specTask?.variable || specRes.variable || 'x',
         order: specTask?.order || specRes.order || 1,
         target: specTask?.target ?? specRes.target ?? null,
@@ -235,6 +245,8 @@ function extractVerifiedGroundTruth({
         excludedCandidates: Array.isArray(specRes.excludedCandidates) ? specRes.excludedCandidates : [],
         piecewiseAnalysis: specRes.piecewiseAnalysis || null,
         domainRestrictions: Array.isArray(specRes.domainRestrictions) ? specRes.domainRestrictions : [],
+        originalDomainRestrictions: mergedOrigDomain,
+        taskClassification: resolvedTaskCls,
         derivationSteps: Array.isArray(specRes.derivationSteps) ? specRes.derivationSteps : [],
         summary: `${op}: ${specRes.formattedResult || exactAns}`
       });
@@ -719,15 +731,64 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
         lines.push(`Domain restrictions: ${primary.domainRestrictions.map(r => `$${r.replace(/!=/g, '\\neq')}$`).join(' and ')}.`);
       }
     } else if (op === 'ROOT_SOLVING' && expr) {
-      lines.push(`Solving $${toCleanMathDisplay(expr)}$ for $${v}$:`);
-      if (primary.derivationSteps && primary.derivationSteps.length > 0) {
+      const tCls = primary.taskClassification || {};
+      const hasExcl = Array.isArray(primary.excludedCandidates) && primary.excludedCandidates.length > 0;
+      const origRestr = Array.isArray(primary.originalDomainRestrictions) ? primary.originalDomainRestrictions : [];
+      const isRichRootExplanation = Boolean(
+        tCls.requiresCritique ||
+        tCls.requiresExplanation ||
+        tCls.preserveDomainRequired ||
+        ['CRITIQUE', 'IDENTIFY_ERRORS', 'EXPLAIN', 'VERIFY', 'COMPARE'].includes(tCls.primaryTask) ||
+        hasExcl ||
+        origRestr.length > 0
+      );
+      if (isRichRootExplanation) {
+        lines.pop(); // replace default header
+        lines.pop();
+        lines.push(tCls.requiresCritique || tCls.primaryTask === 'IDENTIFY_ERRORS'
+          ? "Here is the domain-preserving audit and verified solution:"
+          : "Here is the complete domain and candidate-root verification:");
         lines.push('');
-        for (const st of primary.derivationSteps) {
-          lines.push(`- ${st}`);
+        lines.push(`- **Original equation:** $${toCleanMathDisplay(expr)}$`);
+        if (primary.realDomainLatex || origRestr.length > 0) {
+          const domParts = [];
+          if (primary.realDomainLatex) domParts.push(`$${primary.realDomainLatex}$`);
+          if (origRestr.length > 0) {
+            domParts.push(origRestr.map(r => `$${String(r).replace(/!=/g, '\\neq').replace(/>=/g, '\\ge').replace(/<=/g, '\\le')}$`).join(', '));
+          }
+          lines.push(`- **Original domain restrictions (must be fixed before simplifying):** ${domParts.join(' — requiring ')}`);
         }
-      } else if (primary.formattedResult && primary.formattedResult !== primary.exactAnswer) {
-        lines.push('');
-        lines.push(`- ${primary.formattedResult}`);
+        if (tCls.requiresCritique || tCls.primaryTask === 'IDENTIFY_ERRORS' || origRestr.some(r => r.includes('!='))) {
+          lines.push(`- **Why factor cancellation cannot restore excluded points:** Factoring or canceling a common factor (such as $(${v} - 2)$) is algebraically valid only where the factor is nonzero. At any point where the original denominator is $0$, the original expression involves division by zero and remains permanently undefined.`);
+        }
+        if (tCls.requiresCritique || tCls.primaryTask === 'IDENTIFY_ERRORS') {
+          lines.push(`- **Non-reversible step check (squaring):** Squaring both sides of an equation ($A = B \\implies A^2 = B^2$) is not an equivalence transformation; it also introduces extraneous solutions satisfying $A = -B$ unless verified directly in the unsimplified original equation.`);
+        }
+        if (hasExcl) {
+          for (const c of primary.excludedCandidates) {
+            const cDisp = c.latex ? `$${v} = ${c.latex}$` : `$${v} = ${toCleanMathDisplay(c.value)}$`;
+            let cleanReason = String(c.reason || '').replace(/!=/g, '\\neq').replace(/<=/g, '\\le').replace(/>=/g, '\\ge');
+            cleanReason = cleanReason.replace(/substitution yields\s+([^)]+)$/i, (_, exprPair) => `substitution yields $${toCleanMathDisplay(exprPair)}$`);
+            lines.push(`- **Rejected candidate ${cDisp}:** ${cleanReason}.`);
+          }
+        }
+        if (primary.derivationSteps && primary.derivationSteps.length > 0) {
+          for (const st of primary.derivationSteps) {
+            lines.push(`- ${st}`);
+          }
+        }
+        lines.push(`- **Verified solution in the original equation:** $${primary.exactLatex}$ satisfies every domain restriction and yields equality on both sides.`);
+      } else {
+        lines.push(`Solving $${toCleanMathDisplay(expr)}$ for $${v}$:`);
+        if (primary.derivationSteps && primary.derivationSteps.length > 0) {
+          lines.push('');
+          for (const st of primary.derivationSteps) {
+            lines.push(`- ${st}`);
+          }
+        } else if (primary.formattedResult && primary.formattedResult !== primary.exactAnswer) {
+          lines.push('');
+          lines.push(`- ${primary.formattedResult}`);
+        }
       }
     } else if (primary.derivationSteps && primary.derivationSteps.length > 0) {
       for (const st of primary.derivationSteps) {

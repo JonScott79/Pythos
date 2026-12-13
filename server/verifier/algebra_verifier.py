@@ -1431,6 +1431,115 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
         domain_restrictions = restrictions_1 | restrictions_2 | ineq_1 | ineq_2
         sorted_restr = sorted(domain_restrictions, key=lambda x: (0 if isinstance(x, (int, float)) else 1, str(x)))
 
+        # Exact Symbolic Bound-Root Substitution Mode (e.g. evaluating candidate roots x_1, x_2 without float rounding)
+        symbol_bindings_raw = claim.get("symbol_bindings")
+        claim_polarity = str(claim.get("polarity") or "ENDORSED").upper()
+        if isinstance(symbol_bindings_raw, dict) and symbol_bindings_raw:
+            bound_syms = {}
+            for b_name, b_expr_raw in symbol_bindings_raw.items():
+                try:
+                    b_norm = _split_juxtaposed_vars(_norm(str(b_expr_raw)))
+                    b_sym = _apply_real_negative_odd_roots(safe_sympify(b_norm, locals=local_syms))
+                    if b_sym is not None:
+                        bound_syms[b_name] = b_sym
+                except Exception:
+                    pass
+            active_bindings = {local_syms[k]: v for k, v in bound_syms.items() if k in local_syms and local_syms[k] in (e1.free_symbols | e2.free_symbols)}
+            if active_bindings:
+                try:
+                    bound_domain_violated = False
+                    bound_domain_msg = None
+                    raw_e1_b = safe_sympify(norm1, locals=local_syms, evaluate=False)
+                    raw_e2_b = safe_sympify(norm2, locals=local_syms, evaluate=False)
+                    for side_raw in (raw_e1_b, raw_e2_b):
+                        for atom in sp.preorder_traversal(side_raw):
+                            if isinstance(atom, sp.Pow) and (atom.exp.is_negative or (atom.exp.is_Number and float(atom.exp) < 0)):
+                                den_at_pt = sp.simplify(atom.base.subs(active_bindings))
+                                if den_at_pt == 0 or sp.ask(sp.Q.zero(den_at_pt)) is True:
+                                    bound_domain_violated = True
+                                    bound_domain_msg = f"Denominator {atom.base} equals 0 at exact bound value"
+                                    break
+                            elif isinstance(atom, sp.Pow) and isinstance(atom.exp, sp.Rational) and atom.exp.q % 2 == 0 and use_real_domain:
+                                rad_at_pt = sp.simplify(atom.base.subs(active_bindings))
+                                if sp.ask(sp.Q.negative(rad_at_pt)) is True or rad_at_pt.is_real is False:
+                                    bound_domain_violated = True
+                                    bound_domain_msg = f"Even-root radicand {atom.base} is negative at exact bound value"
+                                    break
+                            elif isinstance(atom, sp.log) and use_real_domain and atom.args:
+                                arg_at_pt = sp.simplify(atom.args[0].subs(active_bindings))
+                                if sp.ask(sp.Q.nonpositive(arg_at_pt)) is True or arg_at_pt == 0 or arg_at_pt.is_real is False:
+                                    bound_domain_violated = True
+                                    bound_domain_msg = f"Logarithm argument {atom.args[0]} is <= 0 at exact bound value"
+                                    break
+                        if bound_domain_violated:
+                            break
+                    if bound_domain_violated:
+                        if claim_polarity == "REJECTED":
+                            return {
+                                "verified": True,
+                                "status": "VERIFIED_REFUTATION",
+                                "conditional": True,
+                                "domain_assumptions": domain_policy,
+                                "domain_restrictions": sorted_restr,
+                                "details": f"Verified candidate-root domain exclusion: {bound_domain_msg}."
+                            }
+                        return {
+                            "verified": False,
+                            "status": "DOMAIN_ERROR",
+                            "error_type": "DOMAIN_VIOLATION",
+                            "domain_assumptions": domain_policy,
+                            "domain_restrictions": sorted_restr,
+                            "details": bound_domain_msg
+                        }
+
+                    e1_b = e1.subs(active_bindings)
+                    e2_b = e2.subs(active_bindings)
+                    b_diff = sp.simplify(sp.trigsimp(e1_b - e2_b))
+                    if b_diff != 0:
+                        try:
+                            b_diff = sp.simplify(sp.sqrtdenest(e1_b) - sp.sqrtdenest(e2_b))
+                        except Exception:
+                            pass
+                    is_exact_zero = (b_diff == 0) or (sp.ask(sp.Q.zero(b_diff)) is True)
+
+                    if claim_polarity == "REJECTED":
+                        if not is_exact_zero:
+                            return {
+                                "verified": True,
+                                "status": "VERIFIED_REFUTATION",
+                                "conditional": True,
+                                "domain_assumptions": domain_policy,
+                                "domain_restrictions": sorted_restr,
+                                "details": f"Verified exact refutation at bound candidate value: {expr1_str} != {expr2_str}."
+                            }
+                        return {
+                            "verified": False,
+                            "status": "NON_EQUIVALENT",
+                            "error_type": "FALSE_REFUTATION",
+                            "domain_assumptions": domain_policy,
+                            "details": f"Erroneous rejection: at the exact bound candidate value, {expr1_str} equals {expr2_str}."
+                        }
+
+                    if is_exact_zero:
+                        return {
+                            "verified": True,
+                            "status": "CONDITIONALLY_EQUIVALENT",
+                            "conditional": True,
+                            "domain_assumptions": domain_policy,
+                            "domain_restrictions": sorted_restr,
+                            "details": f"Conditional symbolic equivalence verified at exact bound value(s): {expr1_str} ≡ {expr2_str}."
+                        }
+                    else:
+                        return {
+                            "verified": False,
+                            "status": "NON_EQUIVALENT",
+                            "error_type": "NON_EQUIVALENT_EXPRESSIONS",
+                            "domain_assumptions": domain_policy,
+                            "details": f"At exact bound value(s), {expr1_str} and {expr2_str} are not equal (exact difference simplifies to {b_diff})."
+                        }
+                except Exception:
+                    pass
+
         diff = sp.simplify(sp.trigsimp(e1 - e2))
         if diff != 0 and (e1.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot) or e2.has(sp.sin, sp.cos, sp.tan, sp.csc, sp.sec, sp.cot)):
             has_branch_ops = (e1 - e2).has(sp.Abs, sp.sign, sp.floor, sp.ceiling, sp.asin, sp.acos, sp.atan, sp.acsc, sp.asec, sp.acot) or any(

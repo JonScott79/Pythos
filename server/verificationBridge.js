@@ -11,6 +11,16 @@ const path = require('path');
 const { StringDecoder } = require('string_decoder');
 const math = require('mathjs');
 const mathjsVerifier = require('./mathjsVerifier');
+const {
+  CLAIM_PROVENANCE,
+  ASSERTION_POLARITY,
+  TASK_TYPES,
+  classifyUserTask,
+  extractPromptProposedSteps,
+  extractOriginalDomainProfile,
+  extractExactBoundRootBindings,
+  classifyClaimProvenanceAndPolarity
+} = require('./mathIR');
 
 /**
  * Robust balanced-brace extractor for \boxed{...} containing nested braces (e.g. \text{...}, fractions, units)
@@ -844,7 +854,7 @@ function evaluateCandidateDelivery({ candidateAnswer, verifications = [], contra
 /**
  * Extracts verifiable mathematical claims from text.
  */
-function extractClaims(text, userPrompt = '') {
+function extractClaims(text, userPrompt = '', extractOpts = {}) {
   const claims = [];
   if (!text || typeof text !== 'string') return claims;
 
@@ -857,6 +867,11 @@ function extractClaims(text, userPrompt = '') {
     text = text.replace(/\\lambda(?![a-zA-Z])|λ/g, 'L');
     promptStr = promptStr.replace(/\\lambda(?![a-zA-Z])|λ/g, 'L');
   }
+
+  const taskClassification = extractOpts.taskClassification || classifyUserTask(promptStr);
+  const promptProposedSteps = extractPromptProposedSteps(promptStr);
+  const originalDomainProfile = extractOpts.originalDomainProfile || extractOriginalDomainProfile(promptStr);
+  const boundRootBindings = extractExactBoundRootBindings(text, originalDomainProfile?.originalEquation || null);
 
   const lower = text.toLowerCase();
   const hasAbstractFunctionPlaceholder = (s) =>
@@ -1603,6 +1618,7 @@ function extractClaims(text, userPrompt = '') {
   const stripNonEqPiecewiseAndReqs = (raw) => String(raw || '')
     .replace(/\(\s*(?:User\s+claims|Student\s+proposes\s+answer):[^)]*\)/gi, '')
     .replace(/(?:Subject\s+to\s*:?\s*)?(?:\\\[|\$\$|\$)?\s*[a-zA-Z]\s*\([a-zA-Z]\)\s*=\s*\\begin\{cases\}[\s\S]*?\\end\{cases\}\s*(?:\\\]|\$\$|\$)?/gi, ' ')
+    .replace(/\b(?:a\s+proposed\s+(?:solution|derivation|proof)|proposed\s+(?:solution|derivation)|student(?:'s)?\s+(?:solution|work|derivation))\s*(?:is|:)[\s\S]*?(?=\r?\n\s*(?:Determine\s+whether|Identify\s+(?:every|all|any)|Evaluate\s+whether|Check\s+whether|Find\s+(?:all|the)\s+(?:errors?|mistakes?|correct)|Solve\s+independently)|$)/gi, ' ')
     .replace(/\bAdditional\s+requirements\s*:[\s\S]*$/i, '')
     .replace(/(?:^|\n)\s*Subject\s+to\s*:?\s*$/gim, '')
     .trim();
@@ -2595,8 +2611,45 @@ function extractClaims(text, userPrompt = '') {
         }
       }
 
+      // Provenance, assertion polarity & exact symbolic bound-root detection
+      const rawMatchText = parts.length > 2 ? pairCleanBlock : cleanBlock;
+      const snippetNeedle = rawMatchText.slice(0, Math.min(28, rawMatchText.length));
+      const matchPos = snippetNeedle ? text.indexOf(snippetNeedle) : -1;
+      const enclosingText = matchPos >= 0
+        ? text.slice(Math.max(0, matchPos - 260), Math.min(text.length, matchPos + rawMatchText.length + 220))
+        : rawMatchText;
+      const isFinalConclusionClaim = /\\boxed\s*\{/.test(block) && block.indexOf('\\boxed') >= 0;
+      const { provenance, polarity } = classifyClaimProvenanceAndPolarity({
+        lhsRaw,
+        rhsRaw,
+        enclosingText,
+        promptProposedSteps,
+        boundRootBindings,
+        lhsVars,
+        isFinalConclusion: isFinalConclusionClaim
+      });
+
+      // Quoted work from the user's proposed derivation that is non-endorsed remains critique material
+      // rather than being treated as an identity asserted by Pythos. Conversely, endorsed assertions
+      // (even inside critique paragraphs) ALWAYS continue to strict CAS verification!
+      if (
+        provenance === CLAIM_PROVENANCE.USER_PROPOSED_QUOTE &&
+        (polarity === ASSERTION_POLARITY.QUOTED_NEUTRAL || polarity === ASSERTION_POLARITY.REJECTED)
+      ) {
+        continue;
+      }
+
+      // Collect exact symbolic bindings ONLY for subscripted root symbols appearing in this claim
+      let claimSymbolBindings;
+      for (const vSym of new Set([...lhsVars, ...rhsVars])) {
+        if (boundRootBindings[vSym]?.exactExpr) {
+          if (!claimSymbolBindings) claimSymbolBindings = {};
+          claimSymbolBindings[vSym] = boundRootBindings[vSym].exactExpr;
+        }
+      }
+
       const effectiveBlockCondition = blockInlineCondition || explicitResponseCondition || pythagoreanDerivationCondition || undefined;
-      const existingEquiv = claims.find(c => c.claim_type === 'symbolic_equivalence' && c.data?.expr1 === normLhs && c.data?.expr2 === normRhs);
+      const existingEquiv = claims.find(c => c.claim_type === 'symbolic_equivalence' && c.data?.expr1 === normLhs && c.data?.expr2 === normRhs && !claimSymbolBindings && !c.data?.symbol_bindings);
       if (existingEquiv) {
         if (!existingEquiv.data.condition && effectiveBlockCondition) {
           existingEquiv.data.condition = effectiveBlockCondition;
@@ -2605,12 +2658,18 @@ function extractClaims(text, userPrompt = '') {
         claims.push({
           domain: 'algebra',
           claim_type: 'symbolic_equivalence',
-          raw_match: parts.length > 2 ? pairCleanBlock : cleanBlock,
+          raw_match: rawMatchText,
           data: {
             expr1: normLhs,
             expr2: normRhs,
             variable: vMatch[1],
             condition: effectiveBlockCondition,
+            provenance,
+            polarity,
+            taskType: taskClassification.primaryTask,
+            originalDomainRestrictions: originalDomainProfile.restrictions,
+            originalDomainProfile,
+            ...(claimSymbolBindings ? { symbol_bindings: claimSymbolBindings } : {}),
             userPrompt: promptStr
           },
           userPrompt: promptStr
@@ -5108,7 +5167,13 @@ async function runPythonVerifierBatch(claimsBatch, abortSignal = null) {
 }
 
 async function verifyResponseClaims(content, userQueryText, abortSignal, options = {}) {
-  const claims = extractClaims(content, userQueryText || '');
+  const promptStr = typeof userQueryText === 'string' ? userQueryText.trim() : '';
+  const mergedOriginalDomainProfile = options.originalDomainProfile || extractOriginalDomainProfile(promptStr);
+  const taskClassification = options.taskClassification || classifyUserTask(promptStr);
+  const claims = extractClaims(content, userQueryText || '', {
+    originalDomainProfile: mergedOriginalDomainProfile,
+    taskClassification
+  });
   const internalContradictions = auditInternalConsistency(claims);
   const verificationResults = [];
   const invalidClaims = [];
@@ -5117,7 +5182,6 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
   const resolvedByIndex = new Array(claims.length).fill(null);
   const pythonPendingIndices = [];
   const pythonPendingClaims = [];
-  const promptStr = typeof userQueryText === 'string' ? userQueryText.trim() : '';
 
   for (let ci = 0; ci < claims.length; ci++) {
     if (abortSignal && abortSignal.aborted) break;
@@ -5150,13 +5214,16 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
       }
     }
 
-    const mathjsResult = mathjsVerifier.verify(claim);
+    const needsSympySymbolic =
+      claim.claim_type === 'symbolic_equivalence' &&
+      Boolean(claim.data?.symbol_bindings || claim.data?.polarity === ASSERTION_POLARITY.REJECTED || claim.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL);
+    const mathjsResult = needsSympySymbolic ? { status: 'UNKNOWN' } : mathjsVerifier.verify(claim);
     const needsSympySolutions =
       claim.claim_type === 'equation_solution' &&
       mathjsResult.verified === false &&
       mathjsResult.status === 'EXTRANEOUS_ROOT' &&
       !Array.isArray(mathjsResult.true_solutions);
-    if (mathjsResult.status !== 'UNKNOWN' && !needsSympySolutions) {
+    if (mathjsResult.status !== 'UNKNOWN' && !needsSympySolutions && !needsSympySymbolic) {
       resolvedByIndex[ci] = mathjsResult;
     } else {
       pythonPendingIndices.push(ci);
@@ -5176,14 +5243,23 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
   }
 
   // Smart Natural-Domain Grounding for Multi-Step Derivations:
-  // When a multi-step derivation (>= 3 claims with >= 2 verified steps) cancels a denominator that is
-  // ALREADY in the denominator of the user's original problem statement (so those poles are already
-  // excluded by the input expression's natural domain), certify the step as CONDITIONALLY_EQUIVALENT
-  // and preserve its domain_restrictions for the Show Domain Restrictions pill rather than discarding
-  // an otherwise verified 9/10 derivation. Single-claim or ungrounded responses still strictly reject.
+  // When a multi-step derivation (>= 3 claims with >= 2 verified steps, or multi-step identity/solve/critique
+  // with persistent original domain restrictions) cancels a denominator that ALREADY appears in the unsimplified
+  // original problem statement (so those poles are excluded by original-domain provenance), certify the step
+  // as CONDITIONALLY_EQUIVALENT and preserve its domain_restrictions rather than discarding a valid derivation.
   const preliminaryVerifiedCount = resolvedByIndex.filter(r => r && r.verified === true).length;
   const isIdentityOrSimpPrompt = Boolean(promptStr && /\b(?:prove|verify|show\s+that|establish|identity|identities|simplify)\b/i.test(promptStr));
-  if (promptStr && (preliminaryVerifiedCount >= 2 && claims.length >= 3 || (isIdentityOrSimpPrompt && claims.length >= 2 && preliminaryVerifiedCount >= 1))) {
+  const hasOriginalRationalExclusions = Boolean(
+    mergedOriginalDomainProfile &&
+    (mergedOriginalDomainProfile.denominators?.length > 0 || mergedOriginalDomainProfile.excludedNumbers?.length > 0)
+  );
+  if (
+    (promptStr || hasOriginalRationalExclusions) &&
+    (
+      (preliminaryVerifiedCount >= 2 && claims.length >= 3) ||
+      ((isIdentityOrSimpPrompt || hasOriginalRationalExclusions) && claims.length >= 2 && preliminaryVerifiedCount >= 1)
+    )
+  ) {
     const { toCanonicalMath } = require('./mathCanonical');
     const canonPrompt = toCanonicalMath(promptStr);
     const promptHasSinDenom = /\/\s*\(?\s*sin\s*\(/i.test(canonPrompt) || /\b(?:csc|cot)\s*\(/i.test(canonPrompt);
@@ -5192,6 +5268,22 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
     const promptHasOnePlusCosDenom = /\/\s*\([^)]*1\s*\+\s*cos\s*\(/i.test(canonPrompt) || /\/\s*\([^)]*cos\s*\([^)]+\)\s*\+\s*1/i.test(canonPrompt);
     const promptHasOneMinusSinDenom = /\/\s*\([^)]*1\s*-\s*sin\s*\(/i.test(canonPrompt) || /\/\s*\([^)]*sin\s*\([^)]+\)\s*-\s*1/i.test(canonPrompt);
     const promptHasOnePlusSinDenom = /\/\s*\([^)]*1\s*\+\s*sin\s*\(/i.test(canonPrompt) || /\/\s*\([^)]*sin\s*\([^)]+\)\s*\+\s*1/i.test(canonPrompt);
+    const origExcludedNums = new Set(mergedOriginalDomainProfile?.excludedNumbers || []);
+    const origDenomCompact = (mergedOriginalDomainProfile?.denominators || []).map(d => String(d).replace(/[()\s]/g, '').toLowerCase());
+    const solIncludesExcludedPole = claims.some(c =>
+      c?.claim_type === 'equation_solution' &&
+      Array.isArray(c?.data?.proposed_solutions) &&
+      c.data.proposed_solutions.some(s => origExcludedNums.has(Number(s)))
+    );
+    const responsePreservesExclusion = (restrNum) => {
+      if (Number.isFinite(Number(restrNum))) {
+        const nStr = String(Number(restrNum));
+        if (new RegExp(`(?:\\\\neq|!=|≠|excluded|hole|undefined\\s+(?:at|when))[^\\n]{0,30}\\b${nStr}\\b|\\b[a-zA-Z](?:_\\{?[0-9]+\\}?)?\\s*(?:\\\\neq|!=|≠)\\s*${nStr}\\b`, 'i').test(content)) {
+          return true;
+        }
+      }
+      return false;
+    };
     for (let ci = 0; ci < claims.length; ci++) {
       const r = resolvedByIndex[ci];
       if (r && r.verified === false && r.error_type === 'DOMAIN_RESTRICTION_MISMATCH' && Array.isArray(r.domain_restrictions) && r.domain_restrictions.length > 0) {
@@ -5203,6 +5295,14 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
           if (/1\+sin\(|sin\([a-zA-Z0-9_]+\)\+1/i.test(s)) return promptHasOnePlusSinDenom || promptHasCosDenom;
           if ((/sin\([a-zA-Z]\)\s*!=\s*0|sin\([a-zA-Z]\)!=0|n\*pi/i.test(s)) && !/1-sin/i.test(s) && !/pi\/2/i.test(s)) return promptHasSinDenom;
           if ((/cos\([a-zA-Z]\)\s*!=\s*0|cos\([a-zA-Z]\)!=0|pi\/2\+n\*pi/i.test(s)) && !/1-cos/i.test(s)) return promptHasCosDenom;
+          // Original-domain rational factor provenance (e.g. [2.0] or "(x - 2) != 0" already in original prompt)
+          const numVal = Number(restr);
+          if (Number.isFinite(numVal) && origExcludedNums.has(numVal) && !solIncludesExcludedPole) {
+            return responsePreservesExclusion(numVal) || claims[ci]?.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL;
+          }
+          if (origDenomCompact.some(d => s.toLowerCase().includes(d)) && !solIncludesExcludedPole) {
+            return true;
+          }
           return false;
         });
         if (allCoveredByInputDomain) {
@@ -5240,7 +5340,11 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
 
   try {
     const { enrichClaimsWithContract } = require('./mathIR');
-    enrichClaimsWithContract(claims, verificationResults, { userPrompt: promptStr });
+    enrichClaimsWithContract(claims, verificationResults, {
+      userPrompt: promptStr,
+      originalDomainProfile: mergedOriginalDomainProfile,
+      taskType: taskClassification.primaryTask
+    });
   } catch (_) {}
 
   // Stage-2 Structural, Solvability & Conceptual Verification Gate:

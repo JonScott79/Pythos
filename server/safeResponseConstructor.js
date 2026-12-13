@@ -35,6 +35,8 @@ function constructSafeVerifiedResponse({
   specialistEval = null,
   preflightFacts = [],
   activeProblemState = null,
+  taskClassification = null,
+  originalDomainProfile = null,
   messages = [],
   claims = [],
   verificationResults = [],
@@ -311,6 +313,18 @@ function constructSafeVerifiedResponse({
       }
       const rawBox = result !== undefined && result !== null && String(result).trim() !== '' ? result : formattedResult;
       if (!rawBox) return null;
+      const effectiveTaskCls = taskClassification || specialistEval?.task?.taskClassification || activeProblemState?.active?.taskClassification || null;
+      const shouldDeferRootOrCritique = Boolean(
+        specialistEval &&
+        specialistEval.matched &&
+        specialistEval.result?.status === 'VERIFIED' &&
+        !specialistEval.result.isDomainViolation &&
+        (
+          specialistEval.task?.operation === 'ROOT_SOLVING' ||
+          effectiveTaskCls?.requiresCritique ||
+          effectiveTaskCls?.requiresExplanation
+        )
+      );
       if (/^NO_REAL_SOLUTION$/i.test(String(rawBox).trim())) {
         const hasRichSpecialist = Boolean(
           specialistEval &&
@@ -339,7 +353,7 @@ function constructSafeVerifiedResponse({
         }
         // When rich specialist details (realDomain, excludedCandidates, piecewiseAnalysis) exist,
         // skip this minimal shortcut so section 3 (verifiedTruthSynthesizer) formats the full explanation.
-      } else {
+      } else if (!shouldDeferRootOrCritique) {
         const cleanBox = latexResult ? String(latexResult).trim() : toCleanMathDisplay(rawBox);
         const cleanExpr = expression ? toCleanMathDisplay(expression) : '';
         const cleanStep = (s) => {
@@ -460,7 +474,13 @@ function constructSafeVerifiedResponse({
     };
   }
   if (specialistEval && specialistEval.matched && specialistEval.result && specialistEval.result.status === 'VERIFIED' && !specialistEval.result.isDomainViolation) {
-    const specTruth = extractVerifiedGroundTruth({ userPrompt, specialistEval });
+    const specTruth = extractVerifiedGroundTruth({
+      userPrompt,
+      specialistEval,
+      activeProblemState,
+      taskClassification,
+      originalDomainProfile
+    });
     const specRecovery = buildCertifiedResponseFromTruth(specTruth, { userPrompt, tutorMode });
     if (specRecovery && specRecovery.content) {
       return specRecovery;

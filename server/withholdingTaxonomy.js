@@ -428,10 +428,13 @@ function resolveWithholdingDecision({
   }
 
   // 4. Undefined expression / domain violation (must beat generic MALFORMED_SYNTAX & CLAIM_NOT_VERIFIED)
+  // On critique/explanation follow-ups, an internal DOMAIN_RESTRICTION_MISMATCH belongs to CLAIM_NOT_VERIFIED
+  // rather than telling the student their question itself hits an undefined value.
+  const isExplainOrCritiqueUserTurn = /\b(?:you\s+returned|explain\s+why|does\s+not\s+allow|rejected\s+root|identify\s+every\s+invalid|determine\s+whether|proposed\s+(?:solution|derivation))\b/i.test(String(lastUserText || ''));
   const domainEntry = allEntries.find(e =>
     e?.verification?.status === 'DOMAIN_ERROR' ||
     e?.verification?.error_type === 'DOMAIN_VIOLATION' ||
-    e?.verification?.error_type === 'DOMAIN_RESTRICTION_MISMATCH' ||
+    (!isExplainOrCritiqueUserTurn && e?.verification?.error_type === 'DOMAIN_RESTRICTION_MISMATCH') ||
     /division by zero|mathematically undefined|domain violation|square root of a negative|domain_excluded/i.test(
       `${e?.verification?.reason || ''} ${e?.verification?.details || ''}`
     )

@@ -347,9 +347,17 @@ def solve_equation_roots(payload: dict) -> dict:
                         continue
                     if any(abs(complex(sp.N(sa.subs(x, sc), 20)).imag) > 1e-9 or complex(sp.N(sa.subs(x, sc), 20)).real < -1e-9 for sa in raw_sqrts_g):
                         continue
-                    chk = complex(sp.N(lhs_expr.subs(x, sc) - rhs_expr.subs(x, sc), 25))
-                    if abs(chk) > 1e-7:
-                        continue
+                    exact_chk = None
+                    try:
+                        exact_chk = sp.simplify(sp.sqrtdenest(lhs_expr.subs(x, sc) - rhs_expr.subs(x, sc)))
+                    except Exception:
+                        exact_chk = None
+                    if exact_chk is not None and exact_chk == 0:
+                        pass
+                    else:
+                        chk = complex(sp.N(lhs_expr.subs(x, sc) - rhs_expr.subs(x, sc), 25))
+                        if abs(chk) > 1e-7:
+                            continue
                     if not any(abs(rv - prev) < 1e-9 for prev in valid_vals):
                         valid_syms.append(sp.simplify(sc))
                         valid_vals.append(rv)
@@ -387,13 +395,24 @@ def solve_equation_roots(payload: dict) -> dict:
             except Exception:
                 pass
 
-            # Surface candidate algebraic roots that solve log-stripped / squared form but fail the original real domain
+            # Surface denominator poles and candidate algebraic roots that solve log-stripped / squared form
+            # (using check=False so extraneous roots and canceled holes are preserved and explained).
             try:
                 alg_cands = []
+                for d_g in raw_dens_g:
+                    if d_g.has(x):
+                        try:
+                            alg_cands.extend(sp.solve(sp.Eq(d_g, 0), x))
+                        except Exception:
+                            pass
                 if getattr(lhs_expr, "func", None) == sp.log and getattr(rhs_expr, "func", None) == sp.log and len(lhs_expr.args) == 1 and len(rhs_expr.args) == 1:
-                    alg_cands = sp.solve(sp.Eq(lhs_expr.args[0], rhs_expr.args[0]), x)
+                    alg_cands.extend(sp.solve(sp.Eq(lhs_expr.args[0], rhs_expr.args[0]), x, check=False))
                 else:
-                    alg_cands = sp.solve(sp.Eq(lhs_expr, rhs_expr), x)
+                    try:
+                        alg_cands.extend(sp.solve(sp.Eq(lhs_expr, rhs_expr), x, check=False))
+                    except Exception:
+                        alg_cands.extend(sp.solve(sp.Eq(lhs_expr, rhs_expr), x))
+                seen_excl_vals = []
                 for ac in alg_cands:
                     try:
                         ac_c = complex(sp.N(ac, 20))
@@ -402,15 +421,30 @@ def solve_equation_roots(payload: dict) -> dict:
                         ac_r = ac_c.real
                         if any(abs(ac_r - vv) < 1e-9 for vv in valid_vals):
                             continue
+                        if any(abs(ac_r - ev) < 1e-9 for ev in seen_excl_vals):
+                            continue
                         reason = None
                         if any(abs(complex(sp.N(d.subs(x, ac), 15))) < 1e-9 for d in raw_dens_g if d.has(x)):
-                            reason = "division by zero in original equation"
+                            reason = "division by zero in original equation (canceling a common factor does not restore this point)"
                         elif any(abs(complex(sp.N(la.subs(x, ac), 15)).imag) > 1e-9 or complex(sp.N(la.subs(x, ac), 15)).real <= 1e-12 for la in raw_logs_g):
                             reason = "makes logarithm argument <= 0 (ln(0) or negative log is undefined)"
                         elif any(abs(complex(sp.N(sa.subs(x, ac), 15)).imag) > 1e-9 or complex(sp.N(sa.subs(x, ac), 15)).real < -1e-9 for sa in raw_sqrts_g):
                             reason = "makes even-root radicand negative"
+                        else:
+                            # Valid in domain, check whether it actually fails the original equation (extraneous squared candidate)
+                            lhs_sub = sp.simplify(sp.sqrtdenest(lhs_expr.subs(x, ac)))
+                            rhs_sub = sp.simplify(sp.sqrtdenest(rhs_expr.subs(x, ac)))
+                            diff_sub = sp.simplify(sp.sqrtdenest(lhs_sub - rhs_sub))
+                            if diff_sub != 0:
+                                reason = f"extraneous root (valid in domain, but substitution yields {lhs_sub} != {rhs_sub})"
                         if reason:
-                            excluded_candidates.append({"value": str(sp.simplify(ac)), "reason": reason})
+                            seen_excl_vals.append(ac_r)
+                            sim_ac = sp.simplify(ac)
+                            excluded_candidates.append({
+                                "value": str(sim_ac),
+                                "latex": sp.latex(sim_ac),
+                                "reason": reason
+                            })
                     except Exception:
                         continue
             except Exception:

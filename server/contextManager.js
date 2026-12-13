@@ -27,6 +27,7 @@ const { isMethodFollowUpRequest, extractProblemStructure } = require('./alternat
 const { toCanonicalMath, extractCanonicalVariables } = require('./mathCanonical');
 const { extractLinearDenominatorRestrictions } = require('./toolHandoffBuilder');
 const { buildProblemModel } = require('./problemModeler');
+const { extractOriginalDomainProfile, classifyUserTask } = require('./mathIR');
 
 /**
  * A problem statement is "multi-part" when it spans multiple lines or is long enough that
@@ -565,7 +566,8 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
       '⁺': '+', '⁻': '-', '⁽': '(', '⁾': ')'
     };
     let extractedEq = null;
-    const cleanPrompt = transpileSpokenMath(msg.content)
+    const preProposedMsg = String(msg.content || '').replace(/\bA\s+proposed\s+(?:solution|derivation|proof|step)\s+is\s*:?[\s\S]*$/i, '').trim() || msg.content;
+    const cleanPrompt = transpileSpokenMath(preProposedMsg)
       .replace(/^(?:please\s+)?(?:solve(?:\s+for\s+[a-zA-Z])?|(?:check|verify|test|see)(?:\s+(?:if|whether|that))?|\bdoes\b|\bis\b|now\s+solve)[:\s]*/i, '')
       .replace(/[?!.]+$/, '')
       .trim();
@@ -604,17 +606,33 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
       let targetForEq = unwrappedPrompt;
       // If the prompt contains prose words around an equation, try to isolate the embedded equation (including multi-term LHS with spaces, LaTeX, absolute values, and trig)
       if (isProse(unwrappedPrompt)) {
-        const strippedTail = unwrappedPrompt
-          .replace(/\s+(?:step[-\s]+by[-\s]+step|by\s+(?:hand|factoring|substitution|elimination|completing\s+the\s+square|quadratic\s+formula)|using\s+(?:the\s+)?[a-zA-Z\s]+|and\s+(?:show|check|explain|verify|state|simplify|graph|plot)\b).*$/i, '')
-          .trim();
-        const eqSearchText = strippedTail || unwrappedPrompt;
-        const afterColonOrSolve = eqSearchText.match(/(?::\s*|\bsolve(?:\s+for\s+[a-zA-Z])?\s*:?\s+)([\\a-zA-Z0-9+\-*/^()|.\u03C0_{}\s]+?=\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}\s]+?)(?:[$,;\n\.?!]|\s+for\b|\s+where\b|\s+on\b|$)/i);
-        const colonCandidate = afterColonOrSolve ? afterColonOrSolve[1].replace(/^(?:solve(?:\s+for\s+[a-zA-Z])?\s*:?\s+)/i, '').trim() : null;
-        const funcOrEqMatch = (colonCandidate && !isProse(colonCandidate))
-          ? [null, colonCandidate]
-          : (eqSearchText.match(/(?:^|\s)((?:f\(x\)|g\(x\)|h\(x\)|[a-zA-Z])\s*=\s*[^,;\n]+?)(?:[$,;\n\.]|\s+for\b|\s+where\b|\s+on\b|$)/i) ||
-             eqSearchText.match(/(?:^|\s)([\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+)*\s*=\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+)*)(?:[$,;\n\.]|$)/));
-        if (funcOrEqMatch) targetForEq = funcOrEqMatch[1].trim();
+        let isolatedLineEq = null;
+        for (const ln of unwrappedPrompt.split(/\r?\n/)) {
+          const tln = ln.trim();
+          if (!tln || !tln.includes('=')) continue;
+          const parts = tln.split('=');
+          if (parts.length === 2 && !isProse(parts[0]) && !isProse(parts[1]) &&
+              /^[-+*/^0-9.()|\s\\a-zA-Zπ_{}]+$/.test(parts[0].trim()) &&
+              /^[-+*/^0-9.()|\s\\a-zA-Zπ_{}]+$/.test(parts[1].trim())) {
+            isolatedLineEq = `${parts[0].trim()} = ${parts[1].trim()}`;
+            break;
+          }
+        }
+        if (isolatedLineEq) {
+          targetForEq = isolatedLineEq;
+        } else {
+          const strippedTail = unwrappedPrompt
+            .replace(/\s+(?:step[-\s]+by[-\s]+step|by\s+(?:hand|factoring|substitution|elimination|completing\s+the\s+square|quadratic\s+formula)|using\s+(?:the\s+)?[a-zA-Z\s]+|and\s+(?:show|check|explain|verify|state|simplify|graph|plot)\b).*$/i, '')
+            .trim();
+          const eqSearchText = strippedTail || unwrappedPrompt;
+          const afterColonOrSolve = eqSearchText.match(/(?::\s*|\bsolve(?:\s+for\s+[a-zA-Z])?\s*:?\s+)([\\a-zA-Z0-9+\-*/^()|.\u03C0_{}\s]+?=\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}\s]+?)(?:[$,;\n\.?!]|\s+for\b|\s+where\b|\s+on\b|$)/i);
+          const colonCandidate = afterColonOrSolve ? afterColonOrSolve[1].replace(/^(?:solve(?:\s+for\s+[a-zA-Z])?\s*:?\s+)/i, '').trim() : null;
+          const funcOrEqMatch = (colonCandidate && !isProse(colonCandidate))
+            ? [null, colonCandidate]
+            : (eqSearchText.match(/(?:^|\s)((?:f\(x\)|g\(x\)|h\(x\)|[a-zA-Z])\s*=\s*[^,;\n]+?)(?:[$,;\n\.]|\s+for\b|\s+where\b|\s+on\b|$)/i) ||
+               eqSearchText.match(/(?:^|\s)([\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+)*\s*=\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+(?:\s*[+\-*/^]\s*[\\a-zA-Z0-9+\-*/^()|.\u03C0_{}]+)*)(?:[$,;\n\.]|$)/));
+          if (funcOrEqMatch) targetForEq = funcOrEqMatch[1].trim();
+        }
       }
 
       const eqParts = targetForEq.split('=');
@@ -710,12 +728,19 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
       } catch (_) {}
     }
 
+    const turnTaskCls = classifyUserTask(msg.content);
+    const isFollowUpCritiqueOrExplain = Boolean(currentActive && (
+      turnTaskCls.requiresExplanation || turnTaskCls.requiresCritique ||
+      /\b(?:you\s+returned|explain\s+why|does\s+not\s+allow|rejected\s+root|other\s+(?:quadratic\s+)?root|original\s+equation|do\s+not\s+simply\s+repeat)\b/i.test(msg.content)
+    ));
     const isStepOrValidation = /^(?:so|then|so\s+then|which\s+gives|which\s+means|next\s+step)\b/i.test(msg.content.trim()) ||
                                msg.content.trim().endsWith('?') ||
-                               isQuestionOrValidation;
+                               isQuestionOrValidation ||
+                               isFollowUpCritiqueOrExplain;
 
     // Check if new equation is distinct from existing active equation
     const isDistinctNewEquation = extractedEq && currentActive && currentActive.activeExpression &&
+      !isFollowUpCritiqueOrExplain &&
       extractedEq !== currentActive.activeExpression &&
       !extractedEq.includes(currentActive.activeExpression) &&
       !currentActive.activeExpression.includes(extractedEq) &&
@@ -724,17 +749,18 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
 
     const isTopicSwitch = (classification && (classification.problemDomain === 'PHYSICS' || classification.problemDomain === 'CONCEPTUAL') &&
       currentActive && (currentActive.domain === 'TRIGONOMETRY' || currentActive.domain === 'GEOMETRY' || currentActive.domain === 'ALGEBRA') &&
-      !isTerseFollowUp && !activeMath);
+      !isTerseFollowUp && !activeMath && !isFollowUpCritiqueOrExplain);
 
-    const isGeneralKnowledgeQuery = !activeMath &&
+    const isGeneralKnowledgeQuery = !activeMath && !isFollowUpCritiqueOrExplain &&
       /^(?:tell\s+me\s+about|who\s+(?:was|is)|what\s+is\s+(?:the\s+capital|photosynthesis|gravity|history|the\s+speed\s+of)|explain\s+(?:the\s+concept\s+of\s+)?(?:quantum|general\s+relativity))\b/i.test(cleanPrompt);
 
     // Check if previous problem is completed and this message is not referring to it
-    const refersToCompleted = currentActive && currentActive.isCompleted && currentActive.activeExpression && (
+    const refersToCompleted = currentActive && currentActive.isCompleted && (currentActive.activeExpression || currentActive.originalEquation) && (
+      isFollowUpCritiqueOrExplain ||
       isTerseFollowUp ||
-      /^(?:why|how|what\s+about|explain|tell\s+me\s+more|can\s+you\s+explain|what\s+does\s+that\s+mean)\b/i.test(cleanPrompt) ||
-      /\b(?:that|this|it|the\s+result|the\s+answer|the\s+equation|both\s+sides|triple|pythagorean|date|holds?|true|false)\b/i.test(cleanPrompt) ||
-      (currentActive.activeExpression.match(/\d+/g) || []).some(num => num.length >= 2 && cleanPrompt.includes(num))
+      /^(?:why|how|what\s+about|explain|tell\s+me\s+more|can\s+you\s+explain|what\s+does\s+that\s+mean|you\s+returned|demonstrate\s+that|also\s+explain)\b/i.test(cleanPrompt) ||
+      /\b(?:that|this|it|the\s+result|the\s+answer|the\s+equation|both\s+sides|triple|pythagorean|date|holds?|true|false|rejected\s+root|other\s+(?:quadratic\s+)?root|original\s+equation|domain|cancel(?:ing)?|extraneous|final\s+answer|invalid)\b/i.test(cleanPrompt) ||
+      (currentActive.activeExpression && (currentActive.activeExpression.match(/\d+/g) || []).some(num => num.length >= 2 && cleanPrompt.includes(num)))
     );
 
     const isCompletedProblemRetired = currentActive && currentActive.isCompleted && !refersToCompleted;
@@ -743,12 +769,14 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
     // different domain from the active problem start a new problem even though they contain math.
     const isNewImperativeTaskInOtherDomain = Boolean(
       currentActive && isRecognizedProblem && currentActive.domain !== detectedDomain &&
-      !isIntermediateStepOfActive &&
+      !isIntermediateStepOfActive && !isFollowUpCritiqueOrExplain &&
       /^(?:(?:now|please|can\s+you)\s+)?(?:integrate|differentiate|(?:find|compute|calculate|evaluate|what\s+is)\s+the\s+(?:derivative|integral|antiderivative|limit)\s+of)\b/i.test(msg.content.trim())
     );
 
-    if (trans.type === 'NEW_TOPIC_EXPLICIT' || isExplicitNewProblem || isDistinctNewEquation || isTopicSwitch || isGeneralKnowledgeQuery || isCompletedProblemRetired || isNewImperativeTaskInOtherDomain ||
-        (isRecognizedProblem && currentActive && currentActive.domain !== detectedDomain && !isTerseFollowUp && !activeMath && !isQuestionOrValidation)) {
+    if (trans.type === 'NEW_TOPIC_EXPLICIT' || (!isFollowUpCritiqueOrExplain && (
+        isExplicitNewProblem || isDistinctNewEquation || isTopicSwitch || isGeneralKnowledgeQuery || isCompletedProblemRetired || isNewImperativeTaskInOtherDomain ||
+        (isRecognizedProblem && currentActive && currentActive.domain !== detectedDomain && !isTerseFollowUp && !activeMath && !isQuestionOrValidation)
+    ))) {
       if (currentActive) {
         currentActive.status = 'ARCHIVED_IN_SESSION';
         sessionProblems.push(currentActive);
@@ -771,13 +799,22 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
       const canonicalRestr = canonicalExpr
         ? extractLinearDenominatorRestrictions(canonicalExpr, canonicalVars[0] || 'x')
         : [];
+      const origDomainProfile = extractOriginalDomainProfile(msg.content);
+      const mergedRestrictions = Array.from(new Set([
+        ...canonicalRestr,
+        ...(origDomainProfile?.restrictions || [])
+      ].filter(Boolean)));
+      const taskCls = classifyUserTask(msg.content);
 
       currentActive = {
         domain: detectedDomain,
         subtype: detectedSubtype,
         activeExpression: activeMath || null,
+        originalEquation: activeMath || extractedEq || null,
         canonicalExpression: canonicalExpr,
-        canonicalRestrictions: canonicalRestr,
+        canonicalRestrictions: mergedRestrictions,
+        originalDomainRestrictions: origDomainProfile,
+        taskClassification: taskCls,
         knownVariables: classification ? classification.knownQuantities : {},
         unknownQuantities: classification ? classification.unknownQuantities : [],
         assumptions: classification ? classification.assumptions : [],
@@ -827,6 +864,8 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
         currentActive.targetValue = triTarget.targetValue;
         currentActive.formula = triTarget.formula;
       }
+      // Always update the latest user turn's task intent while preserving originalEquation & originalDomainRestrictions
+      currentActive.taskClassification = classifyUserTask(msg.content);
     }
   }
 
@@ -1023,9 +1062,16 @@ function formatActiveProblemContext(state) {
     if (act.canonicalExpression && act.canonicalExpression !== act.activeExpression) {
       out += `- **Canonical Parsed Form (CAS Ground Truth)**: \`${act.canonicalExpression}\`\n`;
     }
-    if (Array.isArray(act.canonicalRestrictions) && act.canonicalRestrictions.length > 0) {
-      out += `- **Natural Domain Restrictions (MUST be stated when simplifying or canceling denominators)**: ${act.canonicalRestrictions.join('; ')}\n`;
-    }
+  }
+  const combinedDomainRestrictions = Array.from(new Set([
+    ...(Array.isArray(act.canonicalRestrictions) ? act.canonicalRestrictions : []),
+    ...(Array.isArray(act.originalDomainRestrictions?.restrictions) ? act.originalDomainRestrictions.restrictions : [])
+  ].filter(Boolean)));
+  if (act.originalEquation) {
+    out += `- **Original Unsimplified Equation**: \`${act.originalEquation}\`\n`;
+  }
+  if (combinedDomainRestrictions.length > 0) {
+    out += `- **Persistent Original-Domain Restrictions (MUST be preserved across cancellation, squaring, and follow-up turns)**: ${combinedDomainRestrictions.join('; ')}\n`;
   }
   out += `- **Problem Status**: ${act.isCompleted ? 'COMPLETED' : 'IN_PROGRESS'}\n`;
   if (act.isCompleted && act.verifiedSolution) {

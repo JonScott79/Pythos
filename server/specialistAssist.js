@@ -17,6 +17,7 @@ const calculusEngine = require('./engines/calculusEngine');
 const geometryEngine = require('./engines/geometryEngine');
 const rootSolver = require('./engines/rootSolver');
 const { extractGeneralTriangleParams } = require('./problemModeler');
+const { extractOriginalDomainProfile, classifyUserTask } = require('./mathIR');
 
 const SPECIALIST_TIMEOUT_MS = parseInt(process.env.SPECIALIST_TIMEOUT_MS, 10) || 6000;
 const MAX_TELEMETRY_LOG = 200;
@@ -681,14 +682,21 @@ function extractPiecewiseHoleSpec(rawText) {
 function extractRootSolvingTask(cleanText) {
   if (!cleanText || !cleanText.includes('=')) return null;
   const normalizedInput = normalizeUnicodeSuperscriptsForSolver(cleanText);
-  const piecewiseHole = extractPiecewiseHoleSpec(normalizedInput);
+  const taskClassification = classifyUserTask(cleanText);
+  // Strip user-proposed solution/critique sections BEFORE scanning for the problem's own equation & domain
+  const preProposedInput = normalizedInput
+    .replace(/\bA\s+proposed\s+(?:solution|derivation|proof|step)\s+is\s*:?[\s\S]*$/i, '')
+    .replace(/\bDetermine\s+whether\s+the\s+proposed\b[\s\S]*$/i, '')
+    .trim() || normalizedInput;
+  const piecewiseHole = extractPiecewiseHoleSpec(preProposedInput);
   // Strip auxiliary piecewise "Subject to: f(x) = \begin{cases}...\end{cases}" and requirement checklists before equation extraction
-  const inputWithoutPiecewise = normalizedInput
+  const inputWithoutPiecewise = preProposedInput
     .replace(/\\begin\{cases\}[\s\S]*?\\end\{cases\}/gi, ' ')
     .replace(/\bSubject\s+to\s*:?[\s\S]*$/i, '')
     .replace(/\bAdditional\s+requirements?\s*:?[\s\S]*$/i, '')
     .trim();
-  const scanText = inputWithoutPiecewise.includes('=') ? inputWithoutPiecewise : normalizedInput;
+  const scanText = inputWithoutPiecewise.includes('=') ? inputWithoutPiecewise : preProposedInput;
+  const originalDomainProfile = extractOriginalDomainProfile(scanText);
   // Avoid hijacking inequality, graphing prompts, implicit differentiation, logical quantifiers, physics constant assignments, complex-conjugate loci, or conceptual implication questions
   if (/[<>≤≥]/.test(scanText)) return null;
   if (/\b(?:graph|plot|sketch|draw)\b/i.test(scanText)) return null;
@@ -710,13 +718,26 @@ function extractRootSolvingTask(cleanText) {
     break;
   }
   if (!eqCandidate) {
+    const lines = scanText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    for (const ln of lines) {
+      if (!ln.includes('=')) continue;
+      if (/^\s*[fgh]\s*\(\s*[a-zA-Z]\s*\)\s*=/.test(ln)) continue;
+      const nonLatexLn = ln.replace(/\\[a-zA-Z]+/g, ' ');
+      if (/\b(?:solve|verify|show|every|step|complete|solution|determine|whether|identify|original|equation)\b/i.test(nonLatexLn)) continue;
+      if (/^[0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+=[0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+$/.test(ln)) {
+        eqCandidate = ln;
+        break;
+      }
+    }
+  }
+  if (!eqCandidate) {
     const strippedDelims = scanText
       .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
       .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
-      .replace(/\s+\b(?:on|in|for|where)\b[\s\S]*$/i, '')
+      .replace(/\s+\b(?:on|in|for|where)\b\s+(?:the\s+(?:interval|domain)\s+)?(?:[\[({\\0-9a-zA-Z]|real\b)[^\n]*$/i, '')
       .trim();
     const colonSplit = strippedDelims.match(/(?:solve(?:\s+for\s+[a-zA-Z])?|roots?\s+of|zeros?\s+of|equation)\s*[:\-]?\s*([^\n.;?!]+=[^\n.;?!]+)/i);
-    if (colonSplit) {
+    if (colonSplit && !/\b(?:complete\s+solution|every\s+step|original\s+equation)\b/i.test(colonSplit[1])) {
       eqCandidate = colonSplit[1].trim();
     } else {
       const bareEq = strippedDelims.match(/([0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+=[0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+)/);
@@ -760,6 +781,8 @@ function extractRootSolvingTask(cleanText) {
     operation: 'ROOT_SOLVING',
     equation: normalized,
     variable,
+    taskClassification,
+    originalDomainProfile,
     ...(piecewiseHole ? { piecewiseHole } : {}),
     ...(interval ? { interval } : {}),
     ...(complexDomain ? { complexDomain: true } : {})
@@ -1055,21 +1078,31 @@ function formatGroundTruthContext(task, result, userText = '') {
     ? 'Authoritative Result is NO_REAL_SOLUTION. State clearly that the equation has no real solution.'
     : 'Use ONLY these deterministically verified general periodic solutions. Present them in clean exact form and avoid inventing different roots.'}\n`;
       }
+      const origRestrictions = Array.isArray(task.originalDomainProfile?.restrictions) && task.originalDomainProfile.restrictions.length > 0
+        ? `\n- Persistent Original-Domain Restrictions: ${task.originalDomainProfile.restrictions.join('; ')}`
+        : '';
       const domainNote = result.realDomain ? `\n- Authoritative Real Domain: ${result.realDomain}` : '';
       const exclNote = Array.isArray(result.excludedCandidates) && result.excludedCandidates.length > 0
-        ? `\n- Excluded Algebraic Candidates (fail domain/logs/denominators): ${result.excludedCandidates.map(e => `${e.value} (${e.reason})`).join('; ')}`
+        ? `\n- Excluded Algebraic Candidates & Poles (MUST explicitly demonstrate why each fails): ${result.excludedCandidates.map(e => `${e.value} (${e.reason})`).join('; ')}`
         : '';
       const pw = result.piecewiseAnalysis;
       const piecewiseNote = pw
         ? `\n- Piecewise Auxiliary Function Check: At ${pw.variable} = ${pw.point}, the rational branch has a removable discontinuity (limit = ${pw.limitValue}); ${pw.definedValue !== null ? (pw.holeFilledByPiecewise ? `since f(${pw.point}) = ${pw.definedValue} matches this limit, the piecewise definition fills the removable hole (f is continuous at ${pw.point}), though the unsimplified rational formula itself is undefined at ${pw.point}.` : `f(${pw.point}) = ${pw.definedValue} differs from the limit ${pw.limitValue}.`) : ''}`
         : '';
+      const isCritiqueOrExplain = Boolean(
+        task.taskClassification?.isCritique ||
+        ['EXPLAIN', 'CRITIQUE', 'IDENTIFY_ERRORS', 'VERIFY', 'COMPARE'].includes(task.taskClassification?.primaryTask)
+      );
+      const rootDirective = result.exactResult === 'NO_REAL_SOLUTION'
+        ? 'Authoritative Result is NO_REAL_SOLUTION. Explain clearly WHY (state the exact real domain restrictions, explain why any algebraic candidate fails the original domain/log/denominator, and note any piecewise removable hole if shown above) and conclude with \\boxed{\\text{No solution}}.'
+        : (isCritiqueOrExplain
+          ? 'TASK-AWARE DIRECTIVE (CRITIQUE/EXPLAIN): Do NOT merely return a naked final answer. Explicitly state all original domain restrictions BEFORE cancellation, explain why canceling common factors does NOT restore excluded points, explicitly show by substitution why each extraneous candidate root fails the original equation, identify any invalid derivation step (such as non-reversible squaring without checking), and conclude with the verified solution.'
+          : 'Use ONLY these deterministically computed and verified numerical roots and domain bounds. NEVER substitute, round-guess, or invent different numerical approximations.');
       return `${header}
 - Operation: ${result.operation}
-- Polynomial Equation: ${result.polynomial || result.equation || 'Equation'}${domainNote}${exclNote}${piecewiseNote}
+- Polynomial Equation: ${result.polynomial || result.equation || 'Equation'}${origRestrictions}${domainNote}${exclNote}${piecewiseNote}
 - Authoritative Verified Real Roots: ${result.exactResult}
-- Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
-    ? 'Authoritative Result is NO_REAL_SOLUTION. Explain clearly WHY (state the exact real domain restrictions, explain why any algebraic candidate fails the original domain/log/denominator, and note any piecewise removable hole if shown above) and conclude with \\boxed{\\text{No solution}}.'
-    : 'Use ONLY these deterministically computed and verified numerical roots and domain bounds. NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
+- Pedagogical Directive: ${rootDirective}\n`;
     }
     if (task.operation === 'IDENTITY_VERIFICATION') {
       const restrStr = Array.isArray(result.domainRestrictions) && result.domainRestrictions.length > 0
@@ -1143,9 +1176,44 @@ async function evaluateSpecialistAssist(userText, conversationHistory = [], opti
     return { matched: false, mode: 'off', contextString: '' };
   }
 
-  const task = extractSpecialistTask(userText);
+  const taskClassification = classifyUserTask(userText);
+  let task = extractSpecialistTask(userText);
+  if (!task && (
+    taskClassification.isCritique ||
+    ['EXPLAIN', 'CRITIQUE', 'IDENTIFY_ERRORS', 'VERIFY', 'COMPARE'].includes(taskClassification.primaryTask) ||
+    /\b(?:rejected\s+root|other\s+(?:quadratic\s+)?root|original\s+equation|domain|cancel(?:ing)?|extraneous|final\s+answer)\b/i.test(userText || '')
+  )) {
+    const activeSt = options?.activeProblemState || null;
+    const candidateSeed = activeSt?.originalEquation || activeSt?.activeExpression || activeSt?.initialUserPrompt || '';
+    if (candidateSeed) {
+      task = extractSpecialistTask(candidateSeed);
+    }
+    if (!task && Array.isArray(conversationHistory) && conversationHistory.length > 0) {
+      for (let hi = conversationHistory.length - 1; hi >= 0; hi--) {
+        const hm = conversationHistory[hi];
+        if (hm && hm.role === 'user' && typeof hm.content === 'string' && hm.content !== userText) {
+          const histTask = extractSpecialistTask(hm.content);
+          if (histTask) {
+            task = histTask;
+            break;
+          }
+        }
+      }
+    }
+    if (task) {
+      task.inheritedFromPriorTurn = true;
+      if (!task.originalDomainProfile && activeSt?.originalDomainRestrictions) {
+        task.originalDomainProfile = activeSt.originalDomainRestrictions;
+      }
+    }
+  }
   if (!task) {
-    return { matched: false, mode, contextString: '' };
+    return { matched: false, mode, contextString: '', taskClassification };
+  }
+  // Always reflect the CURRENT user turn's task intent & preserve domain profile if provided
+  task.taskClassification = taskClassification;
+  if (!task.originalDomainProfile && options?.originalDomainProfile) {
+    task.originalDomainProfile = options.originalDomainProfile;
   }
 
   telemetryStats.totalMatched++;
