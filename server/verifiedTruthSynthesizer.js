@@ -769,7 +769,7 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
           for (const c of primary.excludedCandidates) {
             const cDisp = c.latex ? `$${v} = ${c.latex}$` : `$${v} = ${toCleanMathDisplay(c.value)}$`;
             let cleanReason = String(c.reason || '').replace(/!=/g, '\\neq').replace(/<=/g, '\\le').replace(/>=/g, '\\ge');
-            cleanReason = cleanReason.replace(/substitution yields\s+([^)]+)(\))?$/i, (_, exprPair, closeP) => `substitution yields $${toCleanMathDisplay(exprPair.trim())}$${closeP || ''}`);
+            cleanReason = cleanReason.replace(/substitution yields\s+(.+?)(\)?)$/i, (_, exprPair, closeP) => `substitution yields $${toCleanMathDisplay(exprPair.trim())}$${closeP || ''}`);
             lines.push(`- **Rejected candidate ${cDisp}:** ${cleanReason}.`);
           }
         }

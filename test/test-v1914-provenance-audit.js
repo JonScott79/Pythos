@@ -200,6 +200,29 @@ async function run() {
     });
     assert.strictEqual(audit.invalidClaims.length, 0, `Task-aware recovery must pass CAS re-audit cleanly, got ${JSON.stringify(audit.invalidClaims)}`);
     assert.strictEqual(audit.internalContradictions.length, 0);
+
+    // Turn 2 follow-up recovery self-audit MUST also verify cleanly even when Turn 2 omits the original equation
+    const msgs2 = [
+      { role: 'user', content: TURN1_PROMPT },
+      { role: 'assistant', content: rec.content },
+      { role: 'user', content: TURN2_PROMPT }
+    ];
+    const state2 = extractActiveProblemState(msgs2);
+    const ev2 = await specialistAssist.evaluateSpecialistAssist(TURN2_PROMPT, msgs2, { activeProblemState: state2.active });
+    const rec2 = constructSafeVerifiedResponse({
+      userPrompt: TURN2_PROMPT,
+      specialistEval: ev2,
+      activeProblemState: state2,
+      taskClassification: state2.active.taskClassification,
+      originalDomainProfile: state2.active.originalDomainRestrictions
+    });
+    assert(rec2 && rec2.content && rec2.content.includes('Rejected candidate'), 'Turn 2 recovery must include rejected candidate explanation');
+    assert(!/substitution yields\s+-sqrt/i.test(rec2.content), `Expected KaTeX delimiters around substitution yields inequality: ${rec2.content}`);
+    const audit2 = await verifyResponseClaims(rec2.content, TURN2_PROMPT, null, {
+      originalDomainProfile: state2.active.originalDomainRestrictions,
+      taskClassification: state2.active.taskClassification
+    });
+    assert.strictEqual(audit2.invalidClaims.length, 0, `Turn 2 recovery must pass CAS re-audit cleanly without treating Original equation as an identity: ${JSON.stringify(audit2.invalidClaims)}`);
   });
 
   // 7. Withholding Routing Taxonomy Check

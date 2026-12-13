@@ -951,6 +951,7 @@ module.exports = {
   extractOriginalDomainProfile,
   extractExactBoundRootBindings,
   classifyClaimProvenanceAndPolarity,
+  canonicalPairKey,
   extractBoundSubstitutionSpec,
   enrichClaimsWithContract
 };

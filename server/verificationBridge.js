@@ -19,7 +19,8 @@ const {
   extractPromptProposedSteps,
   extractOriginalDomainProfile,
   extractExactBoundRootBindings,
-  classifyClaimProvenanceAndPolarity
+  classifyClaimProvenanceAndPolarity,
+  canonicalPairKey
 } = require('./mathIR');
 
 /**
@@ -1625,10 +1626,16 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
   const cleanPromptForEq = stripNonEqPiecewiseAndReqs(promptStr);
   const isSystemPrompt = ((cleanPromptForEq.match(/=/g) || []).length >= 2 && !/\b(?:solution|root|roots)\s+(?:to|of|for)\b/i.test(cleanPromptForEq)) || /\bsystem\b/i.test(cleanPromptForEq);
   const isGraphPrompt = /\b(?:graph|plot|draw|sketch)\b/i.test(cleanPromptForEq);
-  const isSolutionCheckPrompt = /\b(?:solution|solutions|root|roots)\s+(?:to|of|for)\b/i.test(cleanPromptForEq);
+  const isSolutionCheckPrompt = /\b(?:(?:solution|solutions|root|roots)\s+(?:to|of|for)|solution\s+set|rejected\s+root|extraneous\s+root|does\s+not\s+allow\s+[a-zA-Z]\s*=)\b/i.test(cleanPromptForEq);
   const isConditionalImplicationPrompt = /^\s*if\b[\s\S]*\b(?:does\s+(?:that|it|this)\s+(?:always\s+)?mean|is\s+it\s+(?:always\s+)?true|must\s+(?:it|that)|always\s+imply)\b/i.test(cleanPromptForEq);
   const isFalseTheoremProofPrompt = /\bprove\s+(?:that\s+)?(?:\\?\(?\s*)?1\s*=\s*2\b/i.test(cleanPromptForEq);
-  const isIdentityPrompt = (!isSolutionCheckPrompt && !isConditionalImplicationPrompt && !isFalseTheoremProofPrompt && /\b(?:does|is|whether|prove|verify|show)\b.*?[=≈]/i.test(cleanPromptForEq)) || /\b(?:identity|identities)\b/i.test(cleanPromptForEq);
+  const isIdentityPrompt = (
+    !isSolutionCheckPrompt &&
+    !isConditionalImplicationPrompt &&
+    !isFalseTheoremProofPrompt &&
+    /\b(?:(?:does|is)\s+(?!not\b)|whether|prove|verify|show)\b[^.\n]{0,80}?[=≈]/i.test(cleanPromptForEq) &&
+    !/\bsolve\b/i.test(cleanPromptForEq)
+  ) || /\b(?:identity|identities)\b/i.test(cleanPromptForEq);
   const extractPromptEqRaw = (p) => {
     const cleanP = stripNonEqPiecewiseAndReqs(p);
     if (!cleanP) return null;
@@ -1645,10 +1652,17 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       return stripSizeDelims(inner);
     }
     const eqM = cleanP.match(/([^\n\r;=]+=[^\n\r;=]+)/);
-    return eqM ? stripSizeDelims(eqM[1]) : null;
+    if (eqM) {
+      const candEq = stripSizeDelims(eqM[1]);
+      // Skip prose sentences mentioning an excluded point like "... does not allow x=2 back into the domain"
+      const isProseAssignmentMention = /\b(?:allow|canceling|cancelling|domain|because|excluded|invalid|rejected|when|at)\b/i.test(candEq) ||
+        /^\s*[a-zA-Z]\s*=\s*[-+]?\d+(?:\.\d+)?\s*$/.test(candEq);
+      if (!isProseAssignmentMention) return candEq;
+    }
+    return null;
   };
   if (!isSystemPrompt && !isGraphPrompt && !isIdentityPrompt) {
-    const promptEqStr = extractPromptEqRaw(promptStr);
+    const promptEqStr = extractPromptEqRaw(promptStr) || (originalDomainProfile?.originalEquation && originalDomainProfile.originalEquation.includes('=') ? originalDomainProfile.originalEquation : null);
     let cleaned = promptEqStr ? cleanAndNormalizeEquation(promptEqStr) : null;
     if ((!cleaned || !isSingleVarEq(cleaned.equation)) && !promptEqStr) {
       const isNonAlgebraPrompt =
@@ -2436,24 +2450,45 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       // Single variable on one side cannot be symbolically equivalent to an expression in another variable
       if (!isConstantRhs && lhsVarList[0] !== rhsVarList[0] && (!normLhs.includes(rhsVarList[0]) || !normRhs.includes(lhsVarList[0]))) continue;
 
-      // Do not mistake the prompt's equation-to-solve (even under different LaTeX/Unicode formatting) for a universal algebraic identity
-      if (!isIdentityPrompt && parts.length === 2 && promptStr && promptStr.includes('=')) {
+      // Do not mistake the prompt's or active session's equation-to-solve (even on a Turn-2 follow-up
+      // or under different LaTeX/Unicode formatting) for a universal algebraic identity.
+      if (!isIdentityPrompt && parts.length === 2) {
         const blockPrefixIdx = block.indexOf(cleanBlock);
-        const prefixBeforeEq = blockPrefixIdx > 0 ? block.slice(Math.max(0, blockPrefixIdx - 80), blockPrefixIdx) : '';
-        if (/\b(?:original\s+equation|given\s+equation|starting\s+equation|equation\s+to\s+solve|real\s+domain\s+and\s+(?:original\s+)?equation)\b/i.test(prefixBeforeEq)) {
+        const prefixInBlock = blockPrefixIdx > 0 ? block.slice(Math.max(0, blockPrefixIdx - 80), blockPrefixIdx) : '';
+        const textAnchorIdx = text.indexOf(block.slice(0, Math.min(28, block.length)));
+        const prefixInFullText = textAnchorIdx >= 0 ? text.slice(Math.max(0, textAnchorIdx - 90), textAnchorIdx) : '';
+        const combinedPrefix = `${prefixInFullText} ${prefixInBlock}`;
+        const origEqForMatch = originalDomainProfile?.originalEquation || null;
+        let matchesOrigEq = false;
+        if (origEqForMatch && origEqForMatch.includes('=')) {
+          const origParts = origEqForMatch.split('=');
+          const origPair = origParts.length === 2 ? canonicalPairKey(origParts[0], origParts[1]) : null;
+          const curPair = canonicalPairKey(normLhs, normRhs);
+          if (origPair && curPair && (origPair.key === curPair.key || origPair.swappedKey === curPair.key)) {
+            matchesOrigEq = true;
+          }
+        }
+        if (matchesOrigEq && /\b(?:original\s+equation|given\s+equation|starting\s+equation|equation\s+to\s+solve|real\s+domain\s+and\s+(?:original\s+)?equation|solving)\b/i.test(combinedPrefix)) {
           continue;
         }
-        if (cleanBlock.includes(promptStr.split('=')[0].trim()) || promptStr.includes(cleanBlock)) continue;
-        const pEqRaw = extractPromptEqRaw(promptStr);
-        const pEqCleaned = pEqRaw ? cleanAndNormalizeEquation(pEqRaw) : null;
-        if (pEqCleaned && pEqCleaned.equation) {
-          const compactCmp = (s) => String(s || '').replace(/\s+/g, '').replace(/\(\(([^()]+)\)\)/g, '($1)');
-          const pSides = pEqCleaned.equation.split('=').map(compactCmp);
-          const cLhsCompact = compactCmp(normLhs);
-          const cRhsCompact = compactCmp(normRhs);
-          if (pSides.length === 2 && ((cLhsCompact === pSides[0] && cRhsCompact === pSides[1]) || (cLhsCompact === pSides[1] && cRhsCompact === pSides[0]))) {
+        if (promptStr && promptStr.includes('=')) {
+          if (/\b(?:original\s+equation|given\s+equation|starting\s+equation|equation\s+to\s+solve|real\s+domain\s+and\s+(?:original\s+)?equation)\b/i.test(combinedPrefix)) {
             continue;
           }
+          if (cleanBlock.includes(promptStr.split('=')[0].trim()) || promptStr.includes(cleanBlock)) continue;
+          const pEqRaw = extractPromptEqRaw(promptStr);
+          const pEqCleaned = pEqRaw ? cleanAndNormalizeEquation(pEqRaw) : null;
+          if (pEqCleaned && pEqCleaned.equation) {
+            const compactCmp = (s) => String(s || '').replace(/\s+/g, '').replace(/\(\(([^()]+)\)\)/g, '($1)');
+            const pSides = pEqCleaned.equation.split('=').map(compactCmp);
+            const cLhsCompact = compactCmp(normLhs);
+            const cRhsCompact = compactCmp(normRhs);
+            if (pSides.length === 2 && ((cLhsCompact === pSides[0] && cRhsCompact === pSides[1]) || (cLhsCompact === pSides[1] && cRhsCompact === pSides[0]))) {
+              continue;
+            }
+          }
+        } else if (matchesOrigEq) {
+          continue;
         }
       }
       if (parts.length > 2 && promptStr && /\bsolve\b/i.test(promptStr) && promptStr.includes('=') && promptStr.replace(/\s+/g, '').includes(pairCleanBlock.replace(/\s+/g, ''))) continue;
