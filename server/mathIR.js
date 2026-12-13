@@ -620,14 +620,15 @@ function extractOriginalDomainProfile(promptText = '') {
 function extractExactBoundRootBindings(responseText = '', originatingEquation = null) {
   const bindings = {};
   const txt = String(responseText || '');
-  // Match subscripted root assignments such as x_1 = \frac{5-\sqrt{21}}{2} or x_{2} = 3
-  const assignRe = /(?:^|[\s,$(])([a-zA-Z])_\{?([0-9]+)\}?\s*=\s*([^$\n,;]+?)(?=\s*(?:\\approx|≈|,|;|\\quad|\\qquad|\$|\)|\\\)|\\\]|\r?\n|$))/g;
+  // Match subscripted root assignments such as x_1 = \frac{5-\sqrt{21}}{2}, x_{2} = 3, or x_{-} = \frac{5-\sqrt{21}}{2}
+  const assignRe = /(?:^|[\s,$(])([a-zA-Z])_(?:\{\s*([0-9]+|[+\-−])\s*\}|([0-9]+|[+\-−]))\s*=\s*([^$\n,;]+?)(?=\s*(?:\\approx|≈|,|;|\\quad|\\qquad|\$|\)|\\\)|\\\]|\r?\n|$))/g;
   let m;
   while ((m = assignRe.exec(txt)) !== null) {
     const baseVar = m[1];
-    const subIdx = m[2];
-    const symKey = `${baseVar}_${subIdx}`;
-    let rhsRaw = m[3].trim();
+    const rawSub = (m[2] || m[3] || '').trim();
+    const subKey = rawSub === '+' ? 'plus' : (rawSub === '-' || rawSub === '−' ? 'minus' : rawSub);
+    const symKey = `${baseVar}_${subKey}`;
+    let rhsRaw = m[4].trim();
     // Never treat approximate or unit expressions as exact symbolic root bindings
     if (/[≈~]|\\approx|\\pm|±|\\(?:text|mathrm)\s*\{[^}]*(?:m|s|cm|kg|N|J)\}/i.test(rhsRaw)) continue;
     rhsRaw = rhsRaw.replace(/\\(?:bigl|bigr|Bigl|Bigr|left|right)\b/g, '').replace(/[.)]+$/, '').trim();

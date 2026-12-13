@@ -145,6 +145,15 @@ async function run() {
       originalDomainProfile: extractOriginalDomainProfile(TURN1_PROMPT)
     });
     assert(vrBad.invalidClaims.length >= 1, `Wrong sign $|x_1 - 2| = x_1 - 2$ MUST be rejected by exact symbolic bound evaluation!`);
+
+    const badSubMinus = [
+      'Let $x_{-} = \\frac{5 - \\sqrt{21}}{2}$.',
+      'Then $x_{-}^2 - 5x_{-} + 6 = \\frac{21}{4}$.'
+    ].join('\n');
+    const vrSubMinus = await verifyResponseClaims(badSubMinus, TURN1_PROMPT, null, {
+      originalDomainProfile: extractOriginalDomainProfile(TURN1_PROMPT)
+    });
+    assert(vrSubMinus.invalidClaims.length >= 1, `Wrong evaluation $x_{-}^2 - 5x_{-} + 6 = 21/4$ (actual value 5) MUST be rejected by exact symbolic bound evaluation!`);
   });
 
   // 5. Persistent Original-Domain & Multi-Turn Follow-up State (Amendment 3)

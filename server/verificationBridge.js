@@ -2354,6 +2354,14 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
         rhsRaw = rhsRaw.replace(macroRegex, '(' + v + ')');
       }
 
+      const normBoundSubscripts = (s) => String(s || '')
+        .replace(/([a-zA-Z])_\{\s*[-−]\s*\}/g, '$1_minus')
+        .replace(/([a-zA-Z])_[-−](?=[^a-zA-Z0-9_]|$)/g, '$1_minus')
+        .replace(/([a-zA-Z])_\{\s*\+\s*\}/g, '$1_plus')
+        .replace(/([a-zA-Z])_\+(?=[^a-zA-Z0-9_]|$)/g, '$1_plus');
+      lhsRaw = normBoundSubscripts(lhsRaw);
+      rhsRaw = normBoundSubscripts(rhsRaw);
+
       let normLhs = normalizeSymbolicSide(lhsRaw);
       let normRhs = normalizeSymbolicSide(rhsRaw);
       if (algebraicDefinitions['r_s']) {
@@ -2364,7 +2372,12 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       // Skip bare subscripted parameter definitions on the LHS (e.g. b_crit = ..., r_ph = ..., r_s = ...)
       if (/^[a-zA-Z]+_[a-zA-Z0-9_]+$/.test(normLhs)) continue;
 
-      const reservedFnTokens = new Set(['sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'arcsin', 'arccos', 'arctan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'log10', 'log2', 'ln', 'exp', 'sqrt', 'cbrt', 'abs', 'pi']);
+      const reservedFnTokens = new Set(['sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'arcsin', 'arccos', 'arctan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'log10', 'log2', 'ln', 'exp', 'sqrt', 'cbrt', 'abs', 'pi', 'mod', 'det', 'lim', 'max', 'min']);
+      // Skip prose sentences leaked into Section 5 (e.g. "Checking x_1 = ... carefully:")
+      const hasProseWord = (exprStr) =>
+        (exprStr.match(/\b([a-zA-Z]{4,})\b/g) || [])
+          .some(w => !reservedFnTokens.has(w.toLowerCase()) && !Object.prototype.hasOwnProperty.call(algebraicDefinitions, w));
+      if (hasProseWord(normLhs) || hasProseWord(normRhs)) continue;
       const extractVarList = (exprStr) =>
         (exprStr.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g) || [])
           .filter(tok => !/^\d/.test(tok) && (tok.length === 1 || tok.includes('_')) && !reservedFnTokens.has(tok.toLowerCase()));
@@ -2397,7 +2410,8 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
         const hasRootSolvingContext =
           claims.some(c => c.claim_type === 'equation_solution' || c.claim_type === 'system_solution') ||
           /\b(?:set|setting|let|when|if|where|roots?|zeros?|solve|solutions?|critical|for\s+example|counterexample)\b/i.test(block);
-        if (!isPythagoreanConstantForm && !isSelfQuotientCancellation && !(isSimplificationOrIdentityPrompt && !hasRootSolvingContext)) {
+        const hasBoundLhsRoot = lhsVarList.some(v => Boolean(boundRootBindings[v]));
+        if (!isPythagoreanConstantForm && !isSelfQuotientCancellation && !hasBoundLhsRoot && !(isSimplificationOrIdentityPrompt && !hasRootSolvingContext)) {
           continue;
         }
       }
