@@ -2070,7 +2070,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
 
     // 2. Protect and extract display and inline math blocks
     const mathBlocks = [];
-    const mathRegex = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\begin\{[A-Za-z0-9_*]+\}[\s\S]*?\\end\{[A-Za-z0-9_*]+\}|\\\([\s\S]*?\\\)|\$(?!\s)[^$\n]+(?<!\s)\$)/g;
+    const mathRegex = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\begin\{[A-Za-z0-9_*]+\}[\s\S]*?\\end\{[A-Za-z0-9_*]+\}|\\\([\s\S]*?\\\)|\$(?!\s)[^$\n]+(?<!\s)\$|\$(?!\d)(?:(?=[^$]*\\(?:frac|sqrt|ln|log|sin|cos|tan|sec|csc|cot|text|boxed|left|right|cdot|times)\b)(?:(?!\n\n)[^$]){1,420}?)\$)/g;
     
     protectedText = protectedText.replace(mathRegex, (match) => {
       const idx = mathBlocks.length;
@@ -2226,7 +2226,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
         expr = rawMath.slice(2, -2).trim();
       } else if (rawMath.startsWith("$") && rawMath.endsWith("$")) {
         isDisplay = false;
-        expr = rawMath.slice(1, -1).trim();
+        expr = rawMath.slice(1, -1).replace(/\s*[\r\n]+\s*/g, ' ').trim();
       } else if (rawMath.startsWith("\\begin{")) {
         isDisplay = true;
         expr = rawMath.trim();

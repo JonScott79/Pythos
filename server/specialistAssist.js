@@ -611,7 +611,7 @@ function extractSimplificationTask(rawText) {
 }
 
 function normalizeEquationForRootSolver(rawEq) {
-  let s = normalizeUnicodeSuperscriptsForSolver(String(rawEq || '').trim());
+  let s = normalizeUnicodeSuperscriptsForSolver(String(rawEq || '').replace(/\s*[\r\n]+\s*/g, ' ').trim());
   s = s.replace(/^\\\(|\\\)$|^\\\[|\\\]$|^\$\$?|\$\$?$/g, '').trim();
   s = s.replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr)\b/g, '');
   s = s.replace(/\\boxed\{([^}]*)\}/g, '$1');

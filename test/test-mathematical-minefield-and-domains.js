@@ -11,6 +11,7 @@ const { evaluateSpecialistAssist } = require('../server/specialistAssist');
 const { buildToolHandoffContract } = require('../server/toolHandoffBuilder');
 const { extractClaims, verifyResponseClaims, runDeterministicVerification } = require('../server/verificationBridge');
 const { constructSafeVerifiedResponse } = require('../server/safeResponseConstructor');
+const { toCleanMathDisplay } = require('../server/verifiedTruthSynthesizer');
 const { resolveWithholdingDecision, getSafeWithholding, WITHHOLDING_REASONS } = require('../server/withholdingTaxonomy');
 
 const MINEFIELD_PROMPT = `Pythos Stress Test — The Mathematical Minefield
@@ -140,18 +141,38 @@ async function runTest(name, fn) {
     assert.strictEqual(vr.invalidClaims.length, 0, `Unexpected invalid claims: ${JSON.stringify(vr.invalidClaims)}`);
   });
 
-  await runTest('5. safeResponseConstructor NO_REAL_SOLUTION recovery explains domain, excluded candidate x=3, and piecewise hole', () => {
+  await runTest('5. safeResponseConstructor NO_REAL_SOLUTION recovery defers to rich SPECIALIST_CAS_RECOVERY, formats clean single-line LaTeX, and passes re-verification', async () => {
+    const cleaned = toCleanMathDisplay('log(\n((sqrt(x^2-5*x+6))/(x-2))\n)\n=\nlog(sqrt(x-3))');
+    assert.ok(!cleaned.includes('\n'), `toCleanMathDisplay must never emit newlines: ${cleaned}`);
+    assert.ok(!/(?<![\\a-zA-Z])sqrt\(/.test(cleaned), `Raw sqrt() must convert to \\sqrt{}: ${cleaned}`);
+    assert.ok(cleaned.includes('\\frac{\\sqrt{x^2-5x+6}}{x-2}') && cleaned.includes('\\ln('), `Expected clean LaTeX fraction & ln: ${cleaned}`);
+
     const safe = constructSafeVerifiedResponse({
       userPrompt: MINEFIELD_PROMPT,
+      preflightToolResult: {
+        tool: 'solve_geometry',
+        status: 'VERIFIED',
+        operation: 'ROOT_SOLVING',
+        expression: 'log(((sqrt(x^2-5*x+6))/(x-2)))=log(sqrt(x-3))',
+        result: 'NO_REAL_SOLUTION'
+      },
       specialistEval: minefieldSpecialistEval,
       verificationSummary: { claims: [], invalidClaims: [], unknownClaims: [] }
     });
     assert.ok(safe && safe.content, 'Expected safe verified recovery response');
     assert.strictEqual(safe.source, 'SPECIALIST_CAS_RECOVERY');
+    for (const line of safe.content.split('\n')) {
+      if (!line.trim().startsWith('$$')) {
+        assert.strictEqual((line.match(/\$/g) || []).length % 2, 0, `Unclosed inline $ on line: ${line}`);
+      }
+    }
     assert.ok(safe.content.includes('\\infty') || safe.content.includes('x > 3'), 'Recovery must include real domain');
     assert.ok(safe.content.includes('x = 3') && /logarithm/i.test(safe.content), 'Recovery must explain why x = 3 fails');
     assert.ok(safe.content.includes('x = 2') && /removable/i.test(safe.content), 'Recovery must explain piecewise hole at x = 2');
     assert.ok(safe.content.includes('\\boxed{\\text{No solution}}'));
+
+    const reAudit = await verifyResponseClaims(safe.content, MINEFIELD_PROMPT);
+    assert.strictEqual(reAudit.invalidClaims.length, 0, `Recovered safe response must re-verify cleanly: ${JSON.stringify(reAudit.invalidClaims)}`);
   });
 
   await runTest('6. Implicit differentiation guard skips d/dx(x)=d/dx(e^y) operator equality while verifying d/dx(e^y)=e^y dy/dx and rejecting wrong 2 e^y dy/dx', async () => {

@@ -47,21 +47,110 @@ function convertParenExponentsToLatexBraces(expr) {
   return out;
 }
 
+function replaceBalancedAsciiFnToLatex(str, fnName, latexCmd) {
+  let s = String(str || '');
+  const re = new RegExp(`(?<![\\\\a-zA-Z0-9_])${fnName}\\s*\\(`, 'g');
+  let safety = 0;
+  while (safety++ < 25) {
+    re.lastIndex = 0;
+    const m = re.exec(s);
+    if (!m) break;
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < s.length; i++) {
+      if (s[i] === '(') depth++;
+      else if (s[i] === ')') {
+        depth--;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeIdx === -1) break;
+    const inner = s.slice(openIdx + 1, closeIdx).trim();
+    s = s.slice(0, m.index) + `${latexCmd}{${inner}}` + s.slice(closeIdx + 1);
+  }
+  return s;
+}
+
+function replaceParenDivisionWithFrac(str) {
+  let s = String(str || '');
+  let safety = 0;
+  while (safety++ < 15) {
+    let replaced = false;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === ')' && s[i + 1] && /^\s*\/\s*\(/.test(s.slice(i + 1))) {
+        const slashMatch = s.slice(i + 1).match(/^\s*\/\s*\(/);
+        const denOpen = i + 1 + slashMatch[0].length - 1;
+        let depthBack = 0;
+        let numOpen = -1;
+        for (let l = i; l >= 0; l--) {
+          if (s[l] === ')') depthBack++;
+          else if (s[l] === '(') {
+            depthBack--;
+            if (depthBack === 0) {
+              numOpen = l;
+              break;
+            }
+          }
+        }
+        let depthFwd = 0;
+        let denClose = -1;
+        for (let r = denOpen; r < s.length; r++) {
+          if (s[r] === '(') depthFwd++;
+          else if (s[r] === ')') {
+            depthFwd--;
+            if (depthFwd === 0) {
+              denClose = r;
+              break;
+            }
+          }
+        }
+        if (numOpen !== -1 && denClose !== -1) {
+          let leftBound = numOpen;
+          let rightBound = denClose + 1;
+          const numInner = s.slice(numOpen + 1, i).trim();
+          const denInner = s.slice(denOpen + 1, denClose).trim();
+          // Peel redundant outer paren pair wrapping ((num)/(den)), keeping function call parens (e.g. \ln(...))
+          if (leftBound > 0 && s[leftBound - 1] === '(' && s[rightBound] === ')' && !(leftBound >= 2 && /[a-zA-Z]/.test(s[leftBound - 2]))) {
+            leftBound -= 1;
+            rightBound += 1;
+          }
+          s = s.slice(0, leftBound) + `\\frac{${numInner}}{${denInner}}` + s.slice(rightBound);
+          replaced = true;
+          break;
+        }
+      }
+    }
+    if (!replaced) break;
+  }
+  return s;
+}
+
 function toCleanMathDisplay(str) {
   if (str === null || str === undefined) return '';
   let s = String(str)
+    .replace(/\s*[\r\n]+\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
     .replace(/\*\*/g, '^')
     .replace(/(\d)\s*\*\s*([a-zA-Z(])/g, '$1$2')
     .replace(/([a-zA-Z0-9)])\s*\*\s*\(/g, '$1(')
     .replace(/\*/g, ' \\cdot ')
     .replace(/\\log(?!\s*_)\s*\(/g, '\\ln(')
     .replace(/(?<![\\a-zA-Z])log(?!\s*_)\s*\(/g, '\\ln(')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
     .replace(/\s*\^\s*/g, '^')
     .trim();
   while (/\bAbs\(([^()]+)\)/.test(s)) {
     s = s.replace(/\bAbs\(([^()]+)\)/g, '|$1|');
   }
   s = convertParenExponentsToLatexBraces(s);
+  s = replaceBalancedAsciiFnToLatex(s, 'sqrt', '\\sqrt');
+  s = replaceBalancedAsciiFnToLatex(s, 'cbrt', '\\sqrt[3]');
+  s = replaceParenDivisionWithFrac(s);
   return s;
 }
 

@@ -312,69 +312,81 @@ function constructSafeVerifiedResponse({
       const rawBox = result !== undefined && result !== null && String(result).trim() !== '' ? result : formattedResult;
       if (!rawBox) return null;
       if (/^NO_REAL_SOLUTION$/i.test(String(rawBox).trim())) {
-        const cleanEq = expression ? toCleanMathDisplay(expression) : '';
-        return {
-          content: [
-            "Here's the verified result:",
-            '',
-            cleanEq
-              ? `Checking the domain restrictions and original equation $${cleanEq}$ shows that no real value satisfies the equation (any algebraic candidate is excluded from the domain or extraneous).`
-              : `Checking the domain restrictions and original equation shows that no real value satisfies the equation.`,
-            '',
-            'Therefore, there is **no solution**.',
-            '',
-            `$$\\boxed{\\text{No solution}}$$`
-          ].join('\n'),
-          source: `TOOL_${preflightToolResult.tool.toUpperCase()}`,
-          title: 'Verified No Solution'
-        };
-      }
-      const cleanBox = latexResult ? String(latexResult).trim() : toCleanMathDisplay(rawBox);
-      const cleanExpr = expression ? toCleanMathDisplay(expression) : '';
-      const cleanStep = (s) => {
-        if (typeof s !== 'string') return String(s);
-        const colonIdx = s.indexOf(':');
-        if (colonIdx > 0 && !s.includes('$')) {
-          const label = s.slice(0, colonIdx).trim();
-          const mathPart = toCleanMathDisplay(s.slice(colonIdx + 1).trim());
-          return `**${label}:** $${mathPart}$`;
+        const hasRichSpecialist = Boolean(
+          specialistEval &&
+          specialistEval.matched &&
+          specialistEval.result?.status === 'VERIFIED' &&
+          !specialistEval.result.isDomainViolation &&
+          /^NO_REAL_SOLUTION$/i.test(String(specialistEval.result.exactResult || ''))
+        );
+        if (!hasRichSpecialist) {
+          const cleanEq = expression ? toCleanMathDisplay(expression) : '';
+          return {
+            content: [
+              "Here's the verified result:",
+              '',
+              cleanEq
+                ? `Checking the domain restrictions and original equation $${cleanEq}$ shows that no real value satisfies the equation (any algebraic candidate is excluded from the domain or extraneous).`
+                : `Checking the domain restrictions and original equation shows that no real value satisfies the equation.`,
+              '',
+              'Therefore, there is **no solution**.',
+              '',
+              `$$\\boxed{\\text{No solution}}$$`
+            ].join('\n'),
+            source: `TOOL_${preflightToolResult.tool.toUpperCase()}`,
+            title: 'Verified No Solution'
+          };
         }
-        return toCleanMathDisplay(s);
-      };
-      if (tutorMode && preflightToolResult.tool === 'solve_calculus' && cleanExpr) {
-        const isInt = String(operation || '').toUpperCase().startsWith('INT');
+        // When rich specialist details (realDomain, excludedCandidates, piecewiseAnalysis) exist,
+        // skip this minimal shortcut so section 3 (verifiedTruthSynthesizer) formats the full explanation.
+      } else {
+        const cleanBox = latexResult ? String(latexResult).trim() : toCleanMathDisplay(rawBox);
+        const cleanExpr = expression ? toCleanMathDisplay(expression) : '';
+        const cleanStep = (s) => {
+          if (typeof s !== 'string') return String(s);
+          const colonIdx = s.indexOf(':');
+          if (colonIdx > 0 && !s.includes('$')) {
+            const label = s.slice(0, colonIdx).trim();
+            const mathPart = toCleanMathDisplay(s.slice(colonIdx + 1).trim());
+            return `**${label}:** $${mathPart}$`;
+          }
+          return toCleanMathDisplay(s);
+        };
+        if (tutorMode && preflightToolResult.tool === 'solve_calculus' && cleanExpr) {
+          const isInt = String(operation || '').toUpperCase().startsWith('INT');
+          return {
+            content: [
+              `Let's work through this step by step:`,
+              '',
+              isInt
+                ? `We need to integrate $${cleanExpr}$ with respect to $${variable}$.`
+                : `We need the derivative of $${cleanExpr}$ with respect to $${variable}$.`,
+              `Apply the term-by-term calculus rules and share your first step!`
+            ].join('\n'),
+            source: `TOOL_${preflightToolResult.tool.toUpperCase()}_TUTOR`,
+            title: `Verified Guided Setup (${operation})`
+          };
+        }
+        const isDiffOp = preflightToolResult.tool === 'solve_calculus' && String(operation || '').toUpperCase().startsWith('DIFF') && cleanExpr;
+        const isIntOp = preflightToolResult.tool === 'solve_calculus' && String(operation || '').toUpperCase().startsWith('INT') && cleanExpr;
+        const explicitFormulaLine = isDiffOp
+          ? `$$\\frac{d}{d${variable}}\\left[${cleanExpr}\\right] = ${cleanBox}$$`
+          : (isIntOp ? `$$\\int ${cleanExpr}\\, d${variable} = ${cleanBox}$$` : null);
+        const lines = [
+          "Here's the verified step-by-step solution:",
+          '',
+          ...(explicitFormulaLine ? [explicitFormulaLine, ''] : []),
+          ...(Array.isArray(derivationSteps) && derivationSteps.length > 0 ? derivationSteps.map(s => `- ${cleanStep(s)}`) : []),
+          '',
+          `$$\\boxed{${cleanBox}}$$`
+        ];
+
         return {
-          content: [
-            `Let's work through this step by step:`,
-            '',
-            isInt
-              ? `We need to integrate $${cleanExpr}$ with respect to $${variable}$.`
-              : `We need the derivative of $${cleanExpr}$ with respect to $${variable}$.`,
-            `Apply the term-by-term calculus rules and share your first step!`
-          ].join('\n'),
-          source: `TOOL_${preflightToolResult.tool.toUpperCase()}_TUTOR`,
-          title: `Verified Guided Setup (${operation})`
+          content: lines.join('\n'),
+          source: `TOOL_${preflightToolResult.tool.toUpperCase()}`,
+          title: `Verified ${preflightToolResult.tool === 'solve_calculus' ? 'Calculus' : 'Geometry'} Solution (${operation})`
         };
       }
-      const isDiffOp = preflightToolResult.tool === 'solve_calculus' && String(operation || '').toUpperCase().startsWith('DIFF') && cleanExpr;
-      const isIntOp = preflightToolResult.tool === 'solve_calculus' && String(operation || '').toUpperCase().startsWith('INT') && cleanExpr;
-      const explicitFormulaLine = isDiffOp
-        ? `$$\\frac{d}{d${variable}}\\left[${cleanExpr}\\right] = ${cleanBox}$$`
-        : (isIntOp ? `$$\\int ${cleanExpr}\\, d${variable} = ${cleanBox}$$` : null);
-      const lines = [
-        "Here's the verified step-by-step solution:",
-        '',
-        ...(explicitFormulaLine ? [explicitFormulaLine, ''] : []),
-        ...(Array.isArray(derivationSteps) && derivationSteps.length > 0 ? derivationSteps.map(s => `- ${cleanStep(s)}`) : []),
-        '',
-        `$$\\boxed{${cleanBox}}$$`
-      ];
-
-      return {
-        content: lines.join('\n'),
-        source: `TOOL_${preflightToolResult.tool.toUpperCase()}`,
-        title: `Verified ${preflightToolResult.tool === 'solve_calculus' ? 'Calculus' : 'Geometry'} Solution (${operation})`
-      };
     }
 
     // 2e. Preflight Student Work Evaluation
