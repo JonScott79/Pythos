@@ -4028,10 +4028,27 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           ollamaResponse.safeResponseRecovered = false;
         }
         if (!recoveredAuditOk) {
-          const safeWithholding = getSafeWithholding(WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED || 'CLAIM_NOT_VERIFIED', null);
+          const recInvalidSummary = (invalidClaims || [])
+            .slice(0, 3)
+            .map(ic => `${ic.claim?.claim_type || 'unknown'}:${ic.verification?.status || 'INVALID'}[${String(ic.claim?.raw_match || '').slice(0, 60)}]`)
+            .join('; ');
+          console.warn(`[DELIVERY GATE] Recovered safe response failed re-verification (invalid=${invalidClaims.length}, contradictions=${internalContradictions.length}): [${recInvalidSummary}]`);
+          const recDecision = resolveWithholdingDecision({
+            lastUserText: lastUserMsg?.content || '',
+            invalidClaims,
+            unknownClaims,
+            internalContradictions,
+            classification,
+            studentIntent,
+            conversationHistory: historyBefore,
+            clarificationContext: notationClarification
+          });
+          const safeWithholding = getSafeWithholding(recDecision?.reason || WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED || 'CLAIM_NOT_VERIFIED', recDecision?.overrides || null);
           finalContent = safeWithholding.formattedContent;
           ollamaResponse.withheld = true;
           ollamaResponse.safeResponseRecovered = false;
+          ollamaResponse.withholdingReason = recDecision?.reason || WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED;
+          ollamaResponse.withholdingExplanation = safeWithholding.explanation;
           ollamaResponse.message.content = finalContent;
         }
       } else {

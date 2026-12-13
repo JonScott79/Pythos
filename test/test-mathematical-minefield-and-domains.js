@@ -173,6 +173,13 @@ async function runTest(name, fn) {
 
     const reAudit = await verifyResponseClaims(safe.content, MINEFIELD_PROMPT);
     assert.strictEqual(reAudit.invalidClaims.length, 0, `Recovered safe response must re-verify cleanly: ${JSON.stringify(reAudit.invalidClaims)}`);
+
+    // Multiline equation in prompt must still re-verify cleanly without mistaking the original equation for a universal identity
+    const multilinePrompt = MINEFIELD_PROMPT.replace(') = \\ln', ')\n= \\ln');
+    const spMl = await evaluateSpecialistAssist(multilinePrompt);
+    const safeMl = constructSafeVerifiedResponse({ userPrompt: multilinePrompt, specialistEval: spMl });
+    const reAuditMl = await verifyResponseClaims(safeMl.content, multilinePrompt);
+    assert.strictEqual(reAuditMl.invalidClaims.length, 0, `Multiline prompt recovery must re-verify cleanly: ${JSON.stringify(reAuditMl.invalidClaims)}`);
   });
 
   await runTest('6. Implicit differentiation guard skips d/dx(x)=d/dx(e^y) operator equality while verifying d/dx(e^y)=e^y dy/dx and rejecting wrong 2 e^y dy/dx', async () => {

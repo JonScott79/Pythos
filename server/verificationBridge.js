@@ -1616,7 +1616,11 @@ function extractClaims(text, userPrompt = '') {
   const extractPromptEqRaw = (p) => {
     const cleanP = stripNonEqPiecewiseAndReqs(p);
     if (!cleanP) return null;
-    const stripSizeDelims = (s) => s.replace(/\\(?:bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|big|Big|bigg|Bigg)\b\s*/g, '').trim();
+    const stripSizeDelims = (s) => s
+      .replace(/\\(?:bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|big|Big|bigg|Bigg)\b\s*/g, '')
+      .replace(/\s*[\r\n]+\s*/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
     const solTargetMatch = cleanP.match(/\b(?:solution|solutions|root|roots)\s+(?:to|of|for)\s+([^\n\r;:=]+?=[^\n\r;:=]+)/i);
     if (solTargetMatch) return stripSizeDelims(solTargetMatch[1]);
     for (const mBlock of cleanP.matchAll(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\\\(([\s\S]*?)\\\)|\$([^$\n]+?)\$/g)) {
@@ -2418,13 +2422,19 @@ function extractClaims(text, userPrompt = '') {
 
       // Do not mistake the prompt's equation-to-solve (even under different LaTeX/Unicode formatting) for a universal algebraic identity
       if (!isIdentityPrompt && parts.length === 2 && promptStr && promptStr.includes('=')) {
+        const blockPrefixIdx = block.indexOf(cleanBlock);
+        const prefixBeforeEq = blockPrefixIdx > 0 ? block.slice(Math.max(0, blockPrefixIdx - 80), blockPrefixIdx) : '';
+        if (/\b(?:original\s+equation|given\s+equation|starting\s+equation|equation\s+to\s+solve|real\s+domain\s+and\s+(?:original\s+)?equation)\b/i.test(prefixBeforeEq)) {
+          continue;
+        }
         if (cleanBlock.includes(promptStr.split('=')[0].trim()) || promptStr.includes(cleanBlock)) continue;
         const pEqRaw = extractPromptEqRaw(promptStr);
         const pEqCleaned = pEqRaw ? cleanAndNormalizeEquation(pEqRaw) : null;
         if (pEqCleaned && pEqCleaned.equation) {
-          const pSides = pEqCleaned.equation.split('=').map(s => s.replace(/\s+/g, ''));
-          const cLhsCompact = normLhs.replace(/\s+/g, '');
-          const cRhsCompact = normRhs.replace(/\s+/g, '');
+          const compactCmp = (s) => String(s || '').replace(/\s+/g, '').replace(/\(\(([^()]+)\)\)/g, '($1)');
+          const pSides = pEqCleaned.equation.split('=').map(compactCmp);
+          const cLhsCompact = compactCmp(normLhs);
+          const cRhsCompact = compactCmp(normRhs);
           if (pSides.length === 2 && ((cLhsCompact === pSides[0] && cRhsCompact === pSides[1]) || (cLhsCompact === pSides[1] && cRhsCompact === pSides[0]))) {
             continue;
           }
