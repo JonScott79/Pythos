@@ -297,6 +297,16 @@ async function run() {
     assert.strictEqual(classifyProviderFailure(notFoundErr).category, PROVIDER_FAILURE_CATEGORIES.MODEL_NOT_FOUND);
   });
 
+  // 9. Single-expression Factor prompt-to-response pairing (valid passes, wrong factorization rejected by CAS)
+  await test('9. Prompt-to-response Factor pairing verifies valid (x-3)(x+3) and rejects wrong (x-3)(x-3)', async () => {
+    const okFactor = await verifyResponseClaims('Factoring the difference of squares gives \\((x - 3)(x + 3)\\).', 'Factor x^2 - 9');
+    assert.strictEqual(okFactor.invalidClaims.length, 0, `Valid factorization must verify cleanly: ${JSON.stringify(okFactor.invalidClaims)}`);
+    assert(okFactor.verificationResults.some(v => v.verified === true), 'Expected verified symbolic_equivalence claim');
+
+    const badFactor = await verifyResponseClaims('Factoring gives \\((x - 3)(x - 3)\\).', 'Factor x^2 - 9');
+    assert(badFactor.invalidClaims.length >= 1, 'Wrong factorization (x-3)(x-3) MUST be rejected by CAS');
+  });
+
   console.log(`\n=== v1.9.14 PROVENANCE AUDIT SUMMARY: ${passed} passed, ${failed} failed ===`);
   process.exit(failed > 0 ? 1 : 0);
 }

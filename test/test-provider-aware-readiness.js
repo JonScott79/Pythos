@@ -184,6 +184,16 @@ async function runTests() {
     providerPolicy.recordRateLimit('groq-text', 60);
 
     const mockCas = () => ({ available: true, sympyVersion: '1.14.0' });
+    // With multi-model fallback enabled, primary cooldown gracefully fails over to groq-text-fallback (still ready)
+    const fallbackRes = await checkReadiness({
+      skipNetworkProbe: true,
+      getCasTelemetry: mockCas
+    });
+    assert.strictEqual(fallbackRes.status, 'ready');
+    assert.strictEqual(fallbackRes.checks.llm.provider, 'groq');
+
+    // Once all active Groq model buckets are rate-limited, readiness reports degraded / RATE_LIMITED
+    providerPolicy.recordRateLimit('groq-text-fallback', 60);
     const result = await checkReadiness({
       skipNetworkProbe: true,
       getCasTelemetry: mockCas

@@ -629,7 +629,7 @@ def verify_algebra(claim: dict) -> dict:
                 solved_bounded_trig = False
 
         solved_trig_empty = False
-        if has_trig and bounded_interval is None:
+        if has_trig and bounded_interval is None and (bool(claim.get("claims_no_solution")) or not has_proposed):
             try:
                 trig_real_set = sp.solveset(equation, var, domain=sp.S.Reals)
                 if trig_real_set is sp.EmptySet or (isinstance(trig_real_set, sp.FiniteSet) and len(trig_real_set) == 0):
@@ -1049,14 +1049,32 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
 
         for src in sign_sources:
             norm_src = src.replace('\\ge', '>=').replace('\\le', '<=').replace('\\gt', '>').replace('\\lt', '<').replace('≥', '>=').replace('≤', '<=')
-            for m_sign in _re.finditer(r'(?<![a-zA-Z0-9_])([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*0(?![0-9.])', norm_src):
-                v_name, op = m_sign.group(1), m_sign.group(2)
-                sign_assumptions.setdefault(v_name, set()).add(op)
-            for m_b1 in _re.finditer(r'(?<![a-zA-Z0-9_.])([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*([-+]?\d+(?:\.\d+)?)(?![a-zA-Z0-9_.])', norm_src):
-                _record_bound(m_b1.group(1), m_b1.group(2), m_b1.group(3))
             flip_op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}
-            for m_b2 in _re.finditer(r'(?<![a-zA-Z0-9_.])([-+]?\d+(?:\.\d+)?)\s*(>=|<=|>|<)\s*([a-zA-Z_][a-zA-Z0-9_]*)(?![a-zA-Z0-9_.])', norm_src):
-                _record_bound(m_b2.group(3), flip_op[m_b2.group(2)], m_b2.group(1))
+            for m_sign in _re.finditer(r'(?<![a-zA-Z0-9_])(-\s*)?([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*0(?![0-9.])', norm_src):
+                neg_prefix, v_name, op = m_sign.group(1), m_sign.group(2), m_sign.group(3)
+                eff_op = flip_op[op] if neg_prefix else op
+                sign_assumptions.setdefault(v_name, set()).add(eff_op)
+            for m_b1 in _re.finditer(r'(?<![a-zA-Z0-9_.])(-\s*)?([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*([-+]?\d+(?:\.\d+)?)(?![a-zA-Z0-9_.])', norm_src):
+                neg_prefix, v_name, op, rhs_num = m_b1.group(1), m_b1.group(2), m_b1.group(3), m_b1.group(4)
+                if neg_prefix:
+                    eff_op = flip_op[op]
+                    try:
+                        neg_rhs = str(-sp.Rational(rhs_num))
+                    except Exception:
+                        neg_rhs = rhs_num
+                    _record_bound(v_name, eff_op, neg_rhs)
+                else:
+                    _record_bound(v_name, op, rhs_num)
+            for m_b2 in _re.finditer(r'(?<![a-zA-Z0-9_.])([-+]?\d+(?:\.\d+)?)\s*(>=|<=|>|<)\s*(-\s*)?([a-zA-Z_][a-zA-Z0-9_]*)(?![a-zA-Z0-9_.])', norm_src):
+                lhs_num, op, neg_prefix, v_name = m_b2.group(1), m_b2.group(2), m_b2.group(3), m_b2.group(4)
+                if neg_prefix:
+                    try:
+                        neg_lhs = str(-sp.Rational(lhs_num))
+                    except Exception:
+                        neg_lhs = lhs_num
+                    _record_bound(v_name, op, neg_lhs)
+                else:
+                    _record_bound(v_name, flip_op[op], lhs_num)
 
         for v_name, b_entry in var_bounds.items():
             lo_b, hi_b = b_entry["lo"], b_entry["hi"]

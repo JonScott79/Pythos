@@ -58,6 +58,9 @@ def dispatch_verification(payload: dict) -> dict:
 
     domain = payload.get("domain")
     claim_type = payload.get("claim_type")
+    if domain is None and isinstance(claim_type, str) and claim_type.startswith("calculus_"):
+        domain = "calculus"
+        claim_type = claim_type[len("calculus_"):]
     data = payload.get("data")
     if data is None:
         data = {}

@@ -125,7 +125,7 @@ function sanitizeForPrivacy(text) {
     // Redact email addresses
     .replace(/[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+/g, '[REDACTED_EMAIL]')
     // Redact phone numbers (e.g. 555-123-4567, (555) 123-4567) without redacting decimal floats like 4.2426406871
-    .replace(/(?<![.\d])(?:\+?\d{1,3}[-\s]?)?(?:\(\d{3}\)[-\s]?\d{3}[-\s]\d{4}|\d{3}([-\s.])\d{3}\1\d{4})(?![.\d])/g, '[REDACTED_PHONE]')
+    .replace(/(?<![.\d])(?:\+?\d{1,3}[-\s]?)?(?:\(\d{3}\)[-\s]?\d{3}[-\s]\d{4}|\d{3}([-\s.])\d{3}\1\d{4})(?!(?:\.\d|\d))/g, '[REDACTED_PHONE]')
     // Redact IPv4 addresses
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]')
     // Redact Bearer / JWT / Auth tokens

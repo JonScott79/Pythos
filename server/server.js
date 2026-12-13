@@ -1039,7 +1039,6 @@ function resetAllRateLimits() {
   authRateLimiter.reset();
   mailingRateLimiter.reset();
   if (reportRoutes.resetReportRateLimits) reportRoutes.resetReportRateLimits();
-  if (providerPolicy.clearRateLimits) providerPolicy.clearRateLimits();
 }
 
 app.chatRateLimiter = chatRateLimiter;

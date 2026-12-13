@@ -78,7 +78,7 @@ function sanitizeMemoryString(str) {
       const digitsOnly = match.replace(/\D/g, '');
       return (digitsOnly.length >= 13 && digitsOnly.length <= 19) ? '[REDACTED_CARD]' : match;
     })
-    .replace(/(?<![.\d])(?:\+?\d{1,3}[-\s]?)?(?:\(\d{3}\)[-\s]?\d{3}[-\s]\d{4}|\d{3}([-\s.])\d{3}\1\d{4})(?![.\d])/g, '[REDACTED_PHONE]')
+    .replace(/(?<![.\d])(?:\+?\d{1,3}[-\s]?)?(?:\(\d{3}\)[-\s]?\d{3}[-\s]\d{4}|\d{3}([-\s.])\d{3}\1\d{4})(?!(?:\.\d|\d))/g, '[REDACTED_PHONE]')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]')
     .trim();
 }

@@ -187,8 +187,11 @@ async function runTests() {
       delete process.env.OLLAMA_HOST;
       delete process.env.OLLAMA_LOCAL_ENABLED;
       providerPolicy.recordRateLimit('groq-text', 15);
+      const failoverSel = providerPolicy.selectProvider('text');
+      assert.strictEqual(failoverSel.provider?.name, 'groq-text-fallback', `Expected secondary Groq model fallback first, got ${failoverSel.provider?.name}`);
+      providerPolicy.recordRateLimit('groq-text-fallback', 15);
       const sel = providerPolicy.selectProvider('text');
-      assert.strictEqual(sel.provider, null, `Expected null provider on Railway when Groq is rate-limited, got ${sel.provider?.name}`);
+      assert.strictEqual(sel.provider, null, `Expected null provider on Railway when all Groq models are rate-limited (never localhost Ollama), got ${sel.provider?.name}`);
       assert.strictEqual(sel.reason, 'ALL_RATE_LIMITED', `Expected ALL_RATE_LIMITED, got ${sel.reason}`);
       assert(sel.retryAfter >= 1, 'Expected retryAfter seconds');
     } finally {

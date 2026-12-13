@@ -212,7 +212,7 @@ function classifyAndTranslateFidelityOutcome(promptFidelity, combinedReasons = '
       kind: 'UNCERTAINTY',
       overrides: {
         diagnosticHeadline: `I couldn't independently confirm the ${targetPhrase} cleanly enough to certify it.`,
-        diagnosticExplanation: `My draft steps looked internally consistent, but my automated checker couldn't verify the ${targetPhrase} with full confidence. If you'd like, send just the core equation or let's walk through the first step together.`,
+        diagnosticExplanation: `My draft steps looked internally consistent, but my automated checker couldn't confirm the ${targetPhrase} with full confidence. If you'd like, send just the core equation or let's walk through the first step together.`,
         diagnosticCause: `The ${targetPhrase} fell outside what the automated checker could confirm on this pass.`,
         diagnosticHelp: "Sharing the single equation or checking one step at a time makes independent verification much easier.",
         diagnosticNextStep: "Send just the core equation on its own, or share the step you'd like to check first."

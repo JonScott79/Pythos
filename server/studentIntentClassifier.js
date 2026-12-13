@@ -216,10 +216,26 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
         extractedExpr = correctionExprMatch[1].trim();
       }
     }
+    const isMathEqOrChain = (expr) => {
+      if (!expr || !expr.includes('=')) return false;
+      const parts = expr
+        .split(/\b(?:so|then|therefore|thus|which\s+gives?)\b|==>|=>|,|;/i)
+        .map(p => p.trim())
+        .filter(Boolean);
+      if (parts.length === 0) return false;
+      return parts.every(part => {
+        const sides = part.split('=').map(s => s.trim());
+        return sides.length === 2 && isMathematicalExpression(sides[0]) && isMathematicalExpression(sides[1]);
+      });
+    };
+    const isNamedParamCorrection = Boolean(
+      correctionExprMatch && correctionExprMatch[2] &&
+      (/^[-+]?\d+(?:\.\d+)?$/.test(correctionExprMatch[2].trim()) || isMathematicalExpression(correctionExprMatch[2].trim()))
+    );
     if (extractedExpr &&
         !isConversationalDisambiguation &&
         !/\b(?:other|others|identit(?:y|ies)|theorems?|formulas?|rules?|ones|all\s+of\s+them|what\s+i\s+meant)\b/i.test(extractedExpr) &&
-        (isMathematicalExpression(extractedExpr) || /^[-+]?\d+(?:\.\d+)?$/.test(extractedExpr) || /^[a-zA-Z]\s*=\s*[-+]?\d+/.test(extractedExpr))) {
+        (isNamedParamCorrection || isMathematicalExpression(extractedExpr) || isMathEqOrChain(extractedExpr) || /^[-+]?\d+(?:\.\d+)?$/.test(extractedExpr) || /^[a-zA-Z]\s*=\s*[-+]?\d+/.test(extractedExpr))) {
       signals.push('correction_with_math_expression');
       return {
         intent: INTENTS.CORRECTION,
@@ -541,7 +557,7 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
     /\b(?:show|list|give|tell|see|display)\s+(?:me\s+)?(?:all\s+(?:of\s+)?(?:the\s+|them\b)|(?:all\s+)?(?:the\s+)?(?:other\s+)?(?:pythagorean\s+)?(?:trigonometric\s+|trig\s+)?(?:identit(?:y|ies)|theorems?|formulas?|rules?|others\b|other\s+ones\b|rest\b))/i.test(lower) ||
     /\b(?:wanted\s+you\s+to\s+show|just\s+wanted\s+(?:you\s+)?to\s+(?:show|see)|show\s+(?:them\s+all|me\s+all\s+of\s+them|me\s+the\s+others|the\s+others|the\s+other\s+ones)|show\s+all\s+of\s+them)\b/i.test(lower);
   const isConceptualSubtopicPivot =
-    /^(?:and\s+)?what\s+about\s+(?:for\s+)?(?:the\s+)?(?:tangent|cotangent|secant|cosecant|sine|cosine|tan|cot|sec|csc|sin|cos|other\s+identit(?:y|ies)|other\s+ones?|pythagorean(?:\s+identit(?:y|ies)|\s+theorem)?)\b[?!.]*$/i.test(lower);
+    /^(?:and\s+)?what\s+about\s+(?:for\s+)?(?:the\s+)?(?:tangent|cotangent|secant|cosecant|sine|cosine|tan|cot|sec|csc|sin|cos|other\s+identit(?:y|ies)|other\s+ones\b|pythagorean(?:\s+identit(?:y|ies)|\s+theorem)?)\b[?!.]*$/i.test(lower);
   const isReferentialExplanationFollowUp =
     isIdentityOrConceptEnumeration ||
     isConceptualSubtopicPivot ||

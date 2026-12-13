@@ -316,7 +316,7 @@ def verify_antiderivative(claim: dict) -> dict:
     - Malformed / invalid expressions
     """
     integrand_str = claim.get("integrand") or claim.get("expression") or claim.get("function")
-    proposed_anti_str = claim.get("proposed_antiderivative") or claim.get("proposed_value")
+    proposed_anti_str = claim.get("proposed_antiderivative") or claim.get("proposed_value") or claim.get("antiderivative")
     var_str = claim.get("variable", "x")
     require_constant = bool(claim.get("require_constant", False))
 

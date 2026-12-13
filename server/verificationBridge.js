@@ -1385,6 +1385,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
     s = s.replace(/\[/g, '(').replace(/\]/g, ')');
     s = s
       .replace(/\\\(|\\\)/g, '')
+      .replace(/\\times|\\cdot/g, '*')
       .replace(/\\log_\{?([a-zA-Z0-9]+)\}?\s*(?:\*|\s)*\(([^()]+)\)/g, '(log($2)/log($1))')
       .replace(/\\log_\{?([a-zA-Z0-9]+)\}?\s*(?:\*|\s)*([a-zA-Z0-9]+)/g, '(log($2)/log($1))')
       .replace(/(?<=[a-zA-Z0-9)])\\(sin|cos|tan|sec|csc|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '*$1($2)')
@@ -1393,7 +1394,6 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       .replace(/\\(arcsin|arccos|arctan|asin|acos|atan|sin|cos|tan|sec|csc|cot|log|ln|exp|sqrt)\b/g, '$1')
       .replace(/\bln\b/g, 'log')
       .replace(/\\pi\b/g, 'pi')
-      .replace(/\\times|\\cdot/g, '*')
       .replace(/\^\((-?\d+|[a-zA-Z])\)(?![a-zA-Z0-9_])/g, '^$1')
       .replace(/(?<![a-zA-Z_])(\d)\s*(sqrt|sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|log|exp|abs)/g, '$1*$2')
       .replace(/\b(sin|cos|tan|sec|csc|cot)\s*\^\s*(?:\{?(\d+)\}?|\((\d+)\))\s*(?:\(([^()]+)\)|([a-zA-Z]))/g, (_, fn, p1, p2, argP, argS) => `(${fn}(${argP || argS}))^${p1 || p2}`)
@@ -1563,7 +1563,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
   }
 
   // Pattern 5b: Equation followed by explicit solution assignment (e.g. "2x + 3 = 11, x = 4" or "x^2 - 5x + 6 = 0, x = 2 or x = 3" or "Factoring $(x-3)(x-4)=0$ gives $x = 3$ and $x = 4$")
-  const eqVarRegex = /([^\n\r;=]+=[^\n\r;=]+)[,;:\s]+(?:=>\s*|\\implies\s+|so\s+|therefore\s+|gives?\s+|yields?\s+)?\$?([a-zA-Z])\s*=\s*([-\+]?(?:\\(?:d|t)?frac\{\s*[-\+]?\d+(?:\.\d+)?\s*\}\{\s*\d+(?:\.\d+)?\s*\}|[-\+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?))\$?(?:(?:\s|\\q?quad|\\,|\\;)*(?:,|and|or|\\(?:text|mathrm)\{\s*(?:or|and|,)\s*\})(?:\s|\\q?quad|\\,|\\;)*\$?\2\s*=\s*([-\+]?(?:\\(?:d|t)?frac\{\s*[-\+]?\d+(?:\.\d+)?\s*\}\{\s*\d+(?:\.\d+)?\s*\}|[-\+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?))\$?)?/gi;
+  const eqVarRegex = /([^\n\r;=,]+=[^\n\r;=,]+)[,;:\s]+(?:=>\s*|\\implies\s+|so\s+|therefore\s+|gives?\s+|yields?\s+)?\$?([a-zA-Z])\s*=\s*([-\+]?(?:\\(?:d|t)?frac\{\s*[-\+]?\d+(?:\.\d+)?\s*\}\{\s*\d+(?:\.\d+)?\s*\}|[-\+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?))\$?(?:(?:\s|\\q?quad|\\,|\\;)*(?:,|and|or|\\(?:text|mathrm)\{\s*(?:or|and|,)\s*\})(?:\s|\\q?quad|\\,|\\;)*\$?\2\s*=\s*([-\+]?(?:\\(?:d|t)?frac\{\s*[-\+]?\d+(?:\.\d+)?\s*\}\{\s*\d+(?:\.\d+)?\s*\}|[-\+]?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?))\$?)?/gi;
   let eqVarMatch;
   while ((eqVarMatch = eqVarRegex.exec(text)) !== null) {
     const rawEq = eqVarMatch[1].trim();
@@ -2871,7 +2871,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
           if (hasProseOrSeparator) continue;
         }
         const seg = segments[sIdx];
-        const suffixMatch = seg.match(/(?:^|[=:,;]|\b(?:is|as|to|of|because|gives|gives\s+us|equals?|we\s+have|so|then|that|therefore|thus|hence|calculate|calculating|compute|computing|find|yields?|get|got)\s+|[a-zA-Z\\]+\s*=)\s*((?:[-+]?[\s0-9.()+\-*/^]+|\bpi\b|\bsqrt\([^\)]+\)|\b(?:log10|log|ln)\s*\([^\)]+\)|\b(?:sin|cos|tan|sec|csc|cot)\s*\([^\)]+\))+)$/i);
+        const suffixMatch = seg.match(/(?:^|[=:,;]|\b(?!sin\b|cos\b|tan\b|sec\b|csc\b|cot\b|log\b|log10\b|ln\b|sqrt\b|cbrt\b|exp\b|abs\b|pi\b)[a-zA-Z]{2,}\s+|[a-zA-Z\\]+\s*=)\s*((?:[-+]?[\s0-9.()+\-*/^]+|\bpi\b|\bsqrt\([^\)]+\)|\b(?:log10|log|ln)\s*\([^\)]+\)|\b(?:sin|cos|tan|sec|csc|cot)\s*\([^\)]+\))+)$/i);
         const rawExpr = suffixMatch ? suffixMatch[1].trim() : seg.trim();
         if (!rawExpr) continue;
 
@@ -3528,6 +3528,74 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
           },
           userPrompt: promptStr
         });
+      }
+    }
+  }
+
+  // 10c. Prompt-to-Response Algebraic Equivalence Pairing for single-expression Factor / Expand / Simplify prompts
+  // When prompt asks e.g. "Factor x^2 - 9" and response concludes "\((x - 3)(x + 3)\)" without repeating "x^2 - 9 =",
+  // pair prompt expression -> concluded response expression and verify strictly via SymPy CAS.
+  if (promptStr && !claims.some(c => c.claim_type === 'symbolic_equivalence')) {
+    const cleanTransformPrompt = stripNonEqPiecewiseAndReqs(promptStr)
+      .replace(/\\\(|\\\)|\\\[|\\\]|\$\$/g, ' ')
+      .replace(/\$/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const transformMatch = !cleanTransformPrompt.includes('=')
+      ? cleanTransformPrompt.match(/^(?:please\s+|can\s+you\s+)?(?:factor(?:\s+completely)?|expand|simplify)\s+(?:the\s+(?:expression|polynomial)\s+)?(.+?)[.?!]*$/i)
+      : null;
+    if (transformMatch && transformMatch[1]) {
+      const rawPromptTarget = transformMatch[1].trim();
+      const normPromptTarget = normalizeSymbolicSide(rawPromptTarget);
+      const reservedFnSet = new Set(['sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'arcsin', 'arccos', 'arctan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'log10', 'log2', 'ln', 'exp', 'sqrt', 'cbrt', 'abs', 'pi']);
+      const getVars = (s) => [...new Set((String(s || '').match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g) || []).filter(t => (t.length === 1 || t.includes('_')) && !reservedFnSet.has(t.toLowerCase())))];
+      const hasNonMathProse = (s) => (String(s || '').match(/\b([a-zA-Z]{4,})\b/g) || []).some(w => !reservedFnSet.has(w.toLowerCase()));
+      const pVars = getVars(normPromptTarget);
+      if (normPromptTarget && pVars.length > 0 && !hasNonMathProse(normPromptTarget) && !/[\\{}]/.test(normPromptTarget)) {
+        // Collect candidate response expressions from boxed or delimited math spans (preferring last concluded expression)
+        const respMathCands = [];
+        const lastB = extractBoxedMatches(text).pop();
+        if (lastB && lastB.inner && !lastB.inner.includes('=')) {
+          respMathCands.push(lastB.inner.trim());
+        }
+        const delimMatches = [...text.matchAll(/\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g)];
+        for (let di = delimMatches.length - 1; di >= 0; di--) {
+          const inner = unwrapBoxedLatex(delimMatches[di][1] || delimMatches[di][2] || delimMatches[di][3] || delimMatches[di][4] || '').trim();
+          if (inner && !inner.includes('=') && !/[<>≤≥]/.test(inner)) {
+            respMathCands.push(inner);
+          }
+        }
+        for (const rc of respMathCands) {
+          const normResp = normalizeSymbolicSide(rc);
+          const rVars = getVars(normResp);
+          if (normResp && !/[\\{}]/.test(normResp) && !hasNonMathProse(normResp) && normResp !== normPromptTarget &&
+              rVars.length === pVars.length && rVars.every(v => pVars.includes(v))) {
+            for (let i = claims.length - 1; i >= 0; i--) {
+              if (claims[i].claim_type === 'unverified_boxed_answer') {
+                claims.splice(i, 1);
+              }
+            }
+            claims.push({
+              domain: 'algebra',
+              claim_type: 'symbolic_equivalence',
+              raw_match: `${rawPromptTarget} = ${rc}`,
+              data: {
+                expr1: normPromptTarget,
+                expr2: normResp,
+                variable: pVars[0],
+                ...(explicitResponseCondition ? { condition: explicitResponseCondition } : {}),
+                provenance: CLAIM_PROVENANCE.VERIFIED_CONCLUSION,
+                polarity: ASSERTION_POLARITY.ENDORSED,
+                taskType: taskClassification.primaryTask,
+                originalDomainRestrictions: originalDomainProfile?.restrictions || [],
+                originalDomainProfile,
+                userPrompt: promptStr
+              },
+              userPrompt: promptStr
+            });
+            break;
+          }
+        }
       }
     }
   }
@@ -4451,9 +4519,10 @@ class VerifierWorker {
     this.currentTask = task;
     task.startedPerf = performance.now();
 
-    // Allow initial cold-start SymPy module import on a newly spawned worker up to 15s;
-    // once warmed (hasCompletedTaskSinceStart === true), enforce strict per-task timeoutMs (5000ms).
-    const effectiveTimeoutMs = this.hasCompletedTaskSinceStart
+    // Allow initial cold-start SymPy module import on a newly spawned worker up to 15s
+    // for normal requests (timeoutMs >= 5000), while always honoring explicit strict
+    // sub-5s caller timeouts (e.g. latency budgets or timeout-injection checks).
+    const effectiveTimeoutMs = (this.hasCompletedTaskSinceStart || (typeof task.timeoutMs === 'number' && task.timeoutMs < 5000))
       ? task.timeoutMs
       : Math.max(task.timeoutMs || 5000, 15000);
     task.timer = setTimeout(() => {
