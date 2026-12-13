@@ -154,11 +154,17 @@ async function runTest(name, fn) {
     assert.ok(safe.content.includes('\\boxed{\\text{No solution}}'));
   });
 
-  await runTest('6. Implicit differentiation guard avoids flagging d/dx(x) = d/dx(e^y) or d/dx(e^y) = e^y dy/dx', async () => {
-    const impText = 'Differentiating both sides implicitly with respect to $x$:\n\\[ \\frac{d}{dx}(x) = \\frac{d}{dx}(e^y) \\]\n\\[ 1 = e^y \\frac{dy}{dx} \\]\nWait, let us also write the chain-rule step explicitly: $\\frac{d}{dx}(e^y) = e^y \\frac{dy}{dx}$.\nTherefore $\\frac{dy}{dx} = e^{-y}$.';
+  await runTest('6. Implicit differentiation guard skips d/dx(x)=d/dx(e^y) operator equality while verifying d/dx(e^y)=e^y dy/dx and rejecting wrong 2 e^y dy/dx', async () => {
+    const impText = 'Differentiating both sides implicitly with respect to $x$:\n\\[ \\frac{d}{dx}(x) = \\frac{d}{dx}(e^y) \\]\n\\[ 1 = e^y \\frac{dy}{dx} \\]\nAnd writing the chain-rule step explicitly: $\\frac{d}{dx}(e^y) = e^y \\frac{dy}{dx}$.';
     const vr = await verifyResponseClaims(impText, 'Find dy/dx by implicit differentiation if x = e^y.');
     const badDeriv = vr.invalidClaims.filter(c => c.claim?.claim_type === 'derivative');
-    assert.strictEqual(badDeriv.length, 0, `Should not flag implicit differentiation step: ${JSON.stringify(badDeriv)}`);
+    assert.strictEqual(badDeriv.length, 0, `Should verify true implicit step and skip operator equality: ${JSON.stringify(badDeriv)}`);
+
+    const badImp = await verifyResponseClaims(
+      'Differentiating implicitly: $\\frac{d}{dx}(e^y) = 2 e^y \\frac{dy}{dx}$.',
+      'Find dy/dx by implicit differentiation if x = e^y.'
+    );
+    assert.ok(badImp.invalidClaims.some(c => c.claim?.claim_type === 'derivative'), 'Wrong implicit derivative 2*e^y*(dy/dx) must still be caught');
   });
 
   await runTest('7. withholdingTaxonomy gives educational why explanations for NON_EQUIVALENT, DOMAIN_RESTRICTION_MISMATCH, and non-elementary UNKNOWN', () => {

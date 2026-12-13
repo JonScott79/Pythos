@@ -1028,22 +1028,21 @@ function extractClaims(text, userPrompt = '') {
       const rawPropVal = stripTrailingUnbalancedBraces(extractFirstDerivativeRhsSegment(eqTailMatch[1]));
       if (!rawPropVal || rawPropVal === '0') continue;
       if (hasAbstractFunctionPlaceholder(rawExpr) || hasAbstractFunctionPlaceholder(rawPropVal) || /\\lim\b/i.test(rawPropVal)) continue;
-      // Skip implicit-differentiation & unevaluated operator equalities (e.g. d/dx(x) = d/dx(e^y) or d/dx(e^y) = e^y dy/dx)
+      // Skip unevaluated derivative operator equalities (e.g. d/dx(x) = d/dx(e^y)), while allowing evaluated implicit derivatives like e^y * (dy/dx) to go to calculus_verifier
       if (/(?:\\frac\s*\{\s*d(?:\^[0-9]+)?\s*\}\s*\{\s*d[a-zA-Z]|\bd\s*\/\s*d[a-zA-Z]\b)/.test(rawPropVal)) continue;
-      const rhsHasImplicitDerivSym = /(?:\\frac\s*\{\s*d[a-zA-Z]\s*\}\s*\{\s*d[a-zA-Z]\s*\}|\bd[a-zA-Z]\s*\/\s*d[a-zA-Z]\b|[a-zA-Z]'|y_\{?'\}?)/.test(rawPropVal);
-      if (rhsHasImplicitDerivSym) continue;
 
       const cleanExpr = normalizeSymbolicSide(rawExpr)
         .replace(/^(?:differentiate|find\s+the\s+deriv[ai]tive\s+of|calculate\s+the\s+deriv[ai]tive\s+of|what\s+is\s+the\s+deriv[ai]tive\s+of|compute\s+the\s+deriv[ai]tive\s+of)\s+/i, '')
         .trim();
       const propVal = normalizeSymbolicSide(rawPropVal) || rawPropVal;
       if (!cleanExpr || !propVal || propVal === '0') continue;
-      // Also guard when differentiating an expression that depends on a dependent variable (no dVar, has other variable) in implicit differentiation context
+      // Guard prime-notation implicit derivatives (e.g. d/dx(e^y) = e^y * y') which use Lagrange prime instead of Leibniz dy/dx
+      const rhsHasLeibnizDep = /(?:\\frac\s*\{\s*d[a-zA-Z]\s*\}\s*\{\s*d[a-zA-Z]\s*\}|\bd[a-zA-Z]\s*\/\s*d[a-zA-Z]\b)/.test(rawPropVal);
+      const rhsHasPrimeDep = /(?:[a-zA-Z]\s*'|y_\{?'\}?)/.test(rawPropVal);
       const strippedFnClean = cleanExpr.replace(/\b(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|asinh|acosh|atanh|exp|log|ln|sqrt|abs|cbrt|real_root|pi|e|I)\b/gi, '');
       const hasDVarInClean = new RegExp(`(?<![a-zA-Z0-9_])${dVar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-zA-Z0-9_])`).test(strippedFnClean);
       const hasOtherVarInClean = /[a-zA-Z]/.test(strippedFnClean);
-      const hasImplicitDiffCtx = /\bimplicit(?:ly)?\s+differentiat/i.test(`${promptStr || ''}\n${text}`);
-      if (!hasDVarInClean && hasOtherVarInClean && hasImplicitDiffCtx) continue;
+      if (!hasDVarInClean && hasOtherVarInClean && !rhsHasLeibnizDep && rhsHasPrimeDep) continue;
       // Skip general symbolic power-rule template formulas (e.g. d/dx[c*x^n] = c*n*x^(n-1) with symbolic exponent n)
       if (/\^\s*\(?n\b/.test(cleanExpr) && /\bn\b/.test(propVal)) continue;
 
