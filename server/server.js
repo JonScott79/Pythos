@@ -3801,8 +3801,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         // Build a compact revision prompt for cloud text providers (Groq/Gemini) so revisions do not re-send
         // the full ~4.5k-token system prompt + long chat history and blow Groq's 8,000 TPM budget.
         const isCloudTextRevision = Boolean(
-          !isVisionRequest &&
           candidateResult?.provider &&
+          !candidateResult.provider.includes('vision') &&
           (candidateResult.provider.startsWith('groq-text') || candidateResult.provider.startsWith('gemini-text'))
         );
         const revisionPrompt = isCloudTextRevision

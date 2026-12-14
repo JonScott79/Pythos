@@ -2877,10 +2877,26 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
 
       // Do not mistake the prompt's or active session's equation-to-solve (even on a Turn-2 follow-up
       // or under different LaTeX/Unicode formatting) for a universal algebraic identity.
+      // Also: on a PROVE_OR_DISPROVE prompt where the response explicitly refutes the claimed identity
+      // (e.g. "Prove or disprove: sin(x)+cos(x)=1" -> "We test whether sin(x)+cos(x)=1 ... Not an identity"),
+      // restating the prompt's claimed equation inside a refutation is a quoted proposition, NOT an endorsed identity assertion!
       const promptEqRawFor5f = !isIdentityPrompt
         ? (extractPromptEqRaw(promptStr) || (originalDomainProfile?.originalEquation && originalDomainProfile.originalEquation.includes('=') ? originalDomainProfile.originalEquation : null))
         : null;
       const promptEqCleanedFor5f = promptEqRawFor5f ? cleanAndNormalizeEquation(promptEqRawFor5f) : null;
+      if (isIdentityPrompt && parts.length === 2 && /\b(?:not\s+an?\s+identity|false\s+identity|disprov(?:e|ed|en)|does\s+not\s+hold\s+for\s+all|counterexample)\b/i.test(text)) {
+        const refTargetRaw = (originalDomainProfile?.originalEquation && originalDomainProfile.originalEquation.includes('=')
+          ? originalDomainProfile.originalEquation
+          : cleanAndNormalizeEquation(extractPromptEqRaw(promptStr))?.equation) || null;
+        if (refTargetRaw && refTargetRaw.includes('=')) {
+          const refParts = refTargetRaw.split(/(?<![<>!=])=(?!=)/);
+          const refPair = refParts.length === 2 ? canonicalPairKey(refParts[0], refParts[1]) : null;
+          const curPairRef = canonicalPairKey(normLhs, normRhs);
+          if (refPair && curPairRef && (refPair.key === curPairRef.key || refPair.swappedKey === curPairRef.key)) {
+            continue;
+          }
+        }
+      }
       if (!isIdentityPrompt && parts.length === 2) {
         const blockPrefixIdx = block.indexOf(cleanBlock);
         const prefixInBlock = blockPrefixIdx > 0 ? block.slice(Math.max(0, blockPrefixIdx - 80), blockPrefixIdx) : '';
@@ -5954,9 +5970,9 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
           if (/1\+cos\(|cos\([a-zA-Z0-9_]+\)\+1/i.test(s)) return promptHasOnePlusCosDenom || promptHasSinDenom;
           if (/1-sin\(|sin\([a-zA-Z0-9_]+\)-1/i.test(s)) return promptHasOneMinusSinDenom || promptHasCosDenom;
           if (/1\+sin\(|sin\([a-zA-Z0-9_]+\)\+1/i.test(s)) return promptHasOnePlusSinDenom || promptHasCosDenom;
-          if (/sin\(2\*?[a-zA-Z0-9_]+\)!=0|n\*pi\/2/i.test(s)) return promptHasSin2xDenom || (promptHasSinDenom && promptHasCosDenom);
-          if ((/sin\([a-zA-Z0-9_]+\)!=0|n\*pi/i.test(s)) && !/1-sin/i.test(s) && !/pi\/2/i.test(s)) return promptHasSinDenom;
-          if ((/cos\([a-zA-Z0-9_]+\)!=0|pi\/2\+n\*pi/i.test(s)) && !/1-cos/i.test(s)) return promptHasCosDenom;
+          if (/sin\(2\*?[a-zA-Z0-9_]+\)!=0|(?:n\*pi|pi\*n)\/2/i.test(s)) return promptHasSin2xDenom || (promptHasSinDenom && promptHasCosDenom);
+          if ((/sin\([a-zA-Z0-9_]+\)!=0|(?:n\*pi|pi\*n)/i.test(s)) && !/1-sin/i.test(s) && !/pi\/2/i.test(s) && !/\/2\b/.test(s)) return promptHasSinDenom;
+          if ((/cos\([a-zA-Z0-9_]+\)!=0|pi\/2\+(?:n\*pi|pi\*n)|(?:n\*pi|pi\*n)\+pi\/2/i.test(s)) && !/1-cos/i.test(s)) return promptHasCosDenom;
           // Original-domain rational factor provenance (e.g. [2.0] or "(x - 2) != 0" already in original prompt)
           const numVal = Number(restr);
           if (Number.isFinite(numVal) && origExcludedNums.has(numVal) && !solIncludesExcludedPole) {

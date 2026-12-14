@@ -566,6 +566,30 @@ def verify_algebra(claim: dict) -> dict:
                 trig_real_set = sp.solveset(equation, var, domain=sp.S.Reals)
                 if trig_real_set is sp.EmptySet or (isinstance(trig_real_set, sp.FiniteSet) and len(trig_real_set) == 0):
                     solved_trig_empty = True
+                else:
+                    # Also check one fundamental period [0, L_per) against raw poles/domain restrictions
+                    # (e.g. sin(2x)/sin(x) = 2 simplifies to 2*cos(x) = 2 -> x = 2k*pi, ALL of which hit pole sin(x) = 0!)
+                    denoms_empty = [1]
+                    for fn_node in expr_diff.atoms(sp.sin, sp.cos, sp.tan, sp.sec, sp.csc, sp.cot):
+                        try:
+                            p_arg = sp.Poly(fn_node.args[0], var)
+                            if p_arg.degree() == 1:
+                                c_x = sp.nsimplify(p_arg.all_coeffs()[0], rational=True)
+                                if isinstance(c_x, sp.Rational) and c_x != 0:
+                                    denoms_empty.append(int(c_x.q))
+                        except Exception:
+                            pass
+                    lcm_e = 1
+                    for d_i in denoms_empty:
+                        lcm_e = (lcm_e * d_i) // _math_gcd(lcm_e, d_i)
+                    per_iv = sp.Interval(0, sp.Integer(2 * lcm_e) * sp.pi, left_open=False, right_open=True)
+                    per_set = _solve_trig_in_interval(per_iv)
+                    if per_set is sp.EmptySet:
+                        solved_trig_empty = True
+                    elif isinstance(per_set, sp.FiniteSet):
+                        surviving = [s_it for s_it in per_set if _is_valid_real_solution(s_it, iv_override=per_iv) is not None]
+                        if len(surviving) == 0:
+                            solved_trig_empty = True
             except Exception:
                 solved_trig_empty = False
 
@@ -1010,7 +1034,7 @@ def verify_algebra(claim: dict) -> dict:
                     "all_valid_solutions": [str(s) for s in true_solutions],
                     "details": f"No solutions proposed, but equation {eq_str} has valid solution(s) {true_solutions}."
                 }
-            if has_trig and not solved_bounded_trig:
+            if has_trig and not solved_bounded_trig and not solved_trig_empty:
                 try:
                     trig_set = _solve_trig_in_interval(bounded_interval) if bounded_interval is not None else sp.solveset(equation, var, domain=sp.S.Reals)
                     if trig_set is not sp.EmptySet and not (isinstance(trig_set, sp.FiniteSet) and len(trig_set) == 0):

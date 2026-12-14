@@ -338,6 +338,49 @@ async function run() {
     assert.strictEqual(matches.length, 2, `Expected both createReport and createReportAsync to attribute system_unverified_blind_spot to 'system', found ${matches.length}`);
   });
 
+  // 12. Live-staging findings lockdown: trig pole No-Solution verification, Piecewise parametric geometric series, pi*n/2 grounding, PROVE_OR_DISPROVE refutation, and revision guard
+  await test('12. Live-staging lockdown: trig pole No-Solution, Piecewise geometric series, pi*n/2 grounding, refutation quote, and no isVisionRequest', async () => {
+    // 12a: sin(2x)/sin(x) = 2 with claims_no_solution MUST verify (all 2*k*pi hit sin(x)=0 pole!)
+    const poleNoSolAudit = await verifyResponseClaims(
+      'Because $\\sin(x) \\neq 0$, canceling $\\sin(x)$ gives $2\\cos(x) = 2 \\implies \\cos(x) = 1 \\implies x = 2k\\pi$, which all violate $\\sin(x) \\neq 0$. Therefore there is no real solution. $$\\boxed{\\text{No solution}}$$',
+      'Solve \\frac{\\sin(2x)}{\\sin(x)} = 2'
+    );
+    assert.strictEqual(poleNoSolAudit.invalidClaims.length, 0, `Expected 0 invalid claims for sin(2x)/sin(x)=2 No solution, got ${JSON.stringify(poleNoSolAudit.invalidClaims)}`);
+
+    // 12b: Piecewise parametric geometric series sum_{k=0}^oo a*r^k = a/(1-r) must NOT be flagged DIVERGENT_SERIES
+    const geomFormula = await runDeterministicVerification({
+      domain: 'calculus',
+      claim_type: 'summation',
+      data: { series: '\\sum_{k=0}^{\\infty} a*r^k', proposed_sum: '\\frac{a}{1-r}', forceSympy: true }
+    });
+    assert.strictEqual(geomFormula.verified, true, `Expected sum_{k=0}^oo a*r^k = a/(1-r) to VERIFY, got ${JSON.stringify(geomFormula)}`);
+
+    // 12c: Smart Natural-Domain Grounding handles SymPy's pi*n/2 string on Prove (1-cos(2x))/sin(2x) = tan(x)
+    const p4Draft = [
+      '$$\\frac{1 - \\cos(2x)}{\\sin(2x)} = \\frac{2\\sin^2(x)}{2\\sin(x)\\cos(x)}$$',
+      '$$\\frac{1 - \\cos(2x)}{\\sin(2x)} = \\frac{\\sin(x)}{\\cos(x)}$$',
+      '$$\\frac{1 - \\cos(2x)}{\\sin(2x)} = \\tan(x)$$'
+    ].join('\n');
+    const p4Audit = await verifyResponseClaims(p4Draft, 'Prove: \\frac{1 - \\cos(2x)}{\\sin(2x)} = \\tan(x)');
+    assert.strictEqual(p4Audit.invalidClaims.length, 0, `Expected 0 invalid claims on P4 natural-domain proof, got ${JSON.stringify(p4Audit.invalidClaims)}`);
+
+    // 12d: Refutation of "Prove or disprove: sin(x)+cos(x)=1" restating the claimed equation does not self-reject
+    const p5Draft = [
+      'We test whether the statement',
+      '$$\\displaystyle \\sin(x) + \\cos(x) = 1$$',
+      'is an identity. Choosing $x = \\frac{\\pi}{4}$ gives $\\sin(\\pi/4) + \\cos(\\pi/4) = \\sqrt{2} \\neq 1$, so it is **not an identity**.',
+      '$$\\boxed{\\text{Not an identity}}$$'
+    ].join('\n');
+    const p5Audit = await verifyResponseClaims(p5Draft, 'Prove or disprove: \\sin(x) + \\cos(x) = 1');
+    assert.strictEqual(p5Audit.invalidClaims.length, 0, `Expected 0 invalid claims on refutation quoting target equation, got ${JSON.stringify(p5Audit.invalidClaims)}`);
+
+    // 12e: server.js has no undefined isVisionRequest reference
+    const fs = require('fs');
+    const path = require('path');
+    const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'server.js'), 'utf8');
+    assert(!srvSrc.includes('isVisionRequest'), 'server.js must not reference undefined isVisionRequest');
+  });
+
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
   if (typeof shutdownVerifierPool === 'function') {
     try { shutdownVerifierPool(); } catch (_) {}

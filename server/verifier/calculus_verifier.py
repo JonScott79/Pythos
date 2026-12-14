@@ -688,7 +688,20 @@ def verify_summation(claim: dict) -> dict:
                 return None, "Finite summation range exceeds safe limit", False
 
             val = sp.summation(term_e, (i_sym, lo_e, hi_e))
-            if val in (sp.oo, -sp.oo, sp.zoo) or getattr(val, "has", lambda *_: False)(sp.oo, -sp.oo, sp.zoo):
+            # Fold Mul/Add wrappers around Piecewise (e.g. a * Piecewise((1/(1-r), |r|<1), ...))
+            # BEFORE checking .has(sp.oo) so convergent parametric series never false-flag DIVERGENT_SERIES!
+            if getattr(val, "has", lambda *_: False)(sp.Piecewise):
+                val = sp.piecewise_fold(val)
+            if isinstance(val, sp.Piecewise):
+                has_convergent_branch = any(
+                    (not isinstance(eb, sp.Sum) and not eb.has(sp.Sum, sp.oo, -sp.oo, sp.zoo))
+                    for eb, _ in val.args
+                )
+                if has_convergent_branch:
+                    return val, None, False
+                return val, None, True  # all branches divergent
+
+            if val in (sp.oo, -sp.oo, sp.zoo) or (not isinstance(val, sp.Sum) and getattr(val, "has", lambda *_: False)(sp.oo, -sp.oo, sp.zoo)):
                 return val, None, True  # divergent
 
             # SymPy leaves oscillating/slowly-divergent concrete series unevaluated as Sum(...)

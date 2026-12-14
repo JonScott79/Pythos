@@ -732,20 +732,29 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
     } else if (op === 'IDENTITY_VERIFICATION' && primary.lhs && primary.rhs) {
       lines.pop();
       lines.pop();
-      const cleanLhs = toCleanMathDisplay(primary.lhs);
-      const cleanRhs = toCleanMathDisplay(primary.rhs);
+      const fmtIdentityTex = (s) => toCleanMathDisplay(String(s || ''))
+        .replace(/!=/g, '\\neq')
+        .replace(/n\s*∈\s*Z/g, 'n \\in \\mathbb{Z}')
+        .replace(/\bpi\*n\/2\b/g, '\\frac{n\\pi}{2}')
+        .replace(/\bn\*pi\/2\b/g, '\\frac{n\\pi}{2}')
+        .replace(/\bpi\/2\s*\+\s*(?:n\*pi|pi\*n)\b/g, '\\frac{\\pi}{2} + n\\pi')
+        .replace(/\b(?:n\*pi|pi\*n)\b/g, 'n\\pi')
+        .replace(/(?<![\\a-zA-Z])(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan)\b/g, '\\$1')
+        .replace(/(\d)\*([a-zA-Z\\])/g, '$1$2');
+      const cleanLhs = fmtIdentityTex(primary.lhs);
+      const cleanRhs = fmtIdentityTex(primary.rhs);
       if (primary.isIdentityValid === true) {
         lines.push("Here is the verified trigonometric identity result:");
         lines.push('');
         const restrList = Array.isArray(primary.domainRestrictions) ? primary.domainRestrictions : [];
         if (restrList.length > 0) {
-          const restrLatex = restrList.map(r => `$${String(r).replace(/!=/g, '\\neq').replace(/n ∈ Z/g, 'n \\in \\mathbb{Z}')}$`).join(', ');
+          const restrLatex = restrList.map(r => `$${fmtIdentityTex(r)}$`).join(', ');
           lines.push(`- **Domain restrictions (excluded poles):** ${restrLatex}`);
         }
         lines.push(`- **Exact symbolic equivalence:** Rewriting both sides in terms of $\\sin$ and $\\cos$ shows that the difference simplifies identically to $0$ wherever both sides are defined:`);
         lines.push('');
         if (restrList.length > 0) {
-          const primaryCond = restrList.filter(r => !/n\s*∈\s*Z/.test(String(r))).slice(0, 3).map(r => String(r).replace(/!=/g, '\\neq')).join(',\\; ');
+          const primaryCond = restrList.filter(r => !/n\s*∈\s*Z/.test(String(r))).slice(0, 3).map(r => fmtIdentityTex(r)).join(',\\; ');
           lines.push(`$$${cleanLhs} = ${cleanRhs}${primaryCond ? `,\\quad \\text{for } ${primaryCond}` : ''}$$`);
         } else {
           lines.push(`$$${cleanLhs} = ${cleanRhs}$$`);
