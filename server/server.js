@@ -2214,10 +2214,17 @@ async function executeRevisionCall(candidateResult, { revisionPrompt, effectiveO
       const revProv = revSelection.provider;
       triedRev.add(revProv.name);
       try {
+        // Bound output token reservation on Groq free-tier revisions so input + max_tokens
+        // fits comfortably inside Groq's 8,000 TPM budget even on back-to-back calls.
+        const revOptions = revProv.name.startsWith('groq-text')
+          ? { ...(effectiveOptions || {}), num_predict: Math.min(Number(effectiveOptions?.num_predict) || 2048, 1600) }
+          : { ...(effectiveOptions || {}), excludeGeminiModels: failedGeminiModels };
         const revRes = revProv.name.startsWith('gemini-text')
-          ? await executeGeminiTextCall(revProv, { messages: revisionPrompt, options: { ...(effectiveOptions || {}), excludeGeminiModels: failedGeminiModels }, timeoutMs, signal })
-          : await executeGroqTextCall(revProv, { messages: revisionPrompt, options: effectiveOptions, timeoutMs, signal });
+          ? await executeGeminiTextCall(revProv, { messages: revisionPrompt, options: revOptions, timeoutMs, signal })
+          : await executeGroqTextCall(revProv, { messages: revisionPrompt, options: revOptions, timeoutMs, signal });
         if (revRes && revRes.content && revRes.content.trim()) {
+          candidateResult.model = revRes.model || revProv.model || candidateResult.model;
+          candidateResult.provider = revProv.name || candidateResult.provider;
           return revRes.content;
         }
       } catch (revErr) {
@@ -2735,9 +2742,10 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     ? contextManager.buildEffectivePrompt(effectiveMessages)
     : (lastUserMsg?.content || '');
   const isReferentialTopicPrompt = /\(Topic context:\s*Pythagorean trigonometric identit/i.test(resolvedEffectivePromptForTurn);
+  const isResolvedMethodOrProofFollowUp = /\((?:Alternative method request|Follow-up):/i.test(resolvedEffectivePromptForTurn);
   const effectiveProblemText = (notationClarification.isCurrentTurnClarification && notationClarification.reinterpretedExpression)
     ? notationClarification.reinterpretedExpression
-    : ((isPostFormattingWarningRepair || isReferentialTopicPrompt)
+    : ((isPostFormattingWarningRepair || isReferentialTopicPrompt || isResolvedMethodOrProofFollowUp)
       ? resolvedEffectivePromptForTurn
       : (lastUserMsg?.content || ''));
 
@@ -2975,7 +2983,7 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   let preflightToolResult = null;
   const toolInputText = (notationClarification.isCurrentTurnClarification && notationClarification.reinterpretedExpression)
     ? notationClarification.reinterpretedExpression
-    : (lastUserMsg?.content || effectiveProblemText);
+    : (isResolvedMethodOrProofFollowUp ? effectiveProblemText : (lastUserMsg?.content || effectiveProblemText));
   const toolSelection = toolController.selectAppropriateTool(studentIntent, toolInputText, effectiveMessages, activeProblemState);
   if (toolSelection) {
     if (toolSelection.isCapabilityGap) {
@@ -3790,14 +3798,40 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           });
           provenTruthRevisionNote = formatTruthForRevisionPrompt(provenTruthItems, { tutorMode });
         } catch (_) {}
-        const revisionPrompt = [
-          ...preparedMessages,
-          { role: 'assistant', content: finalContent },
-          {
-            role: 'user',
-            content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n')}${domainRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
-          }
-        ];
+        // Build a compact revision prompt for cloud text providers (Groq/Gemini) so revisions do not re-send
+        // the full ~4.5k-token system prompt + long chat history and blow Groq's 8,000 TPM budget.
+        const isCloudTextRevision = Boolean(
+          !isVisionRequest &&
+          candidateResult?.provider &&
+          (candidateResult.provider.startsWith('groq-text') || candidateResult.provider.startsWith('gemini-text'))
+        );
+        const revisionPrompt = isCloudTextRevision
+          ? [
+              {
+                role: 'system',
+                content: `You are Pythos, a rigorous mathematics and physics AI. Revise your previous solution to fix every contradiction listed in the feedback. Use clean LaTeX math delimiters ($...$ / $$...$$), preserve all original domain restrictions explicitly, show exact symbolic steps (using radians for trig unless degrees were requested), and box the final answer clearly.${tutorMode ? ' Maintain a helpful Socratic tutor tone while keeping every stated mathematical step strictly accurate.' : ''} Never mention verifiers, CAS, internal tools, or feedback prompts.`
+              },
+              {
+                role: 'user',
+                content: String(effectiveProblemText || lastUserMsg?.content || '').slice(0, 2500)
+              },
+              {
+                role: 'assistant',
+                content: String(finalContent || '').slice(0, 3500)
+              },
+              {
+                role: 'user',
+                content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n').slice(0, 1800)}${domainRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
+              }
+            ]
+          : [
+              ...preparedMessages,
+              { role: 'assistant', content: finalContent },
+              {
+                role: 'user',
+                content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n')}${domainRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
+              }
+            ];
 
         const revisedResponse = await executeRevisionCall(candidateResult, {
           revisionPrompt,
@@ -3811,6 +3845,10 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           console.log('[VERIFIER] Solution revised by Pythos. Performing full re-verification of revision...');
           finalContent = sanitizeStrayMarkdownEmphasis(revisedResponse.trim());
           candidateResult.content = finalContent;
+          if (ollamaResponse) {
+            if (candidateResult.model) ollamaResponse.model = candidateResult.model;
+            if (candidateResult.provider) ollamaResponse.provider = candidateResult.provider;
+          }
 
           // RE-VERIFICATION OF REVISED CONTENT (Task 6)
           const revAudit = await verifyResponseClaims(
@@ -4141,6 +4179,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         console.warn(`[DELIVERY GATE] Withholding decision: reason=${resolvedReason}, anomaly=${decision.anomaly?.kind || 'NONE'}, userLen=${(lastUserMsg?.content || '').length}, userPreview=${JSON.stringify((lastUserMsg?.content || '').slice(0, 120))}`);
         const safeWithholding = getSafeWithholding(resolvedReason, decision.overrides);
 
+        ollamaResponse._rawDraftBeforeWithholding = finalContent;
         finalContent = safeWithholding.formattedContent;
         ollamaResponse.withheld = true;
         ollamaResponse.truncated = false;
@@ -4159,6 +4198,9 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       }
     }
 
+    const actualLoggedModel = ollamaResponse?.model || candidateResult?.model || targetModel;
+    const actualLoggedProvider = ollamaResponse?.provider || candidateResult?.provider || null;
+
     // Silent Admin Blind-Spot Logging for UNVERIFIED / PARTIALLY_VERIFIED math turns
     // (0 disproven, 0 contradictions, valid promptFidelity, complete, non-malformed)
     if (!ollamaResponse.withheld && !ollamaResponse.safeResponseRecovered && gateDecision.logUnverifiedBlindSpot) {
@@ -4168,14 +4210,15 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           response: finalContent,
           claims,
           verification: verificationResults,
-          model: targetModel,
+          model: actualLoggedModel,
           description: `Automated checker blind-spot (${gateDecision.verificationState}): delivered inline with amber warning banner.`,
           source: 'system_unverified_blind_spot',
           metadata: {
             verificationState: gateDecision.verificationState,
             verifiedClaimCount,
             unknownClaimCount,
-            totalClaims: claims.length
+            totalClaims: claims.length,
+            ...(actualLoggedProvider ? { provider: actualLoggedProvider } : {})
           }
         });
         console.log(`[REPORT SERVICE] Silently logged ${gateDecision.verificationState} math blind-spot for engineering review.`);
@@ -4192,12 +4235,14 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           response: finalContent,
           claims,
           verification: invalidClaims.map(ic => ic.verification),
-          model: targetModel,
+          model: actualLoggedModel,
           description: 'System-detected mathematical contradiction / verification failure after revision',
           source: 'system_auto_flag',
           metadata: {
             invalidClaimsCount: invalidClaims.length,
-            internalContradictionsCount: internalContradictions.length
+            internalContradictionsCount: internalContradictions.length,
+            ...(actualLoggedProvider ? { provider: actualLoggedProvider } : {}),
+            ...(ollamaResponse._rawDraftBeforeWithholding ? { rawDraftPreview: String(ollamaResponse._rawDraftBeforeWithholding).slice(0, 6000) } : {})
           }
         });
         console.log('[REPORT SERVICE] Auto-flagged suspicious interaction for human review.');

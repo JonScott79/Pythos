@@ -5,6 +5,16 @@ calculus_verifier.py - Deterministic calculus, derivative, integral, and substit
 import re
 import sympy as sp
 from safe_sympify import safe_sympify
+from math_normalize import (
+    RESERVED_MATH_WORDS,
+    make_base_locals,
+    normalize_greek_and_latex_tokens,
+    normalize_function_casing,
+    normalize_abs_bars as _shared_normalize_abs_bars,
+    convert_func_powers_and_logs,
+    normalize_implicit_functions,
+    prove_trig_zero,
+)
 
 
 def _extract_brace_group(s: str, open_idx: int, open_ch: str = '{', close_ch: str = '}'):
@@ -158,25 +168,24 @@ def _normalize_calculus_expr(raw_str: str, strip_constant: bool = False, var_nam
 
     s = re.sub(r'\\left\s*([(\[{])', r'\1', s)
     s = re.sub(r'\\right\s*([)\]}])', r'\1', s)
+    s = normalize_greek_and_latex_tokens(s)
     s = re.sub(r'\\?log_\s*\{([^{}]+)\}\s*\(([^()]+)\)', r'(log(\2)/log(\1))', s)
     s = re.sub(r'\\?log_\s*([a-zA-Z0-9]+)\s*\(([^()]+)\)', r'(log(\2)/log(\1))', s)
 
     s = _expand_latex_structures(s)
-    s = _normalize_abs_bars(s)
+    s = _shared_normalize_abs_bars(s)
     s = s.replace('[', '(').replace(']', ')')
 
     s = re.sub(r'\\(?:cdot|times)\b', '*', s)
     s = re.sub(r'\\div\b', '/', s)
     s = re.sub(r'\\pi\b', 'pi', s).replace('π', 'pi')
-    # Preserve implicit multiplication before LaTeX functions (e.g. x\ln(x) -> x*log(x), never xlog(x))
-    s = re.sub(r'(?<=[a-zA-Z0-9)])\\(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|ln|sqrt)\b', r'*\1', s)
-    s = re.sub(r'\\(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|sqrt)\b', r'\1', s)
-    s = re.sub(r'\\ln\b|\bln\b', 'log', s)
-    # Parenthesize bare implicit function arguments (e.g. "log x", "sin x", "cos 2x", "log 5")
-    s = re.sub(r'\b(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|sqrt)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])(?![a-zA-Z_(])', lambda m: f"{m.group(1)}({m.group(2).replace(' ', '')})", s)
+    # Separate leading digits/closing parens from LaTeX functions (e.g. x\ln(x) -> x*log(x), 2\cos^2(x) -> 2*cos^2(x))
+    s = re.sub(r'(?<=[a-zA-Z0-9)])\\(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|arcsec|arccsc|arccot|sinh|cosh|tanh|sech|csch|coth|asinh|acosh|atanh|exp|log|ln|sqrt)\b', r'*\1', s, flags=re.IGNORECASE)
+    s = re.sub(r'(?<![a-zA-Z_.])(\d)\s*(?![eE][+-]?\d+\b)([a-zA-Z])', r'\1*\2', s)
+    s = normalize_function_casing(s)
     s = re.sub(r'\bcbrt\s*\(([^()]+)\)', r'((\1)**(1/3))', s)
-    s = re.sub(r'\b(arcsin|arccos|arctan)\b', lambda m: {'arcsin': 'asin', 'arccos': 'acos', 'arctan': 'atan'}[m.group(1)], s)
-    s = re.sub(r'\b(sin|cos|tan|sec|csc|cot)\s*\^\s*\{?(-?\d+)\}?\s*\(([^()]+)\)', lambda m: f"({m.group(1)}({m.group(3)}))**({m.group(2)})", s)
+    s = normalize_implicit_functions(s)
+    s = convert_func_powers_and_logs(s)
     s = re.sub(r'\s*\bwith\s+respect\s+to\s+[a-zA-Z]\b.*$', '', s, flags=re.IGNORECASE).strip()
     s = re.sub(rf'(?:\s|\\,|\\;|\\!|\*)+d{re.escape(str(var_name))}$', '', s).strip()
     if can_strip_c:
@@ -190,10 +199,10 @@ def _normalize_calculus_expr(raw_str: str, strip_constant: bool = False, var_nam
     s = re.sub(r'(?<![a-zA-Z_.])(\d+)\s*(?![eE][+-]?\d+\b)([a-zA-Z(])', r'\1*\2', s)
     s = re.sub(r'\)\s*\(', ')*(', s)
     s = re.sub(r'\)\s*([a-zA-Z0-9])', r')*\1', s)
-    s = re.sub(r'\b(?!sin|cos|tan|sec|csc|cot|log|log10|log2|ln|exp|sqrt|cbrt|real_root|asin|acos|atan|arcsin|arccos|arctan|sinh|cosh|tanh|asinh|acosh|atanh|atan2|abs|Abs\b)([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', r'\1*(', s)
+    s = re.sub(r'\b(?!sin|cos|tan|sec|csc|cot|log|log10|log2|ln|exp|sqrt|cbrt|real_root|asin|acos|atan|asec|acsc|acot|arcsin|arccos|arctan|sinh|cosh|tanh|sech|csch|coth|asinh|acosh|atanh|atan2|abs|Abs\b)([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', r'\1*(', s)
     while True:
         next_s = re.sub(
-            r'\b(?!sin|cos|tan|sec|csc|cot|log|log10|log2|ln|exp|sqrt|cbrt|real_root|asin|acos|atan|arcsin|arccos|arctan|sinh|cosh|tanh|asinh|acosh|atanh|atan2|abs|Abs\b)([a-zA-Z_][a-zA-Z0-9_]*)\s+([a-zA-Z_][a-zA-Z0-9_]*)\b',
+            r'\b(?!sin|cos|tan|sec|csc|cot|log|log10|log2|ln|exp|sqrt|cbrt|real_root|asin|acos|atan|asec|acsc|acot|arcsin|arccos|arctan|sinh|cosh|tanh|sech|csch|coth|asinh|acosh|atanh|atan2|abs|Abs\b)([a-zA-Z_][a-zA-Z0-9_]*)\s+([a-zA-Z_][a-zA-Z0-9_]*)\b',
             r'\1*\2',
             s
         )
@@ -224,9 +233,8 @@ def verify_derivative(claim: dict) -> dict:
         prop_clean = _normalize_calculus_expr(proposed_str, strip_constant=False, var_name=var_str)
         if not expr_clean or not prop_clean:
             return {"verified": False, "status": "UNKNOWN", "reason": "Empty normalized derivative expression"}
-        local_syms = {"e": sp.E, "pi": sp.pi, "ln": sp.log}
-        RESERVED = {'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'asin', 'acos', 'atan', 'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh', 'log', 'ln', 'exp', 'sqrt', 'cbrt', 'Abs', 'abs', 'pi', 'e'}
-        for ident in set(re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', expr_clean + ' ' + prop_clean)) - RESERVED:
+        local_syms = make_base_locals()
+        for ident in set(re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', expr_clean + ' ' + prop_clean)) - RESERVED_MATH_WORDS:
             local_syms[ident] = sp.Symbol(ident, real=True)
         local_syms[var_str] = x
         expr = safe_sympify(expr_clean, locals=local_syms)
@@ -277,7 +285,7 @@ def verify_derivative(claim: dict) -> dict:
 
         if actual_deriv is None:
             actual_deriv = sp.diff(expr, x, order)
-            diff = sp.simplify(sp.trigsimp(actual_deriv - proposed))
+            diff = sp.Integer(0) if prove_trig_zero(actual_deriv - proposed) else sp.simplify(sp.trigsimp(actual_deriv - proposed))
         op_label = f"d^{order}/d{var_str}^{order}" if order > 1 else f"d/d{var_str}"
 
         if diff == 0:
@@ -331,12 +339,29 @@ def verify_antiderivative(claim: dict) -> dict:
         if not integrand_clean or not anti_clean:
             return {"verified": False, "status": "UNKNOWN", "reason": "Empty normalized integral or antiderivative expression"}
 
-        local_syms = {var_str: x, "e": sp.E, "pi": sp.pi, "ln": sp.log, "Abs": sp.Abs, "abs": sp.Abs}
+        local_syms = {**make_base_locals(), var_str: x}
+        for ident in set(re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', integrand_clean + ' ' + anti_clean)) - RESERVED_MATH_WORDS:
+            if ident != var_str:
+                local_syms[ident] = sp.Symbol(ident, real=True)
         integrand = safe_sympify(integrand_clean, locals=local_syms)
         proposed_anti = safe_sympify(anti_clean, locals=local_syms)
 
         deriv_of_anti = sp.diff(proposed_anti, x)
-        diff = sp.simplify(sp.trigsimp(deriv_of_anti - integrand))
+        diff = sp.Integer(0) if prove_trig_zero(deriv_of_anti - integrand) else sp.simplify(sp.trigsimp(deriv_of_anti - integrand))
+        if diff != 0 and proposed_anti.has(sp.log) and proposed_anti.has(sp.Abs):
+            # Exact real-domain rule: d/dx[ln|u(x)|] === u'(x)/u(x) === d/dx[ln(u(x))] wherever u(x) != 0.
+            # Avoids SymPy leaving unreduced sign(u(x))/Abs(u(x)) in trig log antiderivatives like ln|sec(x)+tan(x)|.
+            try:
+                anti_log_unabs = proposed_anti.replace(
+                    lambda n: isinstance(n, sp.log) and len(n.args) == 1 and isinstance(n.args[0], sp.Abs),
+                    lambda n: sp.log(n.args[0].args[0]),
+                )
+                deriv_unabs = sp.diff(anti_log_unabs, x)
+                if prove_trig_zero(deriv_unabs - integrand):
+                    diff = sp.Integer(0)
+                    deriv_of_anti = sp.simplify(deriv_unabs)
+            except Exception:
+                pass
         if diff != 0:
             try:
                 diff_log = sp.simplify(sp.expand_log(deriv_of_anti - integrand, force=True))
@@ -560,6 +585,229 @@ def verify_limit(claim: dict) -> dict:
             "actual_limit_latex": sp.latex(actual_limit),
             "proposed_limit": str(proposed_str),
             "details": f"Actual limit lim_{{{var_str}->{target_str}}}[{expr_str}] is {actual_limit}, not {proposed_str}"
+        }
+    except Exception as e:
+        return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
+
+def _parse_series_spec(series_raw: str):
+    """
+    Parses a summation specification from either:
+      - SymPy form: sum(term, (n, low, high)) or Sum(term, (n, low, high))
+      - LaTeX form: \\sum_{n=1}^{\\infty} term  or  \\sum\\limits_{n=0}^{N} term
+    Returns (term_str, idx_name, low_str, high_str) or None.
+    """
+    if not isinstance(series_raw, str) or not series_raw.strip():
+        return None
+    s = series_raw.strip()
+
+    # 1. SymPy Sum/sum(term, (idx, low, high))
+    m_sp = re.match(r'^(?:Sum|sum)\s*\((.+),\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*([^,]+)\s*,\s*([^)]+)\s*\)\s*\)$', s)
+    if m_sp:
+        return m_sp.group(1).strip(), m_sp.group(2).strip(), m_sp.group(3).strip(), m_sp.group(4).strip()
+
+    # 2. LaTeX \sum_{n=low}^{high} term (supporting optional leading scalar multiplier c * \sum...)
+    s_clean = re.sub(r'\\(?:displaystyle|textstyle|limits|nolimits)\b', '', s).strip()
+    m_ltx = re.match(
+        r'^(?:(.+?)\s*(?:\\cdot|\*)?\s*)?\\sum\s*(?:_\{([^}]+)\}|_([a-zA-Z]=\S+))\s*(?:\^\{([^}]+)\}|\^([^\s\\]+|\\infty))\s*(.+)$',
+        s_clean,
+        flags=re.DOTALL,
+    )
+    if m_ltx:
+        pref = (m_ltx.group(1) or "").strip()
+        sub_part = (m_ltx.group(2) or m_ltx.group(3) or "").strip()
+        sup_part = (m_ltx.group(4) or m_ltx.group(5) or "").strip()
+        body_part = (m_ltx.group(6) or "").strip()
+        if "=" in sub_part and body_part:
+            idx_n, low_s = [p.strip() for p in sub_part.split("=", 1)]
+            if pref:
+                body_part = f"({pref})*({body_part})"
+            return body_part, idx_n, low_s, sup_part
+    return None
+
+
+def verify_summation(claim: dict) -> dict:
+    """
+    Verifies finite and infinite series/summations using SymPy sp.summation().
+    Supports:
+      - Exact closed-form evaluation with scalar parameters (e.g. sum_{n=1}^{oo} varepsilon / 2^(n+1) = varepsilon/2)
+      - Pairwise equality between two summations (e.g. index-shift checks: sum_{n=1}^oo eps/2^(n+1) = (eps/2)*sum_{n=0}^oo 1/2^n)
+      - Piecewise convergence conditions (e.g. geometric series sum_{n=0}^oo r^n = 1/(1-r) for |r| < 1)
+      - Divergence detection (both infinite-limit oo/-oo and oscillating/slowly divergent via Sum.is_convergent())
+    """
+    proposed_raw = claim.get("proposed_sum") if "proposed_sum" in claim else claim.get("proposed_value")
+    claimed_status = str(claim.get("claimed_classification") or "").strip().lower()
+    condition_str = str(claim.get("condition") or claim.get("assumptions") or "")
+
+    term_raw = claim.get("term") or claim.get("summand")
+    idx_name = claim.get("index") or claim.get("variable")
+    low_raw = claim.get("lower") if "lower" in claim else claim.get("start")
+    high_raw = claim.get("upper") if "upper" in claim else claim.get("end")
+
+    series_raw = claim.get("series") or claim.get("lhs") or claim.get("expression")
+    if (not term_raw or not idx_name or low_raw is None or high_raw is None) and series_raw:
+        parsed = _parse_series_spec(str(series_raw))
+        if parsed:
+            term_raw, idx_name, low_raw, high_raw = parsed
+
+    if not term_raw or not idx_name or low_raw is None or high_raw is None:
+        return {"verified": False, "status": "UNKNOWN", "reason": "Incomplete summation specification (missing term, index, lower, or upper bound)"}
+
+    if proposed_raw is None and not claimed_status:
+        return {"verified": False, "status": "UNKNOWN", "reason": "Missing proposed_sum or claimed_classification"}
+
+    try:
+        idx_name = str(idx_name).strip()
+        idx_sym = sp.Symbol(idx_name, integer=True)
+
+        def _eval_one_series(t_str, i_name, lo_str, hi_str):
+            t_clean = _normalize_calculus_expr(str(t_str), strip_constant=False, var_name=i_name)
+            lo_clean = _normalize_calculus_expr(str(lo_str), strip_constant=False, var_name=i_name)
+            hi_clean = _normalize_calculus_expr(str(hi_str), strip_constant=False, var_name=i_name)
+            if not t_clean or not lo_clean or not hi_clean:
+                return None, "Empty normalized summation component", False
+
+            i_sym = sp.Symbol(i_name, integer=True)
+            loc = {**make_base_locals(), i_name: i_sym}
+            all_ids = set(re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', f"{t_clean} {lo_clean} {hi_clean}")) - RESERVED_MATH_WORDS
+            for ident in all_ids:
+                if ident == i_name:
+                    continue
+                # Treat upper-bound index N/M as positive integer if used as bound
+                if ident == hi_clean.strip() and ident in ("N", "M", "K", "n", "m", "k"):
+                    loc[ident] = sp.Symbol(ident, integer=True, positive=True)
+                else:
+                    loc[ident] = sp.Symbol(ident, real=True)
+
+            term_e = safe_sympify(t_clean, locals=loc)
+            lo_e = safe_sympify(lo_clean, locals=loc)
+            hi_e = safe_sympify(hi_clean, locals=loc)
+
+            # Guard against concrete finite-sum DoS
+            if lo_e.is_Integer and hi_e.is_Integer and abs(int(hi_e) - int(lo_e)) > 10000:
+                return None, "Finite summation range exceeds safe limit", False
+
+            val = sp.summation(term_e, (i_sym, lo_e, hi_e))
+            if val in (sp.oo, -sp.oo, sp.zoo) or getattr(val, "has", lambda *_: False)(sp.oo, -sp.oo, sp.zoo):
+                return val, None, True  # divergent
+
+            # SymPy leaves oscillating/slowly-divergent concrete series unevaluated as Sum(...)
+            if isinstance(val, sp.Sum) and term_e.free_symbols <= {i_sym} and (hi_e is sp.oo or lo_e is -sp.oo):
+                try:
+                    conv = sp.Sum(term_e, (i_sym, lo_e, hi_e)).is_convergent()
+                    if conv is False:
+                        return sp.oo, None, True  # divergent
+                except NotImplementedError:
+                    pass
+                return None, "Series could not be evaluated in closed form", False
+
+            if isinstance(val, sp.Sum):
+                return None, "Series remained unevaluated", False
+
+            return val, None, False
+
+        val_lhs, err_lhs, div_lhs = _eval_one_series(term_raw, idx_name, low_raw, high_raw)
+        if err_lhs:
+            return {"verified": False, "status": "UNKNOWN", "reason": err_lhs}
+
+        # Handle divergence claims
+        prop_str = str(proposed_raw or "").strip()
+        claims_divergent = claimed_status in ("divergent", "diverges") or bool(re.match(r'^(?:diverges?|divergent|\\infty|oo|∞|\+?inf(?:inity)?)$', prop_str, re.IGNORECASE))
+        if div_lhs:
+            if claims_divergent:
+                return {
+                    "verified": True,
+                    "status": "VERIFIED",
+                    "classification": "divergent",
+                    "details": f"Series sum_{{{idx_name}={low_raw}}}^{{{high_raw}}}({term_raw}) verified as divergent."
+                }
+            return {
+                "verified": False,
+                "status": "DIVERGENT_SERIES",
+                "error_type": "DIVERGENT_SERIES",
+                "actual_sum": "divergent",
+                "proposed_sum": prop_str,
+                "details": f"Series sum_{{{idx_name}={low_raw}}}^{{{high_raw}}}({term_raw}) diverges, not {prop_str}."
+            }
+        if claims_divergent:
+            return {
+                "verified": False,
+                "status": "INCORRECT_SERIES_SUM",
+                "error_type": "INVALID_CONVERGENCE_CLASSIFICATION",
+                "actual_sum": str(val_lhs),
+                "actual_sum_latex": sp.latex(val_lhs),
+                "proposed_sum": prop_str,
+                "details": f"Series actually converges to {val_lhs}, not divergent."
+            }
+
+        # Unpack Piecewise if present (e.g. geometric series sum_{n=0}^oo r^n -> Piecewise((1/(1-r), |r| < 1), ...))
+        conv_cond = None
+        if isinstance(val_lhs, sp.Piecewise):
+            matched_branch = None
+            for expr_b, cond_b in val_lhs.args:
+                if not isinstance(expr_b, sp.Sum) and not expr_b.has(sp.Sum):
+                    matched_branch = (expr_b, cond_b)
+                    break
+            if matched_branch is None:
+                return {"verified": False, "status": "UNKNOWN", "reason": "Series Piecewise result had no closed-form branch"}
+            val_lhs, conv_cond = matched_branch
+
+        # Evaluate RHS (which may itself be another \sum_{...} for index-shift verification, or a closed-form expression!)
+        rhs_parsed_series = _parse_series_spec(prop_str)
+        if rhs_parsed_series:
+            val_rhs, err_rhs, div_rhs = _eval_one_series(*rhs_parsed_series)
+            if err_rhs:
+                return {"verified": False, "status": "UNKNOWN", "reason": err_rhs}
+            if div_rhs:
+                return {
+                    "verified": False,
+                    "status": "INCORRECT_SERIES_SUM",
+                    "error_type": "INCORRECT_SERIES_SUM",
+                    "actual_sum": str(val_lhs),
+                    "actual_sum_latex": sp.latex(val_lhs),
+                    "proposed_sum": prop_str,
+                    "details": f"LHS converges to {val_lhs}, whereas RHS series diverges."
+                }
+            if isinstance(val_rhs, sp.Piecewise):
+                for expr_b, _ in val_rhs.args:
+                    if not isinstance(expr_b, sp.Sum) and not expr_b.has(sp.Sum):
+                        val_rhs = expr_b
+                        break
+        else:
+            prop_clean = _normalize_calculus_expr(prop_str, strip_constant=False, var_name=idx_name)
+            if not prop_clean:
+                return {"verified": False, "status": "UNKNOWN", "reason": "Empty proposed sum expression"}
+            prop_locals = make_base_locals()
+            for sym in val_lhs.free_symbols:
+                prop_locals[str(sym)] = sym
+            for ident in set(re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', prop_clean)) - RESERVED_MATH_WORDS:
+                if ident not in prop_locals:
+                    prop_locals[ident] = sp.Symbol(ident, real=True)
+            val_rhs = safe_sympify(prop_clean, locals=prop_locals)
+
+        # Compare val_lhs vs val_rhs
+        diff_s = sp.simplify(sp.cancel(sp.together(val_lhs - val_rhs)))
+        if diff_s == 0 or prove_trig_zero(val_lhs - val_rhs):
+            res = {
+                "verified": True,
+                "status": "VERIFIED",
+                "actual_sum": str(sp.simplify(val_lhs)),
+                "actual_sum_latex": sp.latex(sp.simplify(val_lhs)),
+                "details": f"Series sum verified: {val_lhs} == {val_rhs}."
+            }
+            if conv_cond is not None and conv_cond is not sp.S.true:
+                res["convergence_condition"] = str(conv_cond)
+            return res
+
+        return {
+            "verified": False,
+            "status": "INCORRECT_SERIES_SUM",
+            "error_type": "INCORRECT_SERIES_SUM",
+            "actual_sum": str(sp.simplify(val_lhs)),
+            "actual_sum_latex": sp.latex(sp.simplify(val_lhs)),
+            "proposed_sum": prop_str,
+            "residual": str(diff_s),
+            "details": f"Series evaluates to {sp.simplify(val_lhs)}, not {prop_str} (discrepancy: {diff_s})."
         }
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}

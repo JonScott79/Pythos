@@ -209,11 +209,11 @@ function toCanonicalMath(rawInput) {
     (_, fn, p1, p2, arg) => `(${fn.toLowerCase()}(${arg}))^${p1 || p2}`
   );
 
-  // Trigonometric powers with unparenthesized single-token arguments: sin^2 x, sin^2 theta -> (sin(x))^2
+  // Trigonometric powers with unparenthesized monomial/angle arguments: sin^2 x, cos^2 2x, sin^2 theta -> (sin(x))^2, (cos(2*x))^2
   // Note: sin(x^2) has '(' immediately after 'sin', so it is untouched and remains sin(x^2)!
   s = s.replace(
-    /\b(sin|cos|tan|sec|csc|cot|sinh|cosh|tanh)\s*\^\s*(?:\{?(\d+)\}?|\((\d+)\))\s*([a-zA-Z]|pi|theta)(?![a-zA-Z0-9_(])/gi,
-    (_, fn, p1, p2, arg) => `(${fn.toLowerCase()}(${arg}))^${p1 || p2}`
+    /\b(sin|cos|tan|sec|csc|cot|sinh|cosh|tanh)\s*\^\s*(?:\{?(\d+)\}?|\((\d+)\))\s*((?:\d+(?:\.\d+)?\s*)?(?:theta|alpha|beta|gamma|phi|omega|pi|[a-zA-Z]))(?![a-zA-Z0-9_(])/gi,
+    (_, fn, p1, p2, arg) => `(${fn.toLowerCase()}(${arg.replace(/\s+/g, '')}))^${p1 || p2}`
   );
 
   // Spoken trig powers: "sin x squared" -> (sin(x))^2, vs "sin of x squared" -> sin(x^2)
@@ -222,8 +222,8 @@ function toCanonicalMath(rawInput) {
     .replace(/\b(sin|cos|tan|sec|csc|cot)\s+([a-zA-Z])\s+squared\b/gi, (_, fn, v) => `(${fn.toLowerCase()}(${v}))^2`);
 
   // Unparenthesized trig calls:
-  // 1) With explicit whitespace before a single-letter variable (even if followed by '(' like "\cos x(1-\cos^2 x)")
-  s = s.replace(/\b(sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|ln|log)\s+([a-zA-Z]|pi|theta)(?![a-zA-Z0-9_])/gi, (_, fn, arg) => `${fn.toLowerCase()}(${arg})`);
+  // 1) With explicit whitespace before a monomial/angle argument (e.g. "\cos 2x", "\cos x(1-\cos^2 x)", "\sin 3\theta")
+  s = s.replace(/\b(sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|arcsin|arccos|arctan|ln|log)\s+((?:\d+(?:\.\d+)?\s*)?(?:theta|alpha|beta|gamma|phi|omega|pi|[a-zA-Z]))(?![a-zA-Z0-9_])/gi, (_, fn, arg) => `${fn.toLowerCase()}(${arg.replace(/\s+/g, '')})`);
   // 2) Adjacent single-letter variable without whitespace (e.g. "sinx", "cosx") when not followed by '('
   s = s.replace(/\b(sin|cos|tan|sec|csc|cot)\s*([xytuvabθ])(?![a-zA-Z0-9_(])/gi, (_, fn, arg) => `${fn.toLowerCase()}(${arg})`);
 
@@ -239,8 +239,8 @@ function toCanonicalMath(rawInput) {
     .replace(/\)\s*(?=[(\da-zA-Z])/g, ')*')
     .replace(/\)\*\^/g, ')^');
 
-  // Variable or function product separated by whitespace: "cos(x) sin(x)" -> "cos(x)*sin(x)", "a b" -> "a*b"
-  s = s.replace(/([a-zA-Z0-9_)])\s+(?=(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sqrt|abs|ln|log|exp|pi|theta|[a-zA-Z])\b)/g, (m, left) => {
+  // Variable or function product separated by whitespace: "cos(x) sin(x)" -> "cos(x)*sin(x)", "x Cos(x)" -> "x*cos(x)", "a b" -> "a*b"
+  s = s.replace(/([a-zA-Z0-9_)])\s+(?=(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|sqrt|abs|ln|log|exp|pi|theta|alpha|beta|phi|[a-zA-Z])\b)/gi, (m, left) => {
     return `${left}*`;
   });
 

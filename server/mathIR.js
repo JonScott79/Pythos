@@ -414,7 +414,10 @@ function buildMathIR(rawInput, options = {}) {
     } else if (astSummary.relationOperator && astSummary.relationOperator !== '=' && astSummary.relationOperator !== '==') {
       kind = IR_KINDS.INEQUALITY;
     } else if (astSummary.relationOperator === '=' || astSummary.relationOperator === '==') {
-      if (explicitRestrictions.length > 0 || (astSummary.domainHazards.denominators.length > 0 && options.claimType === 'symbolic_equivalence')) {
+      if (
+        explicitRestrictions.length > 0 ||
+        ((astSummary.domainHazards.denominators.length > 0 || astSummary.domainHazards.trigPoleArguments.length > 0) && options.claimType === 'symbolic_equivalence')
+      ) {
         kind = IR_KINDS.CONDITIONAL_EQUIVALENCE;
       } else {
         kind = options.claimType === 'symbolic_equivalence' ? IR_KINDS.IDENTITY : IR_KINDS.EQUATION;
@@ -480,7 +483,10 @@ function classifyUserTask(promptText = '') {
   const asksCritique = hasProposedWork || /\b(?:determine\s+whether\s+(?:the\s+)?(?:proposed|derivation|solution|steps?)\s+(?:is|are)\s+correct|critique|audit|evaluate\s+the\s+(?:proposed|derivation))\b/i.test(p);
   const asksIdentifyErrors = /\b(?:identify\s+(?:every|all|any|the)\s+(?:invalid|wrong|erroneous|incorrect|flawed)\s+steps?|find\s+the\s+(?:error|mistake)|where\s+(?:is|did)\s+the\s+(?:error|mistake))\b/i.test(p);
   const asksCompare = /\b(?:compare|different\s+method|alternative\s+method|contrast\s+the\s+two)\b/i.test(p);
-  const asksProveOrDisprove = /\b(?:prove\s+or\s+disprove|prove\s+that|show\s+that\s+.*=|verify\s+(?:the\s+)?identity|establish\s+(?:the\s+)?identity)\b/i.test(p);
+  const asksProveOrDisprove = (
+    /\b(?:prove\s+or\s+disprove|prove\s+that|establish\s+that|show\s+that[\s\S]*?=|verify\s+(?:the\s+|this\s+)?(?:trigonometric\s+|trig\s+)?identity|establish\s+(?:the\s+|this\s+)?(?:trigonometric\s+|trig\s+)?identity|prove\s+(?:the\s+|this\s+)?(?:trigonometric\s+|trig\s+)?identity|is\s+[\s\S]*?=[\s\S]*?\s+(?:an\s+)?(?:trigonometric\s+|trig\s+)?identity)\b/i.test(p) ||
+    (!/\bsolve\b/i.test(p) && /^\s*(?:please\s+)?(?:prove|verify|establish|show)\b[\s\S]*?=/i.test(p))
+  );
   const asksVerify = /\b(?:check\s+my\s+work|verify\s+(?:every|each|the\s+complete|this|whether)|is\s+this\s+(?:correct|right|valid))\b/i.test(p);
   const asksExplain = /\b(?:explain\s+why|why\s+(?:does|is|do|did|cannot|can't)|demonstrate\s+that|do\s+not\s+simply\s+repeat)\b/i.test(p);
 
@@ -559,14 +565,23 @@ function extractOriginalDomainProfile(promptText = '') {
     break;
   }
   if (!origEqRaw) {
-    const eqLine = headText.split(/\r?\n/).find(l => l.includes('=') && !/^\s*[fgh]\s*\([a-zA-Z]\)\s*=/.test(l));
+    const eqLine = headText.split(/\r?\n/).find(l => /(?<![<>!])=(?!=)/.test(l) && !/^\s*[fgh]\s*\([a-zA-Z]\)\s*=/.test(l));
     if (eqLine) origEqRaw = eqLine.trim();
   }
   if (!origEqRaw) {
     return { originalEquation: null, restrictions: [], denominators: [], evenRootRadicands: [], logArguments: [], trigPoleArguments: [], excludedNumbers: [] };
   }
 
-  const parts = origEqRaw.split('=');
+  // Strip leading imperative verbs and trailing interval/constraint clauses before splitting on standalone '='
+  const cleanedOrigEq = origEqRaw
+    .replace(/^\s*(?:please\s+)?(?:solve|prove(?:\s+or\s+disprove)?|verify|show|establish|demonstrate|find\s+(?:all\s+)?(?:real\s+|exact\s+)?(?:solutions?|roots?|zeros?)\s+(?:of|to|for))\b(?:\s+(?:that|whether|the\s+following|the|this))?(?:\s+(?:trigonometric|trig|algebraic|following))?(?:\s+(?:equation|identity))?(?:\s+(?:for|of)\s+[a-zA-Z\\]+)?\s*:?\s*/i, '')
+    .replace(/^\s*is\s+/i, '')
+    .replace(/\s*(?:[,;]|\s)\s*(?:for|on|in|where|over)\s+(?:[-+]?[\d\\a-zA-Z\s./*^°]+(?:<=|<|>=|>|\\le|\\ge|≤|≥)[\s\S]*|[\[(][^,\)\]]+,[^,\)\]]+[\)\]]|all\s+real[\s\S]*)$/i, '')
+    .replace(/\s+(?:an?\s+(?:trigonometric\s+|trig\s+)?identity)\s*\??\s*$/i, '')
+    .replace(/[?.!]+$/, '')
+    .trim();
+
+  const parts = cleanedOrigEq.split(/(?<![<>!])=(?!=)/);
   if (parts.length !== 2) {
     return { originalEquation: null, restrictions: [], denominators: [], evenRootRadicands: [], logArguments: [], trigPoleArguments: [], excludedNumbers: [] };
   }

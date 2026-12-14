@@ -29,7 +29,10 @@ const ALT_METHOD_PATTERNS = [
   /\b(?:another|different|alternative|alternate|other|second)\s+(?:method|approach|technique|formulation)\b/i,
   /\b(?:solve|do|derive|redo|work)\s+(?:that|this|it|them|the\s+(?:[\w-]+\s+){0,3}(?:problem|question|derivation|equation|one))\s+(?:again\s+)?(?:using|with|via|by)\s+(?:the\s+)?[a-z][\w'\s-]{2,60}/i,
   /\b(?:use|using|try|apply)\s+(?:a\s+|an\s+|the\s+)?(?:numerical|graphical|hamilton[-\s]*jacobi|hamiltonian|lagrangian|killing[-\s]+vector|effective[-\s]+potential|quadratic\s+formula|completing\s+the\s+square|factoring|substitution|elimination|integration\s+by\s+parts|limit\s+definition|logarithmic\s+differentiation)(?:\s+(?:method|approach|formulation|formalism))?\s+instead\b/i,
-  /\bcan\s+you\s+use\s+(?:a\s+|an\s+|the\s+)?(?:numerical|graphical|hamilton[-\s]*jacobi|hamiltonian|lagrangian|killing[-\s]+vector|effective[-\s]+potential|quadratic\s+formula|completing\s+the\s+square|factoring|substitution|elimination|integration\s+by\s+parts|limit\s+definition|logarithmic\s+differentiation)\b/i
+  /\bcan\s+you\s+use\s+(?:a\s+|an\s+|the\s+)?(?:numerical|graphical|hamilton[-\s]*jacobi|hamiltonian|lagrangian|killing[-\s]+vector|effective[-\s]+potential|quadratic\s+formula|completing\s+the\s+square|factoring|substitution|elimination|integration\s+by\s+parts|limit\s+definition|logarithmic\s+differentiation)\b/i,
+  /^(?:please\s+|can\s+you\s+|now\s+|try\s+(?:to\s+)?)?(?:use|using|apply|with|via|by)\s+(?:a(?:n)?\s+|the\s+)?(?:trig(?:onometric)?\s+|double[-\s]angle\s+|half[-\s]angle\s+|pythagorean\s+|sum[-\s]to[-\s]product\s+|product[-\s]to[-\s]sum\s+|angle[-\s](?:sum|difference)\s+|reciprocal\s+|quotient\s+)?identit(?:y|ies)\b/i,
+  /^(?:please\s+|can\s+you\s+|now\s+)?(?:solve|do|rewrite|simplify|derive|prove)\s+(?:(?:that|this|it)\s+)?(?:using|with|via|by)\s+(?:a(?:n)?\s+|the\s+)?(?:trig(?:onometric)?\s+|double[-\s]angle\s+|half[-\s]angle\s+|pythagorean\s+|sum[-\s]to[-\s]product\s+|product[-\s]to[-\s]sum\s+|angle[-\s](?:sum|difference)\s+|reciprocal\s+|quotient\s+)?identit(?:y|ies)\b/i,
+  /^(?:please\s+|can\s+you\s+)?(?:show|use|try)\s+(?:me\s+)?another\s+(?:trig(?:onometric)?\s+)?identity\b/i
 ];
 
 const COMPARISON_PATTERNS = [
@@ -83,7 +86,8 @@ const METHODS = Object.freeze({
   POWER_RULE: { id: 'POWER_RULE', label: 'Power rule (term-by-term)', re: /\bpower\s+rule\b/i, family: 'CALCULUS' },
   LIMIT_DEFINITION: { id: 'LIMIT_DEFINITION', label: 'Limit definition (first principles)', re: /\blimit\s+definition\b|\bfirst\s+principles\b/i, family: 'CALCULUS' },
   LOG_DIFFERENTIATION: { id: 'LOG_DIFFERENTIATION', label: 'Logarithmic differentiation', re: /\blogarithmic\s+differentiation\b/i, family: 'CALCULUS' },
-  RIEMANN_SUM: { id: 'RIEMANN_SUM', label: 'Riemann-sum / definition-of-the-integral reasoning with verification by differentiation', re: /\briemann\s+sums?\b/i, family: 'CALCULUS' }
+  RIEMANN_SUM: { id: 'RIEMANN_SUM', label: 'Riemann-sum / definition-of-the-integral reasoning with verification by differentiation', re: /\briemann\s+sums?\b/i, family: 'CALCULUS' },
+  TRIG_IDENTITY: { id: 'TRIG_IDENTITY', label: 'Trigonometric identity transformation', re: /\b(?:trig(?:onometric)?|double[-\s]angle|half[-\s]angle|pythagorean|sum[-\s]to[-\s]product|product[-\s]to[-\s]sum|angle[-\s](?:sum|difference)|reciprocal|quotient)?\s*identit(?:y|ies)\b/i, family: 'TRIGONOMETRY' }
 });
 
 // Genuinely distinct alternatives, ordered by pedagogical preference.

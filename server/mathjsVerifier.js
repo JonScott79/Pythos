@@ -485,9 +485,19 @@ const MathJSVerifier = {
   verifySymbolicEquivalence(claim) {
     const rawExpr1 = claim ? (claim.expr1 || claim.expression_1) : null;
     const rawExpr2 = claim ? (claim.expr2 || claim.expression_2) : null;
-    const variables = (claim && claim.variables) || ['x'];
+    const variables = (claim && Array.isArray(claim.variables) && claim.variables.length > 0)
+      ? claim.variables
+      : (claim && claim.variable ? [claim.variable] : ['x']);
     if (!rawExpr1 || !rawExpr2) {
       return { verified: false, engine: 'mathjs', status: 'UNKNOWN', reason: 'Missing expressions for equivalence check' };
+    }
+    if (claim && (claim.forceSympy || (typeof claim.condition === 'string' && claim.condition.trim().length > 0))) {
+      return {
+        verified: false,
+        engine: 'mathjs',
+        status: 'UNKNOWN',
+        reason: 'Conditional or SymPy-forced equivalence deferred to CAS/SymPy'
+      };
     }
 
     const expr1Str = String(rawExpr1).trim();
@@ -496,7 +506,7 @@ const MathJSVerifier = {
     // Reject ambiguous inline division binding (e.g. 1/2x, a/bc, x/2y) instead of guessing
     const hasAmbiguousDiv = (s) => {
       if (s.includes('\\frac') || s.includes('\\dfrac') || s.includes('\\tfrac')) return false;
-      const cleaned = s.replace(/\\?(?:arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|sec|csc|cot|asin|acos|atan|log10|log2|log|ln|exp|sqrt|cbrt|abs|pi)\b/gi, 'F');
+      const cleaned = s.replace(/\\?(?:arcsinh|arccosh|arctanh|asinh|acosh|atanh|arcsin|arccos|arctan|arcsec|arccsc|arccot|sinh|cosh|tanh|sech|csch|coth|sin|cos|tan|sec|csc|cot|asin|acos|atan|asec|acsc|acot|log10|log2|log|ln|exp|sqrt|cbrt|abs|pi|theta|alpha|beta|gamma|delta|phi|varphi|varepsilon|epsilon|omega)\b/gi, 'F');
       return /(?<![a-zA-Z0-9_])[a-zA-Z0-9.]+\s*\/\s*(?:\d+(?:\.\d+)?[a-zA-Z]|[a-zA-Z]{2,})\b/.test(cleaned);
     };
     if (hasAmbiguousDiv(expr1Str) || hasAmbiguousDiv(expr2Str)) {
@@ -525,7 +535,7 @@ const MathJSVerifier = {
     };
     const hasDomainSensitiveExpr = (s) =>
       hasVariableLetter(s) && (
-        /(?:\\?(?:sqrt|cbrt|nthRoot|log10|log2|log|ln|asin|acos|acosh|atanh|arcsin|arccos|tan|sec|csc|cot))\b/i.test(s) ||
+        /(?:\\?(?:sqrt|cbrt|nthRoot|log10|log2|log|ln|asin|acos|atan|asec|acsc|acot|acosh|asinh|atanh|arcsin|arccos|arctan|arcsec|arccsc|arccot|sinh|cosh|tanh|tan|sec|csc|cot|abs|Sum))\b/i.test(s) ||
         /\^\s*(?:-\s*[\d({]|[({]\s*-|\(?\{?\s*\d+\s*\/\s*\d+|\(?\{?\s*\d*\.\d+)/.test(s)
       );
     if (

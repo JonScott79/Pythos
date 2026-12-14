@@ -231,6 +231,11 @@ function extractVerifiedGroundTruth({
         kind: op,
         domain: specTask?.domain || specRes.domain || 'math',
         expression: specTask?.expression || specTask?.equation || activeProblemState?.active?.originalEquation || specRes.expression || userPrompt,
+        lhs: specTask?.lhs || specRes.lhs || null,
+        rhs: specTask?.rhs || specRes.rhs || null,
+        isIdentityValid: typeof specRes.isIdentityValid === 'boolean' ? specRes.isIdentityValid : null,
+        counterexample: specRes.counterexample || null,
+        details: specRes.details || '',
         variable: specTask?.variable || specRes.variable || 'x',
         order: specTask?.order || specRes.order || 1,
         target: specTask?.target ?? specRes.target ?? null,
@@ -724,6 +729,47 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
       const intSym = primary.isDefinite ? `\\int_{${primary.lowerLimit}}^{${primary.upperLimit}}` : '\\int';
       const suffix = primary.isDefinite ? '' : (String(primary.exactLatex).includes('+ C') ? '' : ' + C');
       lines.push(`$$${intSym} ${toCleanMathDisplay(expr)}\\, d${v} = ${primary.exactLatex}${suffix}$$`);
+    } else if (op === 'IDENTITY_VERIFICATION' && primary.lhs && primary.rhs) {
+      lines.pop();
+      lines.pop();
+      const cleanLhs = toCleanMathDisplay(primary.lhs);
+      const cleanRhs = toCleanMathDisplay(primary.rhs);
+      if (primary.isIdentityValid === true) {
+        lines.push("Here is the verified trigonometric identity result:");
+        lines.push('');
+        const restrList = Array.isArray(primary.domainRestrictions) ? primary.domainRestrictions : [];
+        if (restrList.length > 0) {
+          const restrLatex = restrList.map(r => `$${String(r).replace(/!=/g, '\\neq').replace(/n ∈ Z/g, 'n \\in \\mathbb{Z}')}$`).join(', ');
+          lines.push(`- **Domain restrictions (excluded poles):** ${restrLatex}`);
+        }
+        lines.push(`- **Exact symbolic equivalence:** Rewriting both sides in terms of $\\sin$ and $\\cos$ shows that the difference simplifies identically to $0$ wherever both sides are defined:`);
+        lines.push('');
+        if (restrList.length > 0) {
+          const primaryCond = restrList.filter(r => !/n\s*∈\s*Z/.test(String(r))).slice(0, 3).map(r => String(r).replace(/!=/g, '\\neq')).join(',\\; ');
+          lines.push(`$$${cleanLhs} = ${cleanRhs}${primaryCond ? `,\\quad \\text{for } ${primaryCond}` : ''}$$`);
+        } else {
+          lines.push(`$$${cleanLhs} = ${cleanRhs}$$`);
+        }
+        lines.push('');
+        lines.push(`$$\\boxed{${cleanLhs} = ${cleanRhs}}$$`);
+      } else {
+        lines.push("This statement is **not an identity**.");
+        lines.push('');
+        lines.push(`- **Claimed relation:** $${cleanLhs} \\neq ${cleanRhs}$ in general.`);
+        const ce = primary.counterexample;
+        if (ce && ce.point_latex) {
+          lines.push(`- **Exact counterexample:** Substituting $${ce.variable || v} = ${ce.point_latex}$ gives $\\text{LHS} = ${ce.lhs_latex}$ while $\\text{RHS} = ${ce.rhs_latex}$, so $${ce.lhs_latex} \\neq ${ce.rhs_latex}$.`);
+        } else if (primary.details) {
+          lines.push(`- **Refutation:** ${primary.details}`);
+        }
+        lines.push('');
+        lines.push(`$$\\boxed{\\text{Not an identity}}$$`);
+      }
+      return {
+        content: lines.join('\n'),
+        source: 'SPECIALIST_CAS_RECOVERY',
+        title: primary.isIdentityValid === true ? 'Verified Identity Result' : 'Verified Identity Refutation'
+      };
     } else if (op === 'EXPRESSION_SIMPLIFICATION' && expr) {
       lines.push(`$$${toCleanMathDisplay(expr)} = ${primary.exactLatex}$$`);
       if (primary.domainRestrictions && primary.domainRestrictions.length > 0) {
@@ -760,14 +806,20 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
           lines.push(`- **Original domain restrictions (must be fixed before simplifying):** ${domParts.join(' — requiring ')}`);
         }
         if (tCls.requiresCritique || tCls.primaryTask === 'IDENTIFY_ERRORS' || origRestr.some(r => r.includes('!='))) {
-          lines.push(`- **Why factor cancellation cannot restore excluded points:** Factoring or canceling a common factor (such as $(${v} - 2)$) is algebraically valid only where the factor is nonzero. At any point where the original denominator is $0$, the original expression involves division by zero and remains permanently undefined.`);
+          const factorHint = origRestr.find(r => r.includes('!='));
+          const factorNote = factorHint ? ` (such as $${String(factorHint).replace(/!=/g, '\\neq')}$)` : '';
+          lines.push(`- **Why factor cancellation cannot restore excluded points:** Factoring or canceling a common factor${factorNote} is algebraically valid only where the factor is nonzero. At any point where the original denominator is $0$, the original expression involves division by zero and remains permanently undefined.`);
         }
         if (tCls.requiresCritique || tCls.primaryTask === 'IDENTIFY_ERRORS') {
           lines.push(`- **Non-reversible step check (squaring):** Squaring both sides of an equation ($A = B \\implies A^2 = B^2$) is not an equivalence transformation; it also introduces extraneous solutions satisfying $A = -B$ unless verified directly in the unsimplified original equation.`);
         }
         if (hasExcl) {
           for (const c of primary.excludedCandidates) {
-            const cDisp = c.latex ? `$${v} = ${c.latex}$` : `$${v} = ${toCleanMathDisplay(c.value)}$`;
+            const rawValStr = String(c.value || '');
+            const alreadyAssigned = rawValStr.includes('=');
+            const cDisp = c.latex
+              ? (alreadyAssigned ? `$${c.latex}$` : `$${v} = ${c.latex}$`)
+              : (alreadyAssigned ? `$${toCleanMathDisplay(rawValStr)}$` : `$${v} = ${toCleanMathDisplay(rawValStr)}$`);
             let cleanReason = String(c.reason || '').replace(/!=/g, '\\neq').replace(/<=/g, '\\le').replace(/>=/g, '\\ge');
             cleanReason = cleanReason.replace(/substitution yields\s+(.+?)(\)?)$/i, (_, exprPair, closeP) => `substitution yields $${toCleanMathDisplay(exprPair.trim())}$${closeP || ''}`);
             lines.push(`- **Rejected candidate ${cDisp}:** ${cleanReason}.`);

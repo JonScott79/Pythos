@@ -799,34 +799,118 @@ function classifyProblem(userText) {
   // -------------------------------------------------------------
   // 10. Trigonometry vs. Euclidean Geometry (Strict Disambiguation)
   // -------------------------------------------------------------
-  // CRITICAL: "Pythagorean trigonometric identities" / "Pythagorean identities" / "trig identities"
-  // or referential identity requests ("show me all the identities", "what about tangent?")
-  // MUST classify as TRIGONOMETRY (never GEOMETRY), whereas "Explain the Pythagorean theorem"
-  // or "What is a 3-4-5 triangle?" MUST classify as GEOMETRY.
+  // CRITICAL: Distinguish trig equations ("Solve Cos(2x) = cos(x) + 1"),
+  // trig identity proofs ("Prove (1 - cos(2x))/sin(2x) = tan(x)"),
+  // trig identity conceptual/reference queries ("Pythagorean identities", "what about tangent?"),
+  // trig simplifications ("Simplify sin^2(x)/(1 - cos(x))"), and right-triangle Euclidean geometry.
+  const hasTrigRatioKeywords = /\b(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sine|cosine|tangent|secant|cosecant|cotangent|sohcahtoa)\b/i.test(text);
+  const textNoAltMethod = text
+    .replace(/\(Alternative method request:[\s\S]*?\)/gi, ' ')
+    .replace(/\(Topic context:[\s\S]*?\)/gi, ' ')
+    .trim();
+  const hasTrigEquationEquals = hasTrigRatioKeywords && /(?<![<>!=])=(?!=)/.test(textNoAltMethod);
+
+  const isTrigIdentityProofQuery =
+    hasTrigEquationEquals &&
+    !/\bsolve\b/i.test(textNoAltMethod) &&
+    (
+      /\b(?:prove|verify|show\s+that|establish|demonstrate|prove\s+or\s+disprove|is\s+the\s+following\s+an?\s+identity)\b/i.test(textNoAltMethod) ||
+      /\b(?:an?\s+)?(?:trig(?:onometric)?\s+)?identity\b/i.test(textNoAltMethod)
+    );
+
+  if (isTrigIdentityProofQuery) {
+    return {
+      problemDomain: DOMAINS.TRIGONOMETRY,
+      problemSubtype: 'TRIGONOMETRIC_IDENTITY_PROOF',
+      confidence: 'high',
+      knownQuantities: knowns,
+      unknownQuantities: unknowns.length > 0 ? unknowns : ['identity_verification'],
+      assumptions: ['Trigonometric identity verification on natural domain (excluding division-by-zero poles where denominators vanish)'],
+      constraints,
+      requiredMethod: 'Step-by-step trigonometric identity transformation preserving all natural domain restrictions, or exact counterexample if the identity is false',
+      specializedProtocol: PROTOCOLS.TRIGONOMETRY,
+      deterministicWorkAvailable: true,
+      canShortCircuit: false
+    };
+  }
+
   const isExplicitTrigIdentityQuery =
-    /\b(?:(?:pythagorean\s+)?(?:trigonometric|trig)\s+identit(?:y|ies)|pythagorean\s+identit(?:y|ies)|tangent\s+identit(?:y|ies)|cotangent\s+identit(?:y|ies)|secant\s+identit(?:y|ies)|cosecant\s+identit(?:y|ies)|quotient\s+identit(?:y|ies)|reciprocal\s+identit(?:y|ies)|double[-\s]angle\s+identit(?:y|ies)|half[-\s]angle\s+identit(?:y|ies)|cofunction\s+identit(?:y|ies))\b/i.test(text) ||
-    (/\bidentit(?:y|ies)\b/i.test(text) && /\b(?:sin|cos|tan|sec|csc|cot|sine|cosine|tangent|secant|cosecant|cotangent|trig|trigonometric|angle)\b/i.test(text)) ||
-    /^(?:and\s+)?what\s+about\s+(?:for\s+)?(?:the\s+)?(?:tangent|cotangent|secant|cosecant|sine|cosine|tan|cot|sec|csc|sin|cos)\b[?!.]*$/i.test(text.trim());
+    !/\bsolve\b/i.test(textNoAltMethod) &&
+    (
+      /\(Topic context:\s*Pythagorean trigonometric identit/i.test(text) ||
+      /\b(?:(?:pythagorean\s+)?(?:trigonometric|trig)\s+identit(?:y|ies)|pythagorean\s+identit(?:y|ies)|tangent\s+identit(?:y|ies)|cotangent\s+identit(?:y|ies)|secant\s+identit(?:y|ies)|cosecant\s+identit(?:y|ies)|quotient\s+identit(?:y|ies)|reciprocal\s+identit(?:y|ies)|double[-\s]angle\s+identit(?:y|ies)|half[-\s]angle\s+identit(?:y|ies)|cofunction\s+identit(?:y|ies))\b/i.test(textNoAltMethod) ||
+      (/\bidentit(?:y|ies)\b/i.test(textNoAltMethod) && /\b(?:sin|cos|tan|sec|csc|cot|sine|cosine|tangent|secant|cosecant|cotangent|trig|trigonometric|angle)\b/i.test(textNoAltMethod)) ||
+      /^(?:and\s+)?what\s+about\s+(?:for\s+)?(?:the\s+)?(?:tangent|cotangent|secant|cosecant|sine|cosine|tan|cot|sec|csc|sin|cos)\b[?!.]*$/i.test(textNoAltMethod.trim())
+    );
 
   if (isExplicitTrigIdentityQuery) {
+    const isSpecificNonPythagoreanFamily = /\b(?:double[-\s]angle|half[-\s]angle|sum[-\s]to[-\s]product|product[-\s]to[-\s]sum|angle[-\s](?:sum|difference)|cofunction|reciprocal|quotient)\b/i.test(textNoAltMethod) && !/\bpythagorean\b/i.test(textNoAltMethod);
     return {
       problemDomain: DOMAINS.TRIGONOMETRY,
       problemSubtype: 'TRIGONOMETRIC_IDENTITIES',
       confidence: 'high',
       knownQuantities: knowns,
       unknownQuantities: unknowns.length > 0 ? unknowns : ['trigonometric_identities'],
-      assumptions: ['Fundamental Pythagorean trigonometric identities on their natural domains: sin^2(x) + cos^2(x) = 1, 1 + tan^2(x) = sec^2(x), 1 + cot^2(x) = csc^2(x)'],
+      assumptions: isSpecificNonPythagoreanFamily
+        ? ['Trigonometric identities evaluated on their natural domains (excluding division-by-zero poles)']
+        : ['Fundamental Pythagorean trigonometric identities on their natural domains: sin^2(x) + cos^2(x) = 1, 1 + tan^2(x) = sec^2(x), 1 + cot^2(x) = csc^2(x)'],
       constraints,
-      requiredMethod: 'Trigonometric identities and algebraic derivation from sin^2(x) + cos^2(x) = 1',
+      requiredMethod: isSpecificNonPythagoreanFamily
+        ? 'Exact trigonometric identities and algebraic derivation preserving domain restrictions'
+        : 'Trigonometric identities and algebraic derivation from sin^2(x) + cos^2(x) = 1',
       specializedProtocol: PROTOCOLS.TRIGONOMETRY,
       deterministicWorkAvailable: false,
       canShortCircuit: false
     };
   }
 
+  const isTrigEquationQuery =
+    hasTrigEquationEquals &&
+    (
+      /\bsolve\b/i.test(textNoAltMethod) ||
+      /\b(?:find\s+(?:all\s+)?(?:the\s+)?(?:real\s+)?(?:solutions?|roots?|values?\s+of)|for\s+(?:0|[-+]?\d).*?(?:<=|<|≤).*?(?:2\s*\\?pi|360)|on\s+[\[\(]\s*0\s*,)/i.test(textNoAltMethod) ||
+      !/\b(?:explain|what\s+is|define|list|show\s+me\s+all)\b/i.test(textNoAltMethod)
+    );
+
+  if (isTrigEquationQuery) {
+    return {
+      problemDomain: DOMAINS.TRIGONOMETRY,
+      problemSubtype: 'TRIGONOMETRIC_EQUATION',
+      confidence: 'high',
+      knownQuantities: knowns,
+      unknownQuantities: unknowns.length > 0 ? unknowns : ['solution_set'],
+      assumptions: ['Trigonometric functions evaluated in radians unless degrees are explicitly specified'],
+      constraints,
+      requiredMethod: 'Trigonometric identities, algebraic substitution/factoring, and exact general or interval solution sets',
+      specializedProtocol: PROTOCOLS.TRIGONOMETRY,
+      deterministicWorkAvailable: true,
+      canShortCircuit: false
+    };
+  }
+
+  const isTrigSimplificationQuery =
+    hasTrigRatioKeywords &&
+    !hasTrigEquationEquals &&
+    /\b(?:simplify|rewrite|express\s+in\s+terms\s+of|expand|factor)\b/i.test(textNoAltMethod);
+
+  if (isTrigSimplificationQuery) {
+    return {
+      problemDomain: DOMAINS.TRIGONOMETRY,
+      problemSubtype: 'TRIGONOMETRIC_SIMPLIFICATION',
+      confidence: 'high',
+      knownQuantities: knowns,
+      unknownQuantities: unknowns.length > 0 ? unknowns : ['simplified_expression'],
+      assumptions: ['Trigonometric simplification preserving original domain restrictions'],
+      constraints,
+      requiredMethod: 'Trigonometric identity simplification with explicit domain-restriction tracking',
+      specializedProtocol: PROTOCOLS.TRIGONOMETRY,
+      deterministicWorkAvailable: true,
+      canShortCircuit: false
+    };
+  }
+
   // Euclidean & Right-Triangle Geometry (e.g. "What is a 3-4-5 triangle?", "Explain the Pythagorean theorem",
   // "Find the hypotenuse of a right triangle with legs 3 and 4")
-  const hasTrigRatioKeywords = /\b(?:sin|cos|tan|sec|csc|cot|sine|cosine|tangent|secant|cosecant|cotangent|sohcahtoa)\b/i.test(text);
   const isGeometricPythagoreanTheorem =
     /\bpythagorean\s+theorem\b/i.test(text) && !/\b(?:identit(?:y|ies)|trigonometric|trig)\b/i.test(text);
   const isNumericTripleTriangle =
@@ -863,15 +947,24 @@ function classifyProblem(userText) {
 
   if (isTrigProblem) {
     const isAngleStandardPos = lower.includes('standard position') || lower.includes('quadrant') || lower.includes('terminal side');
+    const isArcLengthProblem = /\b(?:arc\s*length|arc|sector|central\s+angle|intercepts|radius|circle)\b/i.test(text);
     return {
       problemDomain: DOMAINS.TRIGONOMETRY,
       problemSubtype: isAngleStandardPos ? 'ANGLE_STANDARD_POSITION' : 'TRIGONOMETRIC_RELATIONS',
       confidence: 'high',
       knownQuantities: knowns,
       unknownQuantities: unknowns,
-      assumptions: isAngleStandardPos ? ['Angle in standard position with initial side along positive x-axis'] : ['Euclidean plane geometry & trigonometry ($s = r\\theta$, with $\\theta$ in radians)'],
+      assumptions: isAngleStandardPos
+        ? ['Angle in standard position with initial side along positive x-axis']
+        : (isArcLengthProblem
+          ? ['Euclidean plane geometry & circular trigonometry ($s = r\\theta$, with $\\theta$ in radians)']
+          : ['Trigonometric functions evaluated in radians unless degrees are explicitly specified']),
       constraints,
-      requiredMethod: isAngleStandardPos ? 'Coterminal angle reduction and quadrant determination' : 'Trigonometric identities and angle relationships ($s = r\\theta$)',
+      requiredMethod: isAngleStandardPos
+        ? 'Coterminal angle reduction and quadrant determination'
+        : (isArcLengthProblem
+          ? 'Circular arc-length and angle relationships ($s = r\\theta$)'
+          : 'Trigonometric identities and exact angle evaluations'),
       specializedProtocol: PROTOCOLS.TRIGONOMETRY,
       deterministicWorkAvailable: true,
       canShortCircuit: false

@@ -321,6 +321,8 @@ function constructSafeVerifiedResponse({
         !specialistEval.result.isDomainViolation &&
         (
           specialistEval.task?.operation === 'ROOT_SOLVING' ||
+          specialistEval.task?.operation === 'IDENTITY_VERIFICATION' ||
+          specialistEval.task?.operation === 'EXPRESSION_SIMPLIFICATION' ||
           effectiveTaskCls?.requiresCritique ||
           effectiveTaskCls?.requiresExplanation
         )

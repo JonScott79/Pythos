@@ -507,16 +507,16 @@ function extractSpecialistTask(userText) {
     };
   }
 
-  // 8. Polynomial & Trig-Polynomial Root Solving (degree >= 2 or trig substitution equations)
-  const rootTask = extractRootSolvingTask(clean);
-  if (rootTask) {
-    return rootTask;
-  }
-
-  // 8b. Trigonometric & Algebraic Identity Proof Pre-flight (Prove/Verify LHS = RHS)
+  // 8a. Trigonometric & Algebraic Identity Proof Pre-flight (MUST run before ROOT_SOLVING so "Prove ..." is never hijacked!)
   const idTask = extractIdentityVerificationTask(rawClean);
   if (idTask) {
     return idTask;
+  }
+
+  // 8b. Polynomial & Trig-Polynomial Root Solving (degree >= 2 or trig substitution equations)
+  const rootTask = extractRootSolvingTask(clean);
+  if (rootTask) {
+    return rootTask;
   }
 
   // 9. Symbolic Expression Simplification (Trigonometric, Radical, Rational expressions & Alternative Method turns)
@@ -529,13 +529,17 @@ function extractSpecialistTask(userText) {
 }
 
 function extractIdentityVerificationTask(rawText) {
-  if (!rawText || typeof rawText !== 'string' || !rawText.includes('=')) return null;
-  if (!/\b(?:prove|verify|show(?:\s+that)?|establish|demonstrate|identity|identities)\b/i.test(rawText)) return null;
-  if (/[<>≤≥]/.test(rawText) || /\b(?:solve|roots?|solutions?|zeros?|derivative|differentiate|integrate|integral|limit|counterexample|always\s+(?:true|mean|imply))\b/i.test(rawText)) {
+  if (!rawText || typeof rawText !== 'string' || !/(?<![<>!])=(?!=)/.test(rawText)) return null;
+  const hasIdentityVerb = /\b(?:prove(?:\s+or\s+disprove)?|verify|show(?:\s+that)?|establish|demonstrate|identity|identities)\b/i.test(rawText) ||
+    /\bis\b[\s\S]*?=[\s\S]*?\b(?:an?\s+)?(?:trigonometric\s+|trig\s+)?identity\b/i.test(rawText);
+  if (!hasIdentityVerb) return null;
+  if (/[<>≤≥]/.test(rawText) || /\b(?:solve|roots?|solutions?|zeros?|derivative|differentiate|integrate|integral|limit|always\s+(?:true|mean|imply))\b/i.test(rawText)) {
     return null;
   }
   const normalizedInput = normalizeUnicodeSuperscriptsForSolver(rawText)
-    .replace(/^(?:please\s+)?(?:can\s+you\s+)?(?:prove|verify|show|establish|demonstrate)(?:\s+(?:that|the\s+(?:trigonometric\s+|trig\s+)?identity))?\s*[:\-]?\s*/i, '')
+    .replace(/^(?:please\s+)?(?:can\s+you\s+)?(?:prove\s+or\s+(?:disprove|give\s+a\s+counterexample(?:\s+for)?)|prove|verify|show|establish|demonstrate)(?:\s+(?:that|whether|the\s+following|the|this))?(?:\s+(?:trigonometric|trig|algebraic))?(?:\s+identity)?\s*[:\-]?\s*/i, '')
+    .replace(/^\s*is\s+/i, '')
+    .replace(/\s+(?:an?\s+(?:trigonometric\s+|trig\s+)?identity)\s*\??\s*$/i, '')
     .replace(/,?\s*\b(?:for\s+all\s+real|where|when|assuming|step\s+by\s+step)\b[\s\S]*$/i, '')
     .trim();
   const unwrapped = normalizedInput
@@ -546,14 +550,14 @@ function extractIdentityVerificationTask(rawText) {
     .replace(/\$([^$]+)\$/g, '$1')
     .replace(/[.,;?!]+$/g, '')
     .trim();
-  const eqParts = unwrapped.split('=');
+  const eqParts = unwrapped.split(/(?<![<>!])=(?!=)/);
   if (eqParts.length !== 2) return null;
   try {
     const { toCanonicalMath, extractCanonicalVariables } = require('./mathCanonical');
     const lhs = toCanonicalMath(eqParts[0].trim());
     const rhs = toCanonicalMath(eqParts[1].trim());
     if (!lhs || !rhs || /[\\{}]/.test(lhs) || /[\\{}]/.test(rhs)) return null;
-    const hasTrig = /\b(?:sin|cos|tan|csc|sec|cot)\s*\(/i.test(`${lhs} ${rhs}`);
+    const hasTrig = /\b(?:sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh)\s*\(/i.test(`${lhs} ${rhs}`);
     if (!hasTrig) return null;
     const vars = extractCanonicalVariables(`${lhs} + ${rhs}`);
     return {
@@ -627,19 +631,24 @@ function normalizeEquationForRootSolver(rawEq) {
     s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
     s = s.replace(/\\?log_\s*\{?(\d+(?:\.\d+)?)\}?\s*\(([^()]+)\)/g, '(log($2)/log($1))');
   }
-  // Normalize implicit digit-function multiplication: 2sin^2X -> 2*sin^2X, 4sinX -> 4*sinX
-  s = s.replace(/(?<![a-zA-Z_.])(\d+(?:\.\d+)?)\s*(?=\\?(?:sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|sqrt|abs)\b|\\?(?:sin|cos|tan|csc|sec|cot)(?:\s*\^|[a-zA-Z]|2x))/g, '$1*');
-  // Replace \sin^2 x, sin^2 x, \sin^{2}(x), 2sin^2X -> (sin(x))^2
-  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*(?:\(([^()]+)\)|([a-zA-Z])(?![a-zA-Z(]))/g, (_, fn, p, g1, g2) => `(${fn}(${g1 || g2}))^${p}`);
-  // Replace spaceless LaTeX/ASCII trig/log functions (\ln5 -> ln(5), \sin2x -> sin(2x), sinX -> sin(X))
-  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/g, '$1($2)');
-  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot)(?!h(?![A-Z0-9]))([a-zA-Z])(?![a-zA-Z(])/g, '$1($2)');
+  // Normalize implicit digit-function multiplication and lowercase all standard function names case-insensitively
+  s = s.replace(/(?<![a-zA-Z_.])(\d+(?:\.\d+)?)\s*(?=\\?(?:sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|sqrt|abs)\b|\\?(?:sin|cos|tan|csc|sec|cot)(?:\s*\^|[a-zA-Z]|2x))/gi, '$1*');
+  s = s.replace(/(?<![a-zA-Z])\\?(arcsinh|arccosh|arctanh|asinh|acosh|atanh|arcsin|arccos|arctan|arcsec|arccsc|arccot|asin|acos|atan|asec|acsc|acot|sinh|cosh|tanh|sech|csch|coth|sin|cos|tan|csc|sec|cot|log10|log2|log|ln|exp|sqrt|cbrt|abs)\b/gi, (_, fn) => {
+    const low = fn.toLowerCase();
+    return low === 'ln' ? 'log' : low;
+  });
+  // Replace \sin^2 x, sin^2 x, \sin^{2}(x), 2sin^2X, Cos^2(x) -> (sin(x))^2, (cos(x))^2
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot)\s*\^\s*\{?\s*(\d+)\s*\}?\s*(?:\(([^()]+)\)|([a-zA-Z])(?![a-zA-Z(]))/gi, (_, fn, p, g1, g2) => `(${fn.toLowerCase()}(${g1 || g2}))^${p}`);
+  // Replace spaceless LaTeX/ASCII trig/log functions (\ln5 -> log(5), \sin2x -> sin(2x), sinX -> sin(X))
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot|log|ln)\s*(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?)(?!\s*\()/gi, (_, fn, arg) => `${fn.toLowerCase() === 'ln' ? 'log' : fn.toLowerCase()}(${arg})`);
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot)(?!h(?![A-Z0-9]))([a-zA-Z])(?![a-zA-Z(])/gi, (_, fn, arg) => `${fn.toLowerCase()}(${arg})`);
   // Replace \sin x, \csc x, sin x, \ln x, \ln 5 -> fn(arg)
-  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot|log|ln)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?!\s*\()/g, '$1($2)');
-  s = s.replace(/\\(sin|cos|tan|csc|sec|cot|log|ln)\b/g, '$1');
-  s = s.replace(/\bln\b/g, 'log');
+  s = s.replace(/(?<![a-zA-Z])\\?(sin|cos|tan|csc|sec|cot|log|ln)\s+(\d+(?:\.\d+)?(?:\s*[a-zA-Z])?|[a-zA-Z])\b(?!\s*\()/gi, (_, fn, arg) => `${fn.toLowerCase() === 'ln' ? 'log' : fn.toLowerCase()}(${arg})`);
+  s = s.replace(/\\(sin|cos|tan|csc|sec|cot|log|ln)\b/gi, (_, fn) => (fn.toLowerCase() === 'ln' ? 'log' : fn.toLowerCase()));
+  s = s.replace(/\bln\b/gi, 'log');
   s = s.replace(/\)\s*([a-zA-Z])/g, ')*$1');
   s = s.replace(/\\pi\b|π/g, 'pi');
+  s = s.replace(/\\theta\b|θ/g, 'theta');
   // Clean braces around exponents ^{3} -> ^3
   s = s.replace(/\^\{\s*([^}]+)\s*\}/g, '^($1)');
   s = s.replace(/[.,;?!]+$/, '').trim();
@@ -695,13 +704,27 @@ function extractRootSolvingTask(cleanText) {
     .replace(/\bSubject\s+to\s*:?[\s\S]*$/i, '')
     .replace(/\bAdditional\s+requirements?\s*:?[\s\S]*$/i, '')
     .trim();
-  const scanText = inputWithoutPiecewise.includes('=') ? inputWithoutPiecewise : preProposedInput;
+  let scanText = inputWithoutPiecewise.includes('=') ? inputWithoutPiecewise : preProposedInput;
+  // Extract inequality-form bounded interval (e.g. "0 <= x < 2pi", "0 \le x < 360°") BEFORE the inequality guard
+  let extractedIneqInterval = null;
+  const ineqIvRe = /(?:[,;]|\b(?:for|on|in|where|with)\b)?\s*(?:\\\(|\\\[|\$)?\s*([-+]?(?:\\?(?:d|t)?frac\{[^{}]+\}\{[^{}]+\}|[0-9a-zA-Z\\/*^°{}\s.\-]+?))\s*(<=|<|\\le|\\leq|≤)\s*([a-zA-Z]|\\theta|θ)\s*(<=|<|\\le|\\leq|≤)\s*([-+]?(?:\\?(?:d|t)?frac\{[^{}]+\}\{[^{}]+\}|[0-9a-zA-Z\\/*^°{}\s.\-]+?))\s*(?:\\\)|\\\]|\$)?(?=[,;.)\]]|$|\s)/i;
+  const ineqIvMatch = scanText.match(ineqIvRe);
+  if (ineqIvMatch && /(?<![<>!])=(?!=)/.test(scanText.replace(ineqIvMatch[0], ' '))) {
+    const lBr = (ineqIvMatch[2] === '<') ? '(' : '[';
+    const rBr = (ineqIvMatch[4] === '<') ? ')' : ']';
+    const loS = ineqIvMatch[1].replace(/\\pi\b|π/g, 'pi').trim();
+    const hiS = ineqIvMatch[5].replace(/\\pi\b|π/g, 'pi').trim();
+    extractedIneqInterval = `${lBr}${loS}, ${hiS}${rBr}`;
+    scanText = scanText.replace(ineqIvMatch[0], ' ').trim();
+  }
   const originalDomainProfile = extractOriginalDomainProfile(scanText);
-  // Avoid hijacking inequality, graphing prompts, implicit differentiation, logical quantifiers, physics constant assignments, complex-conjugate loci, or conceptual implication questions
+  // Avoid hijacking inequality, graphing prompts, implicit differentiation, logical quantifiers, identity proofs, physics constant assignments, complex-conjugate loci, or conceptual implication questions
   if (/[<>≤≥]/.test(scanText)) return null;
   if (/\b(?:graph|plot|sketch|draw)\b/i.test(scanText)) return null;
   if (/\b(?:dy\s*\/\s*dx|dx\s*\/\s*dt|implicit(?:ly)?\s+differenti|differential\s+equation)\b/i.test(scanText)) return null;
   if (/\b(?:is\s+the\s+statement|for\s+every\s+real|there\s+exists\s+a\s+real|counterexample|prove\s+that|is\s+.*?\s+true\??)\b/i.test(scanText)) return null;
+  if (!/\bsolve\b/i.test(scanText) && /\b(?:prove(?:\s+or\s+disprove)?|verify\s+(?:the\s+|this\s+)?(?:trigonometric\s+|trig\s+)?identity|show\s+that|establish|demonstrate|an?\s+(?:trigonometric\s+|trig\s+)?identity)\b/i.test(scanText)) return null;
+  if (!/\bsolve\b/i.test(scanText) && /^\s*(?:please\s+)?(?:prove|verify|establish|show)\b/i.test(scanText)) return null;
   if (/\\(?:overline|bar)\b/.test(scanText)) return null;
   if (/^\s*if\b[\s\S]*\b(?:does\s+(?:that|it|this)\s+(?:always\s+)?mean|is\s+it\s+(?:always\s+)?true|must\s+(?:it|that)|always\s+imply)\b/i.test(scanText) && !/\bsolve\s+for\b/i.test(scanText)) {
     return null;
@@ -723,7 +746,10 @@ function extractRootSolvingTask(cleanText) {
       if (!ln.includes('=')) continue;
       if (/^\s*[fgh]\s*\(\s*[a-zA-Z]\s*\)\s*=/.test(ln)) continue;
       const nonLatexLn = ln.replace(/\\[a-zA-Z]+/g, ' ');
-      if (/\b(?:solve|verify|show|every|step|complete|solution|determine|whether|identify|original|equation)\b/i.test(nonLatexLn)) continue;
+      const lnProseWords = (nonLatexLn.match(/\b[a-zA-Z]{2,}\b/g) || []).filter(
+        w => !/^(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|sqrt|cbrt|abs|ln|log|exp|pi|theta|alpha|beta|phi)$/i.test(w)
+      );
+      if (lnProseWords.length > 0) continue;
       if (/^[0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+=[0-9a-zA-Z\\()|{}^{}+\-*/.√∛\s]+$/.test(ln)) {
         eqCandidate = ln;
         break;
@@ -736,7 +762,7 @@ function extractRootSolvingTask(cleanText) {
       .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
       .replace(/\s+\b(?:on|in|for|where)\b\s+(?:the\s+(?:interval|domain)\s+)?(?:[\[({\\0-9a-zA-Z]|real\b)[^\n]*$/i, '')
       .trim();
-    const colonSplit = strippedDelims.match(/(?:solve(?:\s+for\s+[a-zA-Z])?|roots?\s+of|zeros?\s+of|equation)\s*[:\-]?\s*([^\n.;?!]+=[^\n.;?!]+)/i);
+    const colonSplit = strippedDelims.match(/(?:solve(?:\s+(?:the\s+)?(?:trigonometric|trig|algebraic|following))?(?:\s+equation)?(?:\s+for\s+[a-zA-Z\\]+)?|find\s+(?:all\s+)?(?:real\s+|exact\s+)?(?:solutions?|roots?|zeros?)\s+(?:of|to|for)|roots?\s+of|zeros?\s+of|equation)\s*[:\-]?\s*([^\n.;?!]+=[^\n.;?!]+)/i);
     if (colonSplit && !/\b(?:complete\s+solution|every\s+step|original\s+equation)\b/i.test(colonSplit[1])) {
       eqCandidate = colonSplit[1].trim();
     } else {
@@ -746,6 +772,12 @@ function extractRootSolvingTask(cleanText) {
   }
 
   if (!eqCandidate || !eqCandidate.includes('=')) return null;
+  // Strip any leftover leading verb accidentally attached to eqCandidate and reject stray prose words
+  eqCandidate = eqCandidate.replace(/^\s*(?:please\s+)?(?:solve|find|evaluate|calculate)\s+(?:(?:the\s+)?(?:trigonometric|trig|algebraic)?\s*equation\s+)?/i, '').trim();
+  const nonMathProseWords = (eqCandidate.replace(/\\[a-zA-Z]+/g, ' ').match(/\b[a-zA-Z]{2,}\b/g) || []).filter(
+    w => !/^(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|sqrt|cbrt|abs|ln|log|exp|pi|theta|alpha|beta|phi)$/i.test(w)
+  );
+  if (nonMathProseWords.length > 0) return null;
   // Skip physics/unit constant assignments like "g = 9.8 \text{ m/s}^2" or "v_0 = 30 m/s"
   if (/\\(?:text|mathrm)\s*\{[^}]*(?:m\/s|cm|km|kg|N|J|W|Hz|Pa|rad|deg|sec|s\b)/i.test(eqCandidate)) return null;
   if (/^\s*[a-zA-Z](?:_\{?[0-9a-zA-Z]+\}?)?\s*=\s*[-+]?\d+(?:\.\d+)?(?:\s*(?:\\text\{[^}]*\}|[a-zA-Z/^\d]+))?\s*$/.test(eqCandidate)) return null;
@@ -768,7 +800,7 @@ function extractRootSolvingTask(cleanText) {
     .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
     .replace(/\$/g, ' ');
   const intMatch = unwrappedForInt.match(/(?:\bon\b|\bin\b|\\in\b|∈)\s*([(\[]\s*[^,\)\]]+\s*,\s*[^,\)\]]+\s*[)\]])/i);
-  const interval = intMatch ? intMatch[1].replace(/\\pi\b|π/g, 'pi').trim() : null;
+  const interval = intMatch ? intMatch[1].replace(/\\pi\b|π/g, 'pi').trim() : extractedIneqInterval;
 
   // Detect primary variable (strip function names first; prefer x/z/t over parameter k/a/b/c/m/n)
   const strippedFns = normalized.replace(/\b(sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|asin|acos|atan|sqrt|log|ln|exp|abs|pi)\b/gi, '');
@@ -895,6 +927,7 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
         expr1: task.lhs,
         expr2: task.rhs,
         variable: task.variable,
+        forceSympy: true,
         userPrompt: task.rawPrompt || ''
       },
       userPrompt: task.rawPrompt || ''
@@ -906,7 +939,11 @@ async function runTask(task, timeoutMs = SPECIALIST_TIMEOUT_MS) {
     return {
       status: 'VERIFIED',
       operation: 'IDENTITY_VERIFICATION',
+      lhs: task.lhs,
+      rhs: task.rhs,
+      variable: task.variable || 'x',
       isIdentityValid,
+      counterexample: vr.counterexample || null,
       domainRestrictions: Array.isArray(vr.domain_restrictions) ? vr.domain_restrictions : [],
       exactResult: isIdentityValid ? `${task.lhs} = ${task.rhs}` : 'Not an identity',
       latexResult: isIdentityValid ? `${task.lhs} = ${task.rhs}` : '\\text{Not an identity}',
@@ -1090,6 +1127,7 @@ function formatGroundTruthContext(task, result, userText = '') {
         ? `\n- Piecewise Auxiliary Function Check: At ${pw.variable} = ${pw.point}, the rational branch has a removable discontinuity (limit = ${pw.limitValue}); ${pw.definedValue !== null ? (pw.holeFilledByPiecewise ? `since f(${pw.point}) = ${pw.definedValue} matches this limit, the piecewise definition fills the removable hole (f is continuous at ${pw.point}), though the unsimplified rational formula itself is undefined at ${pw.point}.` : `f(${pw.point}) = ${pw.definedValue} differs from the limit ${pw.limitValue}.`) : ''}`
         : '';
       const isCritiqueOrExplain = Boolean(
+        task.taskClassification?.requiresCritique ||
         task.taskClassification?.isCritique ||
         ['EXPLAIN', 'CRITIQUE', 'IDENTIFY_ERRORS', 'VERIFY', 'COMPARE'].includes(task.taskClassification?.primaryTask)
       );
@@ -1179,11 +1217,13 @@ async function evaluateSpecialistAssist(userText, conversationHistory = [], opti
   const taskClassification = classifyUserTask(userText);
   let task = extractSpecialistTask(userText);
   if (!task && (
+    taskClassification.requiresCritique ||
     taskClassification.isCritique ||
     ['EXPLAIN', 'CRITIQUE', 'IDENTIFY_ERRORS', 'VERIFY', 'COMPARE'].includes(taskClassification.primaryTask) ||
-    /\b(?:rejected\s+root|other\s+(?:quadratic\s+)?root|original\s+equation|domain|cancel(?:ing)?|extraneous|final\s+answer)\b/i.test(userText || '')
+    /\b(?:rejected\s+root|other\s+(?:quadratic\s+)?root|original\s+equation|domain|cancel(?:ing)?|extraneous|final\s+answer|use\s+(?:an?\s+|the\s+)?(?:trig(?:onometric)?\s+|double[- ]angle\s+|pythagorean\s+)?identity|prove\s+it|solve\s+using|another\s+(?:method|way|identity))\b/i.test(userText || '')
   )) {
-    const activeSt = options?.activeProblemState || null;
+    const activeContainer = options?.activeProblemState || null;
+    const activeSt = activeContainer?.active || activeContainer || null;
     const candidateSeed = activeSt?.originalEquation || activeSt?.activeExpression || activeSt?.initialUserPrompt || '';
     if (candidateSeed) {
       task = extractSpecialistTask(candidateSeed);

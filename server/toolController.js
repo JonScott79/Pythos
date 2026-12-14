@@ -666,7 +666,8 @@ async function executeTool(toolName, args, sessionContext = {}) {
       case TOOL_ALLOWLIST.SOLVE_GEOMETRY: {
         const specialistAssist = require('./specialistAssist');
         const geomRes = await specialistAssist.runTask({ domain: 'geometry', ...args });
-        if (!geomRes || geomRes.status === 'FAILED') {
+        if (!geomRes || geomRes.status === 'FAILED' || geomRes.status === 'UNRESOLVED') {
+          logToolTelemetry('TOOL_FAILED', toolName, geomRes?.error || 'Specialist evaluation failed');
           return { success: false, tool: toolName, error: geomRes?.error || 'Geometry evaluation failed' };
         }
         return {
@@ -674,10 +675,18 @@ async function executeTool(toolName, args, sessionContext = {}) {
           tool: toolName,
           operation: args.operation,
           ...(args.equation || args.expression ? { expression: args.equation || args.expression } : {}),
+          ...(geomRes.lhs ? { lhs: geomRes.lhs, rhs: geomRes.rhs } : {}),
+          ...(typeof geomRes.isIdentityValid === 'boolean' ? { isIdentityValid: geomRes.isIdentityValid } : {}),
+          ...(geomRes.counterexample ? { counterexample: geomRes.counterexample } : {}),
+          ...(Array.isArray(geomRes.domainRestrictions) ? { domainRestrictions: geomRes.domainRestrictions } : {}),
+          ...(Array.isArray(geomRes.excludedCandidates) ? { excludedCandidates: geomRes.excludedCandidates } : {}),
+          ...(Array.isArray(geomRes.general_solutions) ? { general_solutions: geomRes.general_solutions } : {}),
           result: geomRes.exactResult,
           ...(geomRes.latexResult ? { latexResult: geomRes.latexResult } : {}),
           formattedResult: geomRes.formattedResult,
           derivationSteps: geomRes.derivationSteps || [],
+          details: geomRes.details || '',
+          rawSpecialistResult: geomRes,
           status: geomRes.status
         };
       }

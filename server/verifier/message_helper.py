@@ -17,9 +17,12 @@ _USER_MESSAGES = {
     "EXTRANEOUS_ROOT": "❌ One of those solutions doesn't actually satisfy the original equation.",
     "LOST_ROOT": "❌ There's a valid solution missing from that answer.",
     "NON_EQUIVALENT": "❌ Those two expressions aren't algebraically equivalent.",
+    "NON_EQUIVALENT_EQUATIONS": "❌ Those two equation steps aren't algebraically equivalent.",
     # Calculus errors
     "INCORRECT_DERIVATIVE": "❌ That derivative doesn't match what I get by differentiating the expression.",
     "INCORRECT_INTEGRAL": "❌ That antiderivative isn't correct — differentiating it doesn't give the integrand.",
+    "INCORRECT_SERIES_SUM": "❌ That series sum doesn't match the exact value of the summation.",
+    "DIVERGENT_SERIES": "❌ That series diverges rather than converging to that value.",
     "INVALID_SUBSTITUTION": "❌ The change of variables has an error in the transformed integrand.",
     "INCORRECT_INTEGRAL_VALUE": "❌ The improper integral evaluates to a different value.",
     "INVALID_CONVERGENCE_CONDITION": "❌ The convergence condition for that integral isn't right.",

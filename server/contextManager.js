@@ -672,8 +672,10 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
       /^(?:in\s+)?(?:a\s+)?triangle\s+[A-Z]{3}\b/i.test(msg.content.trim()) ||
       Boolean(buildProblemModel(msg.content))
     );
+    const hasConcreteMathTokenInMsg = /[=+\-*/^0-9\\]|\\\(|\\\[|\$[^$]+\$/.test(msg.content);
     const isExplicitNewProblem = trans.type === 'NEW_TOPIC_EXPLICIT' ||
-      /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|do|try|calculate|work\s+out)\s+([a-zA-Z0-9+\-*/^()=.\s]+)$/i.test(msg.content) ||
+      (!isMethodFollowUpRequest(msg.content) && hasConcreteMathTokenInMsg &&
+        /^(?:(?:now|can\s+you|please|let's)\s+)?(?:solve|do|try|calculate|work\s+out)\s+([a-zA-Z0-9+\-*/^()=.\s]+)$/i.test(msg.content)) ||
       isImperativeMathTask ||
       isFreshGeometryStatement ||
       /\b(?:new|next|different)\s+problem\b/i.test(msg.content);
@@ -1292,6 +1294,18 @@ function buildEffectivePrompt(messages = []) {
       const baseProblem = act ? (act.fullProblemText || act.initialUserPrompt || act.activeExpression) : null;
       if (baseProblem) {
         return `${String(baseProblem).trim()}\n\n(Alternative method request: ${latestUser})`;
+      }
+    } catch (_) {}
+  }
+
+  // 1d. Terse proof / verification follow-ups referring back to the active expression/equation (e.g. "Prove it", "Verify that")
+  if (/^(?:please\s+|can\s+you\s+|now\s+)?(?:prove|verify|show|derive)\s+(?:it|that|this)(?:\s+(?:step\s+by\s+step|algebraically|using\s+(?:an?\s+|trig(?:onometric)?\s+)?identit(?:y|ies)))?[?!.]*$/i.test(latestUser.trim())) {
+    try {
+      const priorState = extractActiveProblemState(messages.slice(0, -1));
+      const act = priorState && priorState.active;
+      const baseProblem = act ? (act.fullProblemText || act.initialUserPrompt || act.activeExpression) : null;
+      if (baseProblem) {
+        return `Prove: ${String(baseProblem).trim()}\n\n(Follow-up: ${latestUser})`;
       }
     } catch (_) {}
   }

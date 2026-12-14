@@ -808,17 +808,33 @@ class TestF22_ConditionalProbability(unittest.TestCase):
 # ============================================================
 
 class TestF23_InfiniteSeries(unittest.TestCase):
-    """Infinite series convergence claims outside improper integrals."""
+    """Infinite series convergence and exact summation verification."""
 
-    def test_infinite_series_returns_unknown(self):
-        """Infinite series claim type returns UNKNOWN."""
+    def test_infinite_series_verifies_exact_sum_and_catches_errors(self):
+        """Infinite series verifier certifies Basel sum and catches index-shift / divergence errors."""
         res = dispatch_verification({
             "domain": "calculus",
             "claim_type": "infinite_series",
             "data": {"series": "sum(1/n**2, (n, 1, oo))", "proposed_sum": "pi**2/6"}
         })
-        self.assertFalse(res["verified"])
-        self.assertEqual(res["status"], "UNKNOWN")
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["status"], "VERIFIED")
+
+        bad = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "summation",
+            "data": {"series": r"\sum_{n=1}^{\infty} \frac{\varepsilon}{2^{n+1}}", "proposed_sum": r"\varepsilon"}
+        })
+        self.assertFalse(bad["verified"])
+        self.assertEqual(bad["status"], "INCORRECT_SERIES_SUM")
+
+        div = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "summation",
+            "data": {"series": "sum(1/n, (n, 1, oo))", "proposed_sum": "1"}
+        })
+        self.assertFalse(div["verified"])
+        self.assertEqual(div["status"], "DIVERGENT_SERIES")
 
 
 # ============================================================

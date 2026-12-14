@@ -232,7 +232,7 @@ function createReport({
         {
           status: 'unreviewed',
           changed_at: timestamp,
-          changed_by: source === 'system_auto_flag' ? 'system' : 'student_submission'
+          changed_by: (resolvedSource === 'system_auto_flag' || resolvedSource === 'system_unverified_blind_spot') ? 'system' : 'student_submission'
         }
       ],
       regression_test_created: false
@@ -311,7 +311,7 @@ async function createReportAsync({
         {
           status: 'unreviewed',
           changed_at: timestamp,
-          changed_by: source === 'system_auto_flag' ? 'system' : 'student_submission'
+          changed_by: (resolvedSource === 'system_auto_flag' || resolvedSource === 'system_unverified_blind_spot') ? 'system' : 'student_submission'
         }
       ],
       regression_test_created: false
