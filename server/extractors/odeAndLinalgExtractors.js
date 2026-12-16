@@ -141,17 +141,61 @@ function extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, ex
     const matStr = extractLatexOrBracketMatrix(promptStr);
     if (matStr) {
       let proposedList = null;
+      const unwrapLatexTextCommands = (raw) => {
+        let s = String(raw || '');
+        let prev;
+        do {
+          prev = s;
+          s = s.replace(
+            /\\(?:text|mathrm|textbf|textit|textrm|textsf|texttt|mbox|hbox|operatorname|mathbf|mathit|mathsf|boldsymbol)\s*\{([^{}]*)\}/g,
+            ' $1 '
+          );
+        } while (s !== prev);
+        return s;
+      };
+
+      const stripOuterEnclosingPair = (rawStr) => {
+        const s = String(rawStr || '').trim();
+        const pairs = [['{', '}'], ['[', ']'], ['(', ')']];
+        for (const [open, close] of pairs) {
+          if (s.startsWith(open) && s.endsWith(close)) {
+            let depth = 0;
+            let wrapsWhole = true;
+            for (let i = 0; i < s.length - 1; i++) {
+              if (s[i] === open) depth++;
+              else if (s[i] === close) depth--;
+              if (depth === 0) {
+                wrapsWhole = false;
+                break;
+              }
+            }
+            if (wrapsWhole) return s.slice(1, -1).trim();
+          }
+        }
+        return s;
+      };
+
       const parseEigList = (str) => {
-        const cleaned = String(str || '')
+        let cleaned = unwrapLatexTextCommands(str)
           .replace(/\*\*|\*/g, '')
+          .replace(/\u2212/g, '-')
+          .replace(/\\(?:quad|qquad|left|right|bigl|bigr|Bigl|Bigr)\b/g, ' ')
+          .replace(/\\[,;!: ]/g, ' ')
           .replace(/\\lambda(?:_\{?\d+\}?)?\s*=\s*/gi, '')
           .replace(/\b(?:lambda|λ|L)(?:_\{?\d+\}?)?\s*=\s*/gi, '')
-          .replace(/\b(?:eigenvalues?\s*(?:are|:)?|and)\b/gi, ',')
-          .replace(/[{}()\[\]]/g, '')
+          .replace(/\b(?:eigenvalues?\s*(?:are|is|:)?|and|or)\b/gi, ',')
+          .replace(/\\\{|\\\}/g, '')
+          .trim();
+        cleaned = stripOuterEnclosingPair(cleaned)
           .replace(/[.,;]+$/, '')
           .trim();
         const items = cleaned.split(/[,;]+/)
-          .map(x => x.trim().replace(/^(?:\\lambda|lambda|λ|[a-zA-Z])(?:_\{?\d+\}?)?\s*=\s*/i, '').trim())
+          .map(x => x
+            .trim()
+            .replace(/^(?:\\lambda|lambda|λ|[a-zA-Z])(?:_\{?\d+\}?)?\s*=\s*/i, '')
+            .replace(/^[.,;:\s]+|[.,;:\s]+$/g, '')
+            .trim()
+          )
           .filter(Boolean)
           .map(x => normalizeSymbolicSide(x))
           .filter(x => x && /^[-+*/^0-9.()a-zA-Z_]+$/.test(x));
