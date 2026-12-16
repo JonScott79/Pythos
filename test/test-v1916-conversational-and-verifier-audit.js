@@ -303,6 +303,8 @@ async function runTest(name, fn) {
       ['lambda_text_and', 'The eigenvalues are $$\\boxed{\\lambda_1 = 1 \\text{ and } \\lambda_2 = 3}$$'],
       ['mathrm_and', 'The eigenvalues are $$\\boxed{1 \\mathrm{ and } 3}$$'],
       ['text_label_and', 'Result: $$\\boxed{\\text{eigenvalues: } 1 \\text{ and } 3}$$'],
+      ['boxed_prose_of_A_are', 'Result: $$\\boxed{\\text{The eigenvalues of } A \\text{ are } 1 \\text{ and } 3}$$'],
+      ['boxed_prose_are', 'Result: $$\\boxed{\\text{The eigenvalues are } 1 \\text{ and } 3}$$'],
       ['nested_text_textbf', 'Result: $$\\boxed{1 \\text{\\textbf{ and }} 3}$$'],
       ['set_braces', 'Result: $$\\boxed{\\{1, 3\\}}$$'],
       ['plain_numeric_list', 'The eigenvalues are 1, 3.'],

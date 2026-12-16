@@ -175,15 +175,26 @@ function extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, ex
         return s;
       };
 
+      const RESERVED_EIG_WORDS = new Set(['pi', 'sqrt', 'cbrt', 'sin', 'cos', 'tan', 'log', 'ln', 'exp', 'abs', 'oo']);
+      const isValidEigenvalueToken = (tok) => {
+        if (!tok || !/^[-+*/^0-9.()a-zA-Z_]+$/.test(tok)) return false;
+        // Reject English prose words (2+ letters that aren't recognized math constants/functions)
+        const multiLetterWords = tok.match(/[a-zA-Z]{2,}/g) || [];
+        if (multiLetterWords.some(w => !RESERVED_EIG_WORDS.has(w.toLowerCase()))) return false;
+        return /\d|[a-zA-Z]/.test(tok);
+      };
+
       const parseEigList = (str) => {
         let cleaned = unwrapLatexTextCommands(str)
           .replace(/\*\*|\*/g, '')
           .replace(/\u2212/g, '-')
           .replace(/\\(?:quad|qquad|left|right|bigl|bigr|Bigl|Bigr)\b/g, ' ')
           .replace(/\\[,;!: ]/g, ' ')
+          // Strip full leading prose prefix such as "The eigenvalues of A are ..." or "eigenvalues: ..."
+          .replace(/^[\s\S]*?\beigenvalues?\b[^=:\n]*?(?:\bare\b|\bis\b|:|=)\s*/i, '')
           .replace(/\\lambda(?:_\{?\d+\}?)?\s*=\s*/gi, '')
           .replace(/\b(?:lambda|λ|L)(?:_\{?\d+\}?)?\s*=\s*/gi, '')
-          .replace(/\b(?:eigenvalues?\s*(?:are|is|:)?|and|or)\b/gi, ',')
+          .replace(/\b(?:and|or)\b/gi, ',')
           .replace(/\\\{|\\\}/g, '')
           .trim();
         cleaned = stripOuterEnclosingPair(cleaned)
@@ -198,7 +209,7 @@ function extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, ex
           )
           .filter(Boolean)
           .map(x => normalizeSymbolicSide(x))
-          .filter(x => x && /^[-+*/^0-9.()a-zA-Z_]+$/.test(x));
+          .filter(isValidEigenvalueToken);
         return items.length >= 1 ? items : null;
       };
       if (lastBoxStr) proposedList = parseEigList(lastBoxStr);
