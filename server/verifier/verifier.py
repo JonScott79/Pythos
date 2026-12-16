@@ -31,10 +31,11 @@ def _safe_json_dumps(obj) -> str:
 
 from safe_sympify import validate_payload_strings, UnsafeMathExpressionError
 from arithmetic_verifier import verify_arithmetic
-from algebra_verifier import verify_algebra, verify_symbolic_equivalence, verify_equation_equivalence
+from algebra_verifier import verify_algebra, verify_symbolic_equivalence, verify_equation_equivalence, verify_counterexample_refutation, verify_inequality_solution
 from probability_verifier import verify_birthday_problem
-from physics_verifier import verify_conical_pendulum, verify_free_fall_kinematics
-from calculus_verifier import verify_derivative, verify_antiderivative, verify_change_of_variables, verify_limit, verify_summation
+from physics_verifier import verify_conical_pendulum, verify_free_fall_kinematics, verify_unit_conversion
+from calculus_verifier import verify_derivative, verify_antiderivative, verify_change_of_variables, verify_limit, verify_summation, verify_ode_solution
+from linalg_verifier import verify_linear_algebra
 from calculus_improper_verifier import verify_improper_integral
 from calculus_singularity_verifier import verify_singularity_classification
 from physics_universal_verifier import verify_dimensions, verify_conservation_law
@@ -77,6 +78,23 @@ def dispatch_verification(payload: dict) -> dict:
         elif claim_type in ("equation_equivalence", "equation_step_equivalence"):
             return verify_equation_equivalence(data)
 
+        elif claim_type in ("counterexample_refutation", "counterexample"):
+            return verify_counterexample_refutation(data)
+
+        elif claim_type in ("inequality_solution", "inequality"):
+            return verify_inequality_solution(data)
+
+        elif claim_type in ("ode_solution", "ode", "differential_equation"):
+            return verify_ode_solution(data)
+
+        elif domain in ("linear_algebra", "linalg") or claim_type in ("linear_algebra", "eigenvalues", "determinant", "dot_product", "orthogonal", "cross_product", "matrix_inverse", "matrix_multiply"):
+            if isinstance(data, dict) and "operation" not in data and claim_type and claim_type != "linear_algebra":
+                data["operation"] = claim_type
+            return verify_linear_algebra(data)
+
+        elif claim_type in ("unit_conversion", "si_conversion"):
+            return verify_unit_conversion(data)
+
         elif domain == "arithmetic" or claim_type == "arithmetic":
             return verify_arithmetic(data)
         
@@ -98,6 +116,8 @@ def dispatch_verification(payload: dict) -> dict:
                 return verify_limit(data)
             elif claim_type in ("summation", "series", "series_sum", "infinite_series", "finite_series"):
                 return verify_summation(data)
+            elif claim_type in ("ode_solution", "ode", "differential_equation"):
+                return verify_ode_solution(data)
             else:
                 return {"verified": False, "status": "UNKNOWN", "reason": f"Unsupported calculus claim_type: {claim_type}"}
         
@@ -134,6 +154,8 @@ def dispatch_verification(payload: dict) -> dict:
                 return verify_energy_vs_acceleration(data)
             elif claim_type == "unsupported_assumptions" or claim_type == "invented_conditions":
                 return verify_unsupported_assumptions(data)
+            elif claim_type in ("unit_conversion", "si_conversion"):
+                return verify_unit_conversion(data)
             else:
                 return {"verified": False, "status": "UNKNOWN", "reason": f"Unsupported physics claim_type: {claim_type}"}
         

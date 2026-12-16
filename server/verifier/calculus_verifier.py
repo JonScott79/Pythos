@@ -824,3 +824,129 @@ def verify_summation(claim: dict) -> dict:
         }
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
+
+def verify_ode_solution(claim: dict) -> dict:
+    """
+    Verifies a proposed solution y = f(x) to a 1st- or 2nd-order ODE
+    (e.g. dy/dx = 3*y, y' + 2y = 0, y'' + y = 0) and any accompanying initial conditions
+    (e.g. y(0) = 2, y'(0) = 1) by exact symbolic differentiation and substitution.
+    """
+    ode_raw = claim.get("ode")
+    sol_raw = claim.get("proposed_solution")
+    dep_var = str(claim.get("dependent_var") or "y").strip()
+    indep_var = str(claim.get("independent_var") or "x").strip()
+    initial_conditions = claim.get("initial_conditions") or []
+    if isinstance(initial_conditions, str):
+        initial_conditions = [initial_conditions]
+
+    if not ode_raw or not sol_raw or "=" not in str(ode_raw):
+        return {"verified": False, "status": "UNKNOWN", "reason": "Missing ode equation or proposed_solution"}
+
+    try:
+        x = sp.Symbol(indep_var, real=True)
+        loc = make_base_locals()
+        loc[indep_var] = x
+        # Arbitrary constants C, C1, C2, c, k
+        for cname in ("C", "C1", "C2", "C_1", "C_2", "c", "c1", "c2", "k", "A", "B"):
+            if cname != indep_var and cname != dep_var:
+                loc[cname] = sp.Symbol(cname, real=True)
+
+        # Clean proposed solution: strip leading "y(x) =" or "y ="
+        sol_str = str(sol_raw).strip()
+        sol_str = re.sub(rf"^{re.escape(dep_var)}\s*(?:\(\s*{re.escape(indep_var)}\s*\))?\s*=\s*", "", sol_str)
+        sol_clean = _normalize_calculus_expr(sol_str, strip_constant=False, var_name=indep_var)
+        if not sol_clean:
+            return {"verified": False, "status": "UNKNOWN", "reason": "Empty proposed ODE solution"}
+
+        # Ensure any extra parameter symbol in sol_clean exists in loc
+        for ident in set(re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b", sol_clean)) - RESERVED_MATH_WORDS:
+            if ident not in loc:
+                loc[ident] = sp.Symbol(ident, real=True)
+
+        y_expr = safe_sympify(sol_clean, locals=loc)
+        dy_expr = sp.diff(y_expr, x)
+        d2y_expr = sp.diff(y_expr, x, 2)
+        d3y_expr = sp.diff(y_expr, x, 3)
+
+        # Parse ODE equation by replacing derivative notations with placeholder symbols (no underscores for safe_sympify)
+        s_ode = str(ode_raw).strip().replace("\u2212", "-")
+        s_ode = re.sub(r"\\frac\s*\{\s*d\^2\s*" + re.escape(dep_var) + r"\s*\}\s*\{\s*d\s*" + re.escape(indep_var) + r"\^2\s*\}", "PYTHOSD2Y", s_ode)
+        s_ode = re.sub(r"\\frac\s*\{\s*d\s*" + re.escape(dep_var) + r"\s*\}\s*\{\s*d\s*" + re.escape(indep_var) + r"\s*\}", "PYTHOSD1Y", s_ode)
+        s_ode = re.sub(rf"\bd\^2{re.escape(dep_var)}\s*/\s*d{re.escape(indep_var)}\^2\b", "PYTHOSD2Y", s_ode)
+        s_ode = re.sub(rf"\bd{re.escape(dep_var)}\s*/\s*d{re.escape(indep_var)}\b", "PYTHOSD1Y", s_ode)
+        s_ode = re.sub(rf"\b{re.escape(dep_var)}'''(?:\(\s*{re.escape(indep_var)}\s*\))?", "PYTHOSD3Y", s_ode)
+        s_ode = re.sub(rf"\b{re.escape(dep_var)}''(?:\(\s*{re.escape(indep_var)}\s*\))?", "PYTHOSD2Y", s_ode)
+        s_ode = re.sub(rf"\b{re.escape(dep_var)}'(?:\(\s*{re.escape(indep_var)}\s*\))?", "PYTHOSD1Y", s_ode)
+        s_ode = re.sub(rf"\b{re.escape(dep_var)}\(\s*{re.escape(indep_var)}\s*\)", "PYTHOSY0", s_ode)
+        s_ode = re.sub(rf"(?<![a-zA-Z_]){re.escape(dep_var)}(?![a-zA-Z_0-9])", "PYTHOSY0", s_ode)
+        s_ode = re.sub(r"(\d)\s*(PYTHOS(?:Y0|D[123]Y))", r"\1*\2", s_ode)
+
+        lhs_ode_raw, rhs_ode_raw = s_ode.split("=", 1)
+        ode_loc = dict(loc)
+        sym_y0 = sp.Symbol("PYTHOSY0", real=True)
+        sym_d1 = sp.Symbol("PYTHOSD1Y", real=True)
+        sym_d2 = sp.Symbol("PYTHOSD2Y", real=True)
+        sym_d3 = sp.Symbol("PYTHOSD3Y", real=True)
+        ode_loc["PYTHOSY0"] = sym_y0
+        ode_loc["PYTHOSD1Y"] = sym_d1
+        ode_loc["PYTHOSD2Y"] = sym_d2
+        ode_loc["PYTHOSD3Y"] = sym_d3
+
+        lhs_norm = _normalize_calculus_expr(lhs_ode_raw.strip(), strip_constant=False, var_name=indep_var)
+        rhs_norm = _normalize_calculus_expr(rhs_ode_raw.strip(), strip_constant=False, var_name=indep_var)
+        # Re-fix any implicit mul like 3*PYTHOSY0
+        lhs_norm = re.sub(r"(\d)\s*(PYTHOS[DY]\d?Y?)", r"\1*\2", lhs_norm)
+        rhs_norm = re.sub(r"(\d)\s*(PYTHOS[DY]\d?Y?)", r"\1*\2", rhs_norm)
+
+        ode_lhs = safe_sympify(lhs_norm, locals=ode_loc)
+        ode_rhs = safe_sympify(rhs_norm, locals=ode_loc)
+        sub_map = {sym_y0: y_expr, sym_d1: dy_expr, sym_d2: d2y_expr, sym_d3: d3y_expr}
+        residual = sp.simplify(sp.cancel(sp.together((ode_lhs - ode_rhs).subs(sub_map))))
+
+        if residual != 0 and not prove_trig_zero(residual):
+            return {
+                "verified": False,
+                "status": "INCORRECT_ODE_SOLUTION",
+                "error_type": "INCORRECT_ODE_SOLUTION",
+                "residual": str(residual),
+                "details": f"Proposed solution {dep_var} = {sol_str} does not satisfy ODE {ode_raw} (residual: {residual})."
+            }
+
+        # Verify every initial condition: y(x0) = v0, y'(x0) = v1, y''(x0) = v2
+        for ic in initial_conditions:
+            ic_str = str(ic).strip()
+            if not ic_str or "=" not in ic_str:
+                continue
+            ic_m = re.match(rf"^{re.escape(dep_var)}('{{0,2}})\s*\(\s*([^)]+)\s*\)\s*=\s*(.+)$", ic_str)
+            if not ic_m:
+                continue
+            primes, pt_s, val_s = ic_m.groups()
+            order = len(primes)
+            pt_sym = safe_sympify(_normalize_calculus_expr(pt_s, strip_constant=False, var_name=indep_var), locals=loc)
+            val_sym = safe_sympify(_normalize_calculus_expr(val_s, strip_constant=False, var_name=indep_var), locals=loc)
+            target_fn = y_expr if order == 0 else (dy_expr if order == 1 else d2y_expr)
+            actual_ic_val = sp.simplify(target_fn.subs(x, pt_sym))
+            ic_diff = sp.simplify(actual_ic_val - val_sym)
+            if ic_diff != 0 and not prove_trig_zero(ic_diff):
+                return {
+                    "verified": False,
+                    "status": "INITIAL_CONDITION_MISMATCH",
+                    "error_type": "INITIAL_CONDITION_MISMATCH",
+                    "initial_condition": ic_str,
+                    "actual_value": str(actual_ic_val),
+                    "expected_value": str(val_sym),
+                    "details": f"Solution satisfies ODE {ode_raw}, but violates initial condition {ic_str}: got {actual_ic_val} instead of {val_sym}."
+                }
+
+        return {
+            "verified": True,
+            "status": "VERIFIED",
+            "ode": str(ode_raw),
+            "solution": str(y_expr),
+            "initial_conditions_checked": len(initial_conditions),
+            "details": f"ODE solution {dep_var} = {y_expr} verified by exact symbolic differentiation and substitution" + (f" (all {len(initial_conditions)} initial condition(s) satisfied)." if initial_conditions else ".")
+        }
+    except Exception as e:
+        return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+

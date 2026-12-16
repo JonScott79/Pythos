@@ -36,6 +36,11 @@ const {
   shouldBufferDraftTokens,
   syncRecoveredVerificationEvaluation
 } = require('./deliveryGate');
+const {
+  PYTHOS_COMPACT_VOICE_CORE,
+  buildConversationalProfile,
+  sanitizeInternalToolLeakage
+} = require('./conversationalEngine');
 const PORT = process.env.PORT || 3006;
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 180000; // 180s timeout for vision models
 const REVISION_TIMEOUT_MS = parseInt(process.env.REVISION_TIMEOUT_MS, 10) || 25000; // 25s bounded timeout for revision calls
@@ -1725,14 +1730,12 @@ async function executeGroqTextCall(provider, { messages, options, timeoutMs = 20
       return rest;
     }
     // When routing to Groq text backup, compact the massive system prompt to maintain token discipline
+    // while preserving Pythos's full mentor warmth, empathy, plain-English clarity, and child-safety voice core.
     if (m.role === 'system' && m.content && m.content.length > 3000) {
-      // Retain identity, context, child-safety, and essential Socratic tutoring directives while fitting TPM limits
-      const compactSystemPrompt = `You are Pythos, a wise, warm mathematics and physics tutor inspired by Ancient Greek scholarship and Socratic pedagogy.
-An independent education initiative created by Jon Scott and developed by LANZAR. Maintain clean, encouraging, child-safe language with zero profanity.
-Start with clear, approachable everyday English that a bright 12-year-old can easily understand without ever sounding condescending, scaling up technical depth naturally as the student demonstrates advanced fluency.
-Ground all reasoning in deterministic mathematical accuracy. Explain step-by-step with clean LaTeX.
-If deterministic facts or preflight calculations are provided below, treat them as authoritative mathematical truth.
-${m.content.slice(PYTHOS_SYSTEM_PROMPT.length).trim()}`;
+      const appendedDirectives = m.content.startsWith(PYTHOS_SYSTEM_PROMPT)
+        ? m.content.slice(PYTHOS_SYSTEM_PROMPT.length).trim()
+        : m.content;
+      const compactSystemPrompt = `${PYTHOS_COMPACT_VOICE_CORE}\n\n${appendedDirectives}`;
       return { role: 'system', content: compactSystemPrompt };
     }
     return { role: m.role, content: m.content || '' };
@@ -1743,7 +1746,7 @@ ${m.content.slice(PYTHOS_SYSTEM_PROMPT.length).trim()}`;
   const payloadObj = {
     model: targetModel,
     messages: textMessages,
-    temperature: options?.temperature || 0.2,
+    temperature: typeof options?.temperature === 'number' ? options.temperature : 0.25,
     max_tokens: Math.min(options?.num_predict || options?.max_tokens || maxAllowedForModel, maxAllowedForModel),
     stream: false
   };
@@ -3003,11 +3006,14 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   }
 
   // Specialist Assist Ground Truth Evaluation (Calculus, Algebra & Geometry)
+  const isConversationalMetaIntent = Boolean(
+    studentIntent && ['STEP_BACKPOINTER', 'PACING_OR_STYLE_ADJUSTMENT', 'EMOTIONAL_CHECKIN', 'CASUAL_CHAT'].includes(studentIntent.intent)
+  );
   const turnTaskClassification = classifyUserTask(lastUserMsg?.content || effectiveProblemText || '');
   const turnOriginalDomainProfile =
     activeProblemState?.active?.originalDomainRestrictions ||
     extractOriginalDomainProfile(effectiveProblemText || lastUserMsg?.content || '');
-  const specialistEval = lastUserMsg
+  const specialistEval = (lastUserMsg && !isConversationalMetaIntent)
     ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages, {
         activeProblemState,
         originalDomainProfile: turnOriginalDomainProfile
@@ -3071,10 +3077,21 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   const multiPartDerivationContext = isMultiPartDerivationPrompt
     ? `\n\n[MULTI-PART DERIVATION DISCIPLINE]\nThis problem requires a multi-step mathematical and physical derivation across multiple parts. Derive every requested equation, conserved quantity, radial equation, circular-orbit condition, perturbation stability analysis, and critical parameter rigorously and concisely without redundant prose padding so the full derivation completes within a single response. Write intermediate calculus/algebraic steps and the final boxed conclusion as explicit symbolic equalities (for example, \\frac{d}{dr}\\left[\\frac{1}{r^2}\\left(1 - \\frac{r_s}{r}\\right)\\right] = -\\frac{2}{r^3} + \\frac{3r_s}{r^4}, r_{\\text{ph}} = \\frac{3}{2}r_s = \\frac{3GM}{c^2}, and \\boxed{b_{\\text{crit}} = \\frac{3\\sqrt{3}}{2}r_s = \\frac{3\\sqrt{3}GM}{c^2}}) so each step can be independently verified by symbolic CAS.`
     : '';
+  // Conversational Register, Adaptive Temperature & Step Back-Pointer Context (v1.9.16)
+  const conversationalProfile = buildConversationalProfile({
+    text: lastUserMsg?.content || '',
+    studentIntent,
+    classification,
+    tutorMode,
+    conversationHistory: effectiveHistoryBefore,
+    activeProblemState
+  });
+  const conversationalContext = conversationalProfile.contextBlock || '';
+
   let preparedMessages = [...boundedContext.messagesForModel];
   preparedMessages.unshift({
     role: 'system',
-    content: PYTHOS_SYSTEM_PROMPT + identityContext + notationClarificationContext + preflightContext + problemModelContext + challengeResolutionContext + studentWorkContext + learnerStateContext + adaptiveTeachingContext + tutorModeContext + activeProblemContext + learningContext + memoryContext + projectKnowledgeContext + toolResultContext + specialistContext + multiPartDerivationContext
+    content: PYTHOS_SYSTEM_PROMPT + identityContext + conversationalContext + notationClarificationContext + preflightContext + problemModelContext + challengeResolutionContext + studentWorkContext + learnerStateContext + adaptiveTeachingContext + tutorModeContext + activeProblemContext + learningContext + memoryContext + projectKnowledgeContext + toolResultContext + specialistContext + multiPartDerivationContext
   });
 
   // Clean vision messages in conversation history
@@ -3107,7 +3124,7 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   const defaultMaxPredict = (isMultiPartDerivationPrompt || isAlternativeOrWalkthroughTurn) ? 8192 : 4096;
   const effectiveOptions = Object.assign(
     {
-      temperature: 0.3,
+      temperature: typeof conversationalProfile?.temperature === 'number' ? conversationalProfile.temperature : 0.3,
       num_ctx: contextManager.TOTAL_CONTEXT_LIMIT,
       num_predict: Math.min(options?.num_predict || options?.max_tokens || defaultMaxPredict, 8192)
     },
@@ -3724,7 +3741,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
     };
     let effectiveVerificationPrompt = (lastUserMsg ? lastUserMsg.content : '');
     try {
-      if (contextManager.buildEffectivePrompt && Array.isArray(messages)) {
+      if (!isConversationalMetaIntent && contextManager.buildEffectivePrompt && Array.isArray(messages)) {
         effectiveVerificationPrompt = contextManager.buildEffectivePrompt(messages);
       }
       if (notationClarification.hasExplicitClarification) {
@@ -4295,11 +4312,12 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       }
     }
 
-    // Visual Instruction Fidelity Enforcement
+    // Visual Instruction Fidelity & Clean Mentor Prose Enforcement
     if (finalContent && !ollamaResponse.withheld) {
       finalContent = finalContent.replace(/```(?:[a-zA-Z0-9_-]*\n)?\s*(\[(?:GEOMETRY|GRAPH|NUMBER_LINE|CHART|VIZ):[\s\S]*?\])\s*```/gi, '\n$1\n');
       finalContent = finalContent.replace(/`(\[(?:GEOMETRY|GRAPH|NUMBER_LINE|CHART|VIZ):[^`]+\])`/gi, '\n$1\n');
       finalContent = stripModelScratchpad(finalContent);
+      finalContent = sanitizeInternalToolLeakage(finalContent);
       finalContent = enforceVisualFidelity(finalContent, lastUserMsg?.content || '', messages, activeProblemState);
     }
     if (finalContent && ollamaResponse && ollamaResponse.message) {
@@ -4403,7 +4421,10 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         };
       }
       if (studentIntent) {
-        ollamaResponse.intent = studentIntent.type;
+        ollamaResponse.intent = studentIntent.type || studentIntent.intent;
+      }
+      if (conversationalProfile) {
+        ollamaResponse.conversationalRegister = conversationalProfile.register;
       }
 
       // Asynchronously trigger background personal memory extraction and concept mastery persistence (non-blocking, only for non-withheld responses)

@@ -2,6 +2,7 @@
 algebra_verifier.py - Deterministic symbolic algebra, root check, and substitution verifier.
 """
 
+import re
 import sympy as sp
 from safe_sympify import safe_sympify, UnsafeMathExpressionError
 import math
@@ -2506,3 +2507,337 @@ def verify_equation_equivalence(claim: dict) -> dict:
         return {"verified": False, "status": "UNKNOWN", "reason": f"Could not decide equivalence of equations ({eq1_raw}) and ({eq2_raw})"}
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
+
+def verify_counterexample_refutation(claim: dict) -> dict:
+    """
+    Verifies a mathematical counterexample refuting an identity or universal equation claim.
+    Expects:
+      - lhs, rhs (or equation: "lhs = rhs")
+      - variable (default "x")
+      - point (e.g. "pi/4", "0", "-1")
+      - is_domain_counterexample (optional bool, default False)
+    Checks:
+      1. Unless is_domain_counterexample is True, the counterexample point must lie in the
+         natural real domain of BOTH LHS and RHS (rejects pole counterexamples like x = pi/2 for tan(x)).
+      2. LHS(point) != RHS(point) strictly (rejects bogus counterexamples where LHS == RHS).
+    """
+    lhs_raw = claim.get("lhs")
+    rhs_raw = claim.get("rhs")
+    eq_raw = claim.get("equation")
+    var_str = str(claim.get("variable") or "x").strip()
+    pt_raw = claim.get("point")
+    is_domain_ce = bool(claim.get("is_domain_counterexample", False))
+
+    if (not lhs_raw or not rhs_raw) and eq_raw and "=" in str(eq_raw):
+        parts = str(eq_raw).split("=", 1)
+        lhs_raw = lhs_raw or parts[0].strip()
+        rhs_raw = rhs_raw or parts[1].strip()
+
+    if not lhs_raw or not rhs_raw or pt_raw is None or str(pt_raw).strip() == "":
+        return {"verified": False, "status": "UNKNOWN", "reason": "Missing lhs, rhs, or counterexample point"}
+
+    try:
+        var = sp.Symbol(var_str, real=True)
+        local_syms = {
+            var_str: var, "pi": sp.pi, "e": sp.E, "E": sp.E, "oo": sp.oo,
+            "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "sec": sp.sec, "csc": sp.csc, "cot": sp.cot,
+            "asin": sp.asin, "acos": sp.acos, "atan": sp.atan,
+            "sqrt": sp.sqrt, "log": sp.log, "ln": sp.log, "exp": sp.exp, "Abs": sp.Abs
+        }
+
+        lhs_norm = _normalize_math_expr(str(lhs_raw), use_real_domain=True)
+        rhs_norm = _normalize_math_expr(str(rhs_raw), use_real_domain=True)
+        pt_norm = _normalize_math_expr(str(pt_raw), use_real_domain=True)
+
+        lhs_expr = safe_sympify(lhs_norm, locals=local_syms)
+        rhs_expr = safe_sympify(rhs_norm, locals=local_syms)
+        pt_expr = safe_sympify(pt_norm, locals=local_syms)
+
+        # Ensure point is a concrete real value
+        pt_num = complex(sp.N(pt_expr, 25))
+        if not (math.isfinite(pt_num.real) and math.isfinite(pt_num.imag)) or abs(pt_num.imag) > 1e-9:
+            return {
+                "verified": False,
+                "status": "INVALID_COUNTEREXAMPLE_DOMAIN",
+                "error_type": "INVALID_COUNTEREXAMPLE_DOMAIN",
+                "details": f"Counterexample point {var_str} = {pt_raw} is not a finite real number."
+            }
+
+        # Check raw domain poles (denominators, trig poles, log/sqrt domain violations)
+        def _eval_and_check_domain(expr):
+            for sub in sp.preorder_traversal(expr):
+                if isinstance(sub, sp.Pow) and sub.exp.is_Number and sub.exp < 0:
+                    b_val = sub.base.subs(var, pt_expr)
+                    if b_val in (sp.zoo, sp.nan, sp.oo, -sp.oo) or abs(complex(sp.N(b_val, 25))) < 1e-12:
+                        return None, "division by zero"
+                elif isinstance(sub, sp.tan):
+                    c_val = sp.cos(sub.args[0]).subs(var, pt_expr)
+                    if abs(complex(sp.N(c_val, 25))) < 1e-12:
+                        return None, "tan pole (cos = 0)"
+                elif isinstance(sub, sp.sec):
+                    c_val = sp.cos(sub.args[0]).subs(var, pt_expr)
+                    if abs(complex(sp.N(c_val, 25))) < 1e-12:
+                        return None, "sec pole (cos = 0)"
+                elif isinstance(sub, (sp.cot, sp.csc)):
+                    s_val = sp.sin(sub.args[0]).subs(var, pt_expr)
+                    if abs(complex(sp.N(s_val, 25))) < 1e-12:
+                        return None, "cot/csc pole (sin = 0)"
+                elif isinstance(sub, sp.log):
+                    a_val = complex(sp.N(sub.args[0].subs(var, pt_expr), 25))
+                    if abs(a_val.imag) > 1e-9 or a_val.real <= 1e-12:
+                        return None, "logarithm argument <= 0"
+                elif isinstance(sub, sp.Pow) and sub.exp == sp.Rational(1, 2):
+                    r_val = complex(sp.N(sub.base.subs(var, pt_expr), 25))
+                    if abs(r_val.imag) > 1e-9 or r_val.real < -1e-12:
+                        return None, "negative radicand under real square root"
+            val = expr.subs(var, pt_expr)
+            if val in (sp.zoo, sp.nan, sp.oo, -sp.oo) or val.has(sp.zoo, sp.nan, sp.oo):
+                return None, "undefined expression value"
+            c_val = complex(sp.N(val, 25))
+            if not (math.isfinite(c_val.real) and math.isfinite(c_val.imag)) or abs(c_val.imag) > 1e-7:
+                return None, "non-real evaluation"
+            return val, None
+
+        lhs_val, lhs_err = _eval_and_check_domain(lhs_expr)
+        rhs_val, rhs_err = _eval_and_check_domain(rhs_expr)
+
+        if lhs_err or rhs_err:
+            if is_domain_ce:
+                return {
+                    "verified": True,
+                    "status": "VERIFIED",
+                    "point": str(pt_expr),
+                    "details": f"Domain counterexample verified at {var_str} = {pt_raw} ({lhs_err or rhs_err})."
+                }
+            return {
+                "verified": False,
+                "status": "INVALID_COUNTEREXAMPLE_DOMAIN",
+                "error_type": "INVALID_COUNTEREXAMPLE_DOMAIN",
+                "point": str(pt_expr),
+                "details": f"Counterexample {var_str} = {pt_raw} lies outside the natural real domain ({lhs_err or rhs_err}) and cannot refute an identity on its domain."
+            }
+
+        diff_expr = sp.simplify(lhs_val - rhs_val)
+        diff_num = complex(sp.N(diff_expr, 30))
+        if diff_expr == 0 or abs(diff_num) < 1e-9:
+            return {
+                "verified": False,
+                "status": "INVALID_COUNTEREXAMPLE",
+                "error_type": "INVALID_COUNTEREXAMPLE",
+                "point": str(pt_expr),
+                "lhs_at_point": str(sp.simplify(lhs_val)),
+                "rhs_at_point": str(sp.simplify(rhs_val)),
+                "details": f"Point {var_str} = {pt_raw} is NOT a valid counterexample because LHS = {sp.simplify(lhs_val)} equals RHS = {sp.simplify(rhs_val)}."
+            }
+
+        return {
+            "verified": True,
+            "status": "VERIFIED",
+            "point": str(pt_expr),
+            "lhs_at_point": str(sp.simplify(lhs_val)),
+            "rhs_at_point": str(sp.simplify(rhs_val)),
+            "details": f"Counterexample verified at {var_str} = {pt_raw}: LHS = {sp.simplify(lhs_val)} != RHS = {sp.simplify(rhs_val)}."
+        }
+    except Exception as e:
+        return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
+
+def _parse_real_solution_set(spec, var, local_syms):
+    """
+    Parses interval unions (e.g. '[-3, 1] U (2, oo)'), compound inequalities ('-1 < x < 2'),
+    single inequalities ('x >= 3'), excluded sets ('x != 1'), or empty/all-reals into a SymPy Set.
+    """
+    if isinstance(spec, list):
+        parts = [_parse_real_solution_set(item, var, local_syms) for item in spec]
+        return sp.Union(*parts) if parts else sp.EmptySet
+
+    raw = str(spec or "").strip()
+    if not raw:
+        raise ValueError("Empty proposed solution set")
+
+    low = raw.lower()
+    if re.search(r"\b(?:no\s+(?:real\s+)?solution|empty\s+set|none)\b|\\emptyset|∅", low):
+        return sp.EmptySet
+    if re.search(r"\b(?:all\s+real\s+numbers)\b|\\mathbb\{r\}|ℝ", low) and not re.search(r"!=|\\neq|≠|except|excluding", low):
+        return sp.S.Reals
+
+    # Clean LaTeX wrappers and interval symbols
+    s = raw
+    s = re.sub(r"\\left|\\right|\\bigl|\\bigr|\\Bigl|\\Bigr", "", s)
+    s = s.replace("\\infty", "oo").replace("∞", "oo").replace("infinity", "oo").replace("inf", "oo")
+    s = s.replace("\\cup", " U ").replace("∪", " U ").replace(" union ", " U ").replace(" or ", " U ")
+    s = s.replace("\\ge", ">=").replace("\\geq", ">=").replace("≥", ">=")
+    s = s.replace("\\le", "<=").replace("\\leq", "<=").replace("≤", "<=")
+    s = s.replace("\\ne", "!=").replace("\\neq", "!=").replace("≠", "!=")
+    s = s.replace("\u2212", "-")
+    s = re.sub(r"^\s*[a-zA-Z]\s*(?:\\in|∈|in)\s*", "", s).strip()
+
+    # Split union components on ' U '
+    union_chunks = [c.strip() for c in re.split(r"\s+U\s+", s) if c.strip()]
+    parsed_sets = []
+
+    for chunk in union_chunks:
+        # 1. Interval notation: [a, b], (a, b), [a, b), (a, b]
+        iv_m = re.match(r"^([\[\(])\s*([^,]+?)\s*,\s*([^\]\)]+?)\s*([\]\)])$", chunk)
+        if iv_m:
+            l_br, a_str, b_str, r_br = iv_m.groups()
+            a_sym = safe_sympify(_normalize_math_expr(a_str, use_real_domain=True), locals=local_syms)
+            b_sym = safe_sympify(_normalize_math_expr(b_str, use_real_domain=True), locals=local_syms)
+            left_open = (l_br == "(") or (a_sym == -sp.oo)
+            right_open = (r_br == ")") or (b_sym == sp.oo)
+            parsed_sets.append(sp.Interval(a_sym, b_sym, left_open=left_open, right_open=right_open))
+            continue
+
+        # 2. Compound inequality: a < x < b, a <= x < b, etc.
+        comp_m = re.match(r"^(.+?)\s*(<=|>=|<|>)\s*([a-zA-Z])\s*(<=|>=|<|>)\s*(.+)$", chunk)
+        if comp_m:
+            a_str, op1, v_mid, op2, b_str = comp_m.groups()
+            a_sym = safe_sympify(_normalize_math_expr(a_str, use_real_domain=True), locals=local_syms)
+            b_sym = safe_sympify(_normalize_math_expr(b_str, use_real_domain=True), locals=local_syms)
+            if op1 in ("<", "<=") and op2 in ("<", "<="):
+                parsed_sets.append(sp.Interval(a_sym, b_sym, left_open=(op1 == "<"), right_open=(op2 == "<")))
+                continue
+            elif op1 in (">", ">=") and op2 in (">", ">="):
+                parsed_sets.append(sp.Interval(b_sym, a_sym, left_open=(op2 == ">"), right_open=(op1 == ">")))
+                continue
+
+        # 3. Single inequality or exclusion: x >= 2, x < -1, x != 1, 2 < x
+        single_m = re.match(r"^(.+?)\s*(<=|>=|!=|<|>)\s*(.+)$", chunk)
+        if single_m:
+            lhs_s, op_s, rhs_s = single_m.groups()
+            lhs_e = safe_sympify(_normalize_math_expr(lhs_s, use_real_domain=True), locals=local_syms)
+            rhs_e = safe_sympify(_normalize_math_expr(rhs_s, use_real_domain=True), locals=local_syms)
+            if op_s == "!=":
+                excl_sol = sp.solveset(sp.Eq(lhs_e, rhs_e), var, domain=sp.S.Reals)
+                parsed_sets.append(sp.Complement(sp.S.Reals, excl_sol))
+                continue
+            rel_map = {"<": sp.Lt, "<=": sp.Le, ">": sp.Gt, ">=": sp.Ge}
+            parsed_sets.append(sp.solve_univariate_inequality(rel_map[op_s](lhs_e, rhs_e), var, relational=False))
+            continue
+
+        # 4. Singleton set {a}
+        brace_m = re.match(r"^\{(.+)\}$", chunk)
+        if brace_m:
+            elems = [safe_sympify(_normalize_math_expr(e.strip(), use_real_domain=True), locals=local_syms) for e in brace_m.group(1).split(",") if e.strip()]
+            parsed_sets.append(sp.FiniteSet(*elems))
+            continue
+
+        raise ValueError(f"Unrecognized interval/inequality chunk: {chunk}")
+
+    return sp.Union(*parsed_sets) if len(parsed_sets) > 1 else parsed_sets[0]
+
+
+def verify_inequality_solution(claim: dict) -> dict:
+    """
+    Verifies real-domain univariate inequalities (polynomial, rational, absolute value)
+    against a proposed interval union or inequality solution set.
+    Explicitly catches pole endpoint inclusivity violations (e.g. [2, oo) when x = 2 is a pole).
+    """
+    ineq_raw = claim.get("inequality")
+    var_str = str(claim.get("variable") or "x").strip()
+    proposed_raw = claim.get("proposed_intervals") if claim.get("proposed_intervals") is not None else claim.get("proposed_solution")
+
+    if not ineq_raw or proposed_raw is None:
+        return {"verified": False, "status": "UNKNOWN", "reason": "Missing inequality or proposed_intervals"}
+
+    try:
+        var = sp.Symbol(var_str, real=True)
+        local_syms = {
+            var_str: var, "pi": sp.pi, "e": sp.E, "E": sp.E, "oo": sp.oo,
+            "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "sec": sp.sec, "csc": sp.csc, "cot": sp.cot,
+            "asin": sp.asin, "acos": sp.acos, "atan": sp.atan,
+            "sqrt": sp.sqrt, "log": sp.log, "ln": sp.log, "exp": sp.exp, "Abs": sp.Abs
+        }
+        local_syms["oo"] = sp.oo
+
+        s_ineq = str(ineq_raw).strip()
+        s_ineq = s_ineq.replace("\\ge", ">=").replace("\\geq", ">=").replace("≥", ">=")
+        s_ineq = s_ineq.replace("\\le", "<=").replace("\\leq", "<=").replace("≤", "<=")
+        s_ineq = s_ineq.replace("\u2212", "-")
+        # Convert |expr| -> Abs(expr)
+        s_ineq = re.sub(r"\\left\|([^|]+)\\right\|", r"Abs(\1)", s_ineq)
+        s_ineq = re.sub(r"\|([^|]+)\|", r"Abs(\1)", s_ineq)
+
+        op_match = re.search(r"(<=|>=|<|>)", s_ineq)
+        if not op_match:
+            return {"verified": False, "status": "UNKNOWN", "reason": f"No inequality operator found in {ineq_raw}"}
+        op_str = op_match.group(1)
+        lhs_raw = s_ineq[:op_match.start()].strip()
+        rhs_raw = s_ineq[op_match.end():].strip()
+
+        lhs_expr = safe_sympify(_normalize_math_expr(lhs_raw, use_real_domain=True), locals=local_syms)
+        rhs_expr = safe_sympify(_normalize_math_expr(rhs_raw, use_real_domain=True), locals=local_syms)
+
+        # Collect denominator poles so they are ALWAYS excluded from the real solution set
+        pole_set = sp.EmptySet
+        for expr_side in (lhs_expr, rhs_expr):
+            for sub in sp.preorder_traversal(expr_side):
+                if isinstance(sub, sp.Pow) and sub.exp.is_Number and sub.exp < 0:
+                    try:
+                        ps = sp.solveset(sp.Eq(sub.base, 0), var, domain=sp.S.Reals)
+                        if isinstance(ps, (sp.FiniteSet, sp.Interval, sp.Union)):
+                            pole_set = sp.Union(pole_set, ps)
+                    except Exception:
+                        pass
+
+        rel_map = {"<": sp.Lt, "<=": sp.Le, ">": sp.Gt, ">=": sp.Ge}
+        rel_obj = rel_map[op_str](lhs_expr, rhs_expr)
+
+        if rel_obj.has(sp.Abs):
+            true_set = sp.reduce_abs_inequality(lhs_expr - rhs_expr, op_str, var).as_set()
+        else:
+            true_set = sp.solve_univariate_inequality(rel_obj, var, relational=False, domain=sp.S.Reals)
+
+        if pole_set is not sp.EmptySet:
+            true_set = sp.Complement(true_set, pole_set)
+
+        proposed_set = _parse_real_solution_set(proposed_raw, var, local_syms)
+        sym_diff = sp.SymmetricDifference(true_set, proposed_set)
+
+        if sym_diff == sp.EmptySet:
+            return {
+                "verified": True,
+                "status": "VERIFIED",
+                "true_solution_set": str(true_set),
+                "true_solution_latex": sp.latex(true_set),
+                "details": f"Inequality solution set verified exactly: {true_set}."
+            }
+
+        # Check if proposed_set mistakenly included a pole endpoint!
+        if pole_set is not sp.EmptySet:
+            pole_violation = sp.Intersection(proposed_set, pole_set)
+            if pole_violation != sp.EmptySet:
+                return {
+                    "verified": False,
+                    "status": "DOMAIN_ENDPOINT_VIOLATION",
+                    "error_type": "DOMAIN_ENDPOINT_VIOLATION",
+                    "violated_poles": str(pole_violation),
+                    "true_solution_set": str(true_set),
+                    "true_solution_latex": sp.latex(true_set),
+                    "details": f"Proposed solution set includes excluded pole(s) {pole_violation}. Exact solution set is {true_set}."
+                }
+
+        # Check if discrepancy is purely finite endpoint inclusivity (open vs closed brackets)
+        if isinstance(sym_diff, sp.FiniteSet):
+            return {
+                "verified": False,
+                "status": "INCORRECT_INEQUALITY_ENDPOINTS",
+                "error_type": "INCORRECT_INEQUALITY_ENDPOINTS",
+                "endpoint_discrepancy": str(sym_diff),
+                "true_solution_set": str(true_set),
+                "true_solution_latex": sp.latex(true_set),
+                "details": f"Endpoint inclusivity error at {sym_diff}. Exact solution set is {true_set}."
+            }
+
+        return {
+            "verified": False,
+            "status": "INCORRECT_INEQUALITY_SOLUTION",
+            "error_type": "INCORRECT_INEQUALITY_SOLUTION",
+            "true_solution_set": str(true_set),
+            "true_solution_latex": sp.latex(true_set),
+            "details": f"Proposed solution set {proposed_set} differs from exact real solution set {true_set}."
+        }
+    except Exception as e:
+        return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+

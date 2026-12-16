@@ -46,6 +46,10 @@ const INTENTS = Object.freeze({
   ALTERNATIVE_METHOD_REQUEST: 'ALTERNATIVE_METHOD_REQUEST',
   METHOD_COMPARISON_REQUEST: 'METHOD_COMPARISON_REQUEST',
   METHOD_OR_ERROR_CHALLENGE: 'METHOD_OR_ERROR_CHALLENGE',
+  EMOTIONAL_CHECKIN: 'EMOTIONAL_CHECKIN',
+  PACING_OR_STYLE_ADJUSTMENT: 'PACING_OR_STYLE_ADJUSTMENT',
+  STEP_BACKPOINTER: 'STEP_BACKPOINTER',
+  CASUAL_CHAT: 'CASUAL_CHAT',
   UNKNOWN: 'UNKNOWN'
 });
 
@@ -376,6 +380,17 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
   }
 
   // -------------------------------------------------------------
+  // 2b. PACING_OR_STYLE_ADJUSTMENT Intent (v1.9.16)
+  // -------------------------------------------------------------
+  const isPacingOrStyle = !containsMathSymbols(clean) && (
+    /\b(?:slow\s+down|too\s+fast|go\s+slower|smaller\s+steps|baby\s+steps|keep\s+it\s+(?:short|brief)|shorter\s+please|explain\s+(?:it\s+)?(?:shorter|briefly|concisely)|too\s+long|tl;?dr|cut\s+to\s+the\s+chase|use\s+an?\s+analogy|give\s+me\s+an?\s+analogy|real[- ]world\s+analogy|more\s+rigorous|formal\s+proof\s+style|less\s+text)\b/i.test(lower)
+  );
+  if (isPacingOrStyle) {
+    signals.push('pacing_or_style_adjustment_marker');
+    return { intent: INTENTS.PACING_OR_STYLE_ADJUSTMENT, confidence: 'high', signals };
+  }
+
+  // -------------------------------------------------------------
   // 3. CONFUSION Intent
   // -------------------------------------------------------------
   const isConfusion = /^(?:i\s+(?:don't|do\s+not)\s+(?:get\s+(?:it|this)|understand(?:\s+this|\s+what\s+happens\s+next)?|follow)|(?:i'?m|i\s+am)\s+(?:(?:completely|totally|so|really|still)\s+)?(?:lost|confused)|wait\s+what\??|huh\??|what\s+do\s+you\s+mean\??|this\s+makes\s+no\s+sense)[.?!]*$/i.test(lower) ||
@@ -385,6 +400,17 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
   if (isConfusion) {
     signals.push('confusion_marker');
     return { intent: INTENTS.CONFUSION, confidence: 'high', signals };
+  }
+
+  // -------------------------------------------------------------
+  // 3b. EMOTIONAL_CHECKIN Intent (v1.9.16)
+  // -------------------------------------------------------------
+  const isEmotionalCheckin = !containsMathSymbols(clean) && (
+    /\b(?:stressed(?:\s+out)?|anxious|nervous|freaking\s+out|overwhelmed|burnt\s+out|burned\s+out|exhausted|feel(?:ing)?\s+(?:dumb|stupid|hopeless|discouraged|defeated)|bad\s+at\s+math|hate\s+(?:math|algebra|calculus|trig|trigonometry|physics|geometry)|going\s+to\s+fail|bomb(?:ing)?\s+(?:this|my)\s+(?:test|exam|quiz)|(?:math|calculus|physics|trig|algebra)\s+(?:test|exam|quiz|midterm|final)\s+(?:tomorrow|today|soon))\b/i.test(lower)
+  );
+  if (isEmotionalCheckin) {
+    signals.push('emotional_checkin_marker');
+    return { intent: INTENTS.EMOTIONAL_CHECKIN, confidence: 'high', signals };
   }
 
   // -------------------------------------------------------------
@@ -548,6 +574,18 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
   if (isPureValidation) {
     signals.push('validation_query');
     return { intent: INTENTS.VALIDATION_REQUEST, confidence: 'high', signals };
+  }
+
+  // -------------------------------------------------------------
+  // 7a. STEP_BACKPOINTER Intent (v1.9.16)
+  // Explicit reference back to a numbered step, line, or specific term cancellation/origin
+  // -------------------------------------------------------------
+  const isStepBackpointer =
+    /\b(?:go\s+back\s+to\s+(?:step|line|part)\s*#?\d+|(?:on|in|about|explain|re-?explain|clarify)\s+(?:step|line|part)\s*#?\d+|(?:step|line)\s*#?\d+\s+(?:didn'?t|doesn'?t|makes?\s+no\s+sense|confused\s+me)|(?:first|second|third|fourth|fifth)\s+(?:step|line)\b.*\b(?:why|how|explain|wait|confused|cancel|disappear|mean))\b/i.test(lower) ||
+    /\b(?:why\s+did\s+(?:the\s+)?[-+]?\d+[^\n?]{0,28}\s+(?:cancel|disappear|vanish|drop|become|change|turn\s+into)|where\s+did\s+(?:the\s+)?(?:[-+]?\d+|\\?(?:sin|cos|tan|sec|csc|cot|ln|log|sqrt)|[a-zA-Z]\^\d+|\d+[a-zA-Z])[^\n?]{0,28}\s+come\s+from)\b/i.test(lower);
+  if (isStepBackpointer) {
+    signals.push('step_backpointer_marker');
+    return { intent: INTENTS.STEP_BACKPOINTER, confidence: 'high', signals };
   }
 
   // -------------------------------------------------------------
@@ -800,6 +838,20 @@ function classifyStudentIntentCore(text, conversationHistory, activeProblemState
   if (isReferential) {
     signals.push('referential_query');
     return { intent: INTENTS.REFERENTIAL, confidence: 'high', signals };
+  }
+
+  // -------------------------------------------------------------
+  // 12. CASUAL_CHAT Intent (v1.9.16)
+  // Warm greetings, check-ins, and lighthearted banter without math symbols
+  // -------------------------------------------------------------
+  const isCasualChat = !containsMathSymbols(clean) && (
+    /^(?:hi|hello|hey|yo|sup|howdy|good\s+(?:morning|afternoon|evening|night)|greetings)(?:\s+(?:pythos|there|friend|tutor|bud|buddy))?[!.,?\s]*$/i.test(lower) ||
+    /^(?:(?:hi|hello|hey|yo|sup|howdy|good\s+(?:morning|afternoon|evening))(?:\s+(?:pythos|there|friend|tutor|bud|buddy))?[,!\s]+)?(?:how\s+are\s+you(?:\s+doing)?|how'?s\s+it\s+going|what'?s\s+up|how\s+do\s+you\s+do|nice\s+to\s+meet\s+you|you'?re\s+(?:awesome|the\s+best|great|cool|so\s+helpful)|bye|goodbye|see\s+(?:ya|you(?:\s+later)?)|take\s+care)[!.,?\s]*$/i.test(lower) ||
+    /\b(?:tell\s+me\s+a\s+(?:math|physics|science)?\s*joke|who\s+are\s+you|what\s+can\s+you\s+do)\b/i.test(lower)
+  );
+  if (isCasualChat) {
+    signals.push('casual_chat_marker');
+    return { intent: INTENTS.CASUAL_CHAT, confidence: 'high', signals };
   }
 
   // Default Fallback

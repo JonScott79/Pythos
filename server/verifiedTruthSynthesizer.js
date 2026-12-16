@@ -944,6 +944,15 @@ function buildCertifiedResponseFromTruth(truthItems = [], { userPrompt = '', tut
     }
 
     if (primary.kind === 'EQUATION_SOLUTION') {
+      // Never overwrite an inequality prompt with a single auxiliary critical-point root (e.g. x - 1 = 0 -> x = 1)
+      const isInequalityUserPrompt = Boolean(
+        userPrompt &&
+        /(?:<=|>=|<|>|\\le(?:q)?\b|\\ge(?:q)?\b|≤|≥)/.test(userPrompt) &&
+        !/(?<![<>!])=(?!=)/.test(userPrompt)
+      );
+      if (isInequalityUserPrompt) {
+        return null;
+      }
       lines.push("Here's the complete verified solution set:");
       lines.push('');
       if (primary.expression) {

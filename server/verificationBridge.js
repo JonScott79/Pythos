@@ -22,6 +22,15 @@ const {
   classifyClaimProvenanceAndPolarity,
   canonicalPairKey
 } = require('./mathIR');
+const {
+  extractCounterexampleRefutationClaims,
+  extractInequalitySolutionClaims
+} = require('./extractors/proofAndDomainExtractors');
+const {
+  extractOdeSolutionClaims,
+  extractLinearAlgebraClaims,
+  extractUnitConversionClaims
+} = require('./extractors/odeAndLinalgExtractors');
 
 /**
  * Robust balanced-brace extractor for \boxed{...} containing nested braces (e.g. \text{...}, fractions, units)
@@ -936,7 +945,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
   }
 
   // 1b. Indefinite Integrals / Antiderivatives (e.g. \int 2x\,dx = x^2 + C or ∫ 3t^2 dt = t^3 + C)
-  const indefIntegralRegex = /(?:\\int(?!\s*_)|∫(?!\s*_))\s*([^=$\n]+?)\s*(?:\\,|\\;|\\!|\s|\*)*d([a-zA-Z])\s*=\s*([^$\n]+?)(?=\$|\\\]|\\quad|\\\\|\.\s+(?:Final|Therefore|Thus|So|Hence|[A-Z])|\n|$)/g;
+  const indefIntegralRegex = /(?:\\int(?!\s*_)|∫(?!\s*_))\s*([^=$\n]+?)\s*(?:\\,|\\;|\\!|\s|\*)*d([a-zA-Z])\s*=\s*([^$\n]+?)(?=\$|\\\)|\\\]|\\quad|\\qquad|\\\\|\.\s+(?:Final|Therefore|Thus|So|Hence|[A-Z])|\n|$)/g;
   while ((match = indefIntegralRegex.exec(text)) !== null) {
     if (hasAbstractFunctionPlaceholder(match[0])) continue;
     let rawIntegrand = match[1].trim()
@@ -1007,7 +1016,10 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       const beforeHeader = derivScanText.slice(Math.max(0, dhm.index - 80), dhm.index);
       const segStartMatch = beforeHeader.match(/(?:^|[=$\n]|\\\[)\s*([a-zA-Z0-9_^{}\\]+(?:\s*\\!|\s*\\,|\s)*)$/);
       if (segStartMatch && segStartMatch[1]) {
-        const candPre = segStartMatch[1].replace(/\\(?:!|,|;|:)\s*/g, '').trim();
+        const candPre = segStartMatch[1]
+          .replace(/\\(?:displaystyle|textstyle|scriptstyle|scriptscriptstyle|quad|qquad|big|Big|bigg|Bigg)\b/g, '')
+          .replace(/\\(?:!|,|;|:)\s*/g, '')
+          .trim();
         if (candPre && !new RegExp(`\\b${dVar}\\b`).test(candPre) && /^[a-zA-Z0-9_^{}()+\-*/\\]+$/.test(candPre)) {
           segmentPreFactor = candPre;
         }
@@ -1341,9 +1353,21 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
 
       for (let si = 0; si < segs.length - 1; si++) {
         const sLhs = segs[si];
-        const sRhs = segs[si + 1];
         if (!isConcreteSumSegment(sLhs)) continue;
-        if (isInvalidSeriesRhs(sRhs)) continue;
+        // If immediate RHS is an expanded ellipsis (e.g. 1/4 + 1/8 + \cdots), scan forward
+        // to the next valid closed-form segment in the same equality chain.
+        let sRhs = segs[si + 1];
+        if (isInvalidSeriesRhs(sRhs)) {
+          let foundRhs = null;
+          for (let sj = si + 2; sj < segs.length; sj++) {
+            if (!isInvalidSeriesRhs(segs[sj]) && !(/\\sum(?![a-zA-Z])/.test(segs[sj]) && !isConcreteSumSegment(segs[sj]))) {
+              foundRhs = segs[sj];
+              break;
+            }
+          }
+          if (!foundRhs) continue;
+          sRhs = foundRhs;
+        }
         if (/\\sum(?![a-zA-Z])/.test(sRhs) && !isConcreteSumSegment(sRhs)) continue;
 
         const alreadyHasSum = claims.some(c =>
@@ -1618,7 +1642,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
     const greekOrVar = '(?:theta|alpha|beta|gamma|phi|varepsilon|pi|[a-zA-Z])';
     s = s
       .replace(/\\\(|\\\)/g, '')
-      .replace(/\\times|\\cdot/g, '*')
+      .replace(/\\times(?![a-zA-Z])|\\cdot(?![a-zA-Z])/g, '*')
       .replace(/\\log_\{?([a-zA-Z0-9]+)\}?\s*(?:\*|\s)*\(([^()]+)\)/g, '(log($2)/log($1))')
       .replace(/\\log_\{?([a-zA-Z0-9]+)\}?\s*(?:\*|\s)*([a-zA-Z0-9]+)/g, '(log($2)/log($1))')
       .replace(new RegExp(`(?<=[a-zA-Z0-9)])\\\\(sin|cos|tan|sec|csc|cot|log|ln)\\s*(\\d+(?:\\.\\d+)?(?:\\s*${greekOrVar})?)(?!\\s*\\()`, 'g'), '*$1($2)')
@@ -2675,7 +2699,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       .replace(/\\(?:,|;|!|:)\s*/g, ' ')
       .replace(/\}\s*\r?\n\s*\{/g, '}{')
       .replace(/([=+\-*/])\s*\r?\n\s*(?!\\\]|\$\$|#|\*|-?\s*\d+\.\s)/g, '$1 ')
-      .replace(/\r?\n\s*([+\-]\s*(?:\\(?:frac|dfrac|tfrac|left|sqrt)\b|[a-zA-Z0-9(]))/g, ' $1')
+      .replace(/\r?\n\s*([+\-]\s*(?:\\(?:frac|dfrac|tfrac|left|right|sqrt|sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr)\b|[a-zA-Z0-9(]))/g, ' $1')
       .replace(/\r?\n\s*=\s*/g, ' = ')
       .replace(/\\begin\{aligned\}|\\end\{aligned\}|&/g, ' ')
       .replace(/\$\s*(?:[,;:]|\b(?:and|or|so|then|gives?|yields?|means?|implies?|produces?|leaves?|shows?|becomes?|which|where|while)\b)[^$\n]*\$/gi, '\n')
@@ -2689,7 +2713,9 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
     let cleanBlock = block
       .replace(/\\tag\s*\{[^{}]*\}/g, ' ')
       .replace(/\\(?:,|;|!|:|quad|qquad)\s*/g, ' ')
-      .replace(/\\(?:left|right)\b/g, ' ')
+      .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr)\b/g, ' ')
+      .replace(/\(\s*(?:[a-zA-Z\\]+\s*)?\\(?:text|mathrm)\s*\{\s*(?:in\s+)?(?:radians?|degrees?|rad|deg)\s*\}\s*\)/gi, ' ')
+      .replace(/\(\s*(?:[a-zA-Z]+\s+)?(?:in\s+)?(?:radians?|degrees?)\s*\)/gi, ' ')
       .replace(/\\text\{\s*(for(?:\s+(?:all|every|any))?(?:\s+(?:real|positive|negative|non-?negative|non-?zero|nonzero|integer|natural)\s*(?:numbers?|values?)?)?|where|when|whenever|if|with|and|or|assuming|provided(?:\s+that)?|valid(?:\s+for)?)\s*\}/gi, ' $1 ')
       .replace(/\\\[|\\\]|\\\(|\\\)|\\text\{[^}]*\}|\$/g, ' ')
       .replace(/\(\s*(?:since|because|as)\s+[^()\n]*\)/gi, ' ')
@@ -2722,6 +2748,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
     cleanBlock = cleanBlock.replace(/\s*(?:<|>|\\lt|\\gt)\s*0\s*\.?\s*$/g, '').trim();
 
     if (cleanBlock.includes('<') || cleanBlock.includes('>') || cleanBlock.includes('≈') || cleanBlock.includes('~') || /\\(?:approx|thickapprox)\b/.test(cleanBlock)) continue;
+    if (/\\(?:cdots|ldots|dots|vdots|ddots)\b|\.\.\./.test(cleanBlock)) continue;
     if (/\b(?:d|dt|dx|dy)\b\s*=\s*/.test(cleanBlock)) continue;
     if (/\\int|∫|\\sum(?![a-zA-Z])|\\(?:d|t)?frac\{d(?:\^\s*\{?\d+\}?)?[a-zA-Z0-9_\\{}\s()]*\}\{d|\\lim\b/i.test(cleanBlock)) continue;
 
@@ -2774,6 +2801,18 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
 
       let normLhs = normalizeSymbolicSide(lhsRaw);
       let normRhs = normalizeSymbolicSide(rhsRaw);
+      // Guard against truncated multi-line fragments with unbalanced parentheses or brackets
+      const hasBalancedDelims = (exprStr) => {
+        let p = 0, b = 0;
+        for (const ch of String(exprStr || '')) {
+          if (ch === '(') p++;
+          else if (ch === ')') { p--; if (p < 0) return false; }
+          else if (ch === '[') b++;
+          else if (ch === ']') { b--; if (b < 0) return false; }
+        }
+        return p === 0 && b === 0;
+      };
+      if (!hasBalancedDelims(normLhs) || !hasBalancedDelims(normRhs)) continue;
       if (algebraicDefinitions['r_s']) {
         normLhs = normLhs.replace(/\brs\b/g, 'r_s');
         normRhs = normRhs.replace(/\brs\b/g, 'r_s');
@@ -4161,6 +4200,34 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
     } catch (_) {}
   }
 
+  // 10d. v1.9.16 Modular CAS Extractors (Counterexamples, Inequalities, ODEs, Linear Algebra, SI Unit Conversions)
+  if (promptStr) {
+    const modularClaims = [
+      ...extractCounterexampleRefutationClaims({ text, promptStr, normalizeSymbolicSide }),
+      ...extractInequalitySolutionClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
+      ...extractOdeSolutionClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
+      ...extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
+      ...extractUnitConversionClaims({ text, promptStr, extractBoxedMatches })
+    ];
+    if (modularClaims.length > 0) {
+      const hasEigenvalueClaim = modularClaims.some(c => c.claim_type === 'eigenvalues');
+      const hasInequalityClaim = modularClaims.some(c => c.claim_type === 'inequality_solution');
+      for (let i = claims.length - 1; i >= 0; i--) {
+        if (claims[i].claim_type === 'unverified_boxed_answer') {
+          claims.splice(i, 1);
+        } else if (hasEigenvalueClaim && claims[i].claim_type === 'equation_solution' && /^[lLλ]$/.test(String(claims[i].data?.variable || ''))) {
+          // Characteristic polynomial roots are authoritatively verified by the matrix eigenvalues verifier
+          claims.splice(i, 1);
+        } else if (hasInequalityClaim && claims[i].claim_type === 'equation_solution') {
+          // Auxiliary critical-point equations (e.g. x-1=0, x+3=0, x-2=0 in a sign chart) must not hijack
+          // an inequality prompt into a single-factor equation recovery; inequality_solution verifies the full set.
+          claims.splice(i, 1);
+        }
+      }
+      claims.push(...modularClaims);
+    }
+  }
+
   if (promptStr) {
     for (const c of claims) {
       c.userPrompt = promptStr;
@@ -5389,6 +5456,12 @@ async function runDeterministicVerification(claim, userPrompt = '') {
     Boolean(claim.data?.forceSympy) ||
     claim.claim_type === 'equation_equivalence' ||
     claim.claim_type === 'summation' ||
+    claim.claim_type === 'counterexample_refutation' ||
+    claim.claim_type === 'inequality_solution' ||
+    claim.claim_type === 'ode_solution' ||
+    claim.claim_type === 'unit_conversion' ||
+    claim.domain === 'linear_algebra' ||
+    ['eigenvalues', 'determinant', 'dot_product', 'cross_product', 'matrix_inverse', 'matrix_multiply'].includes(claim.claim_type) ||
     (claim.claim_type === 'equation_solution' && Boolean(claim.data?.is_periodic)) ||
     (claim.claim_type === 'symbolic_equivalence' && Boolean(
       claim.data?.symbol_bindings ||
@@ -6342,6 +6415,21 @@ function auditPromptClaimFidelity(claims, prompt, verificationResults = null) {
         isUncertainty: check.status !== 'INVALID',
         uncertaintyTarget: 'antiderivative',
         reason: 'Prompt requested an indefinite integral / antiderivative, but no verified antiderivative claim was established.'
+      };
+    }
+  }
+
+  // 6c. Explicit Matrix Eigenvalue Queries
+  if (/\beigenvalues?\b/i.test(prompt) && (/\\begin\{[bpvV]?matrix\}/.test(prompt) || /\[\s*\[[^\]]+\]\s*,\s*\[[^\]]+\]\s*\]/.test(prompt))) {
+    const check = hasAffirmativelyVerifiedClaim(c => c.claim_type === 'eigenvalues');
+    if (!check.ok) {
+      return {
+        valid: false,
+        primaryClaimVerified: false,
+        primaryClaimStatus: check.status,
+        isUncertainty: check.status !== 'INVALID',
+        uncertaintyTarget: 'eigenvalues',
+        reason: 'Prompt requested matrix eigenvalues, but no verified eigenvalues claim was established (intermediate characteristic-polynomial algebra alone cannot certify final eigenvalues).'
       };
     }
   }
