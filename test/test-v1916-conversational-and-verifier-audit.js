@@ -267,6 +267,34 @@ async function runTest(name, fn) {
     assert.strictEqual(rIjk.invalidClaims.length, 0);
   });
 
+  await runTest('T2.8 Live-staging reconciliation fixes: inline \\(...\\) antiderivative gloss on M5_ODE_IVP and unboxed bold eigenvalues on M6', async () => {
+    // Exact M5_ODE_IVP pattern from live staging eb8674c: trailing gloss after \) must NOT leak into proposed_antiderivative
+    const m5Live = [
+      'Recall that',
+      '* \\(\\displaystyle\\int \\frac{1}{y}\\,dy = \\ln|y| + C_1\\) (the natural log of the absolute value of \\(y\\)),',
+      '* \\(\\displaystyle\\int 3\\,dx = 3x + C_2\\).',
+      '\\[ \\boxed{\\,y(x)=2\\,e^{3x}\\,}. \\]'
+    ].join('\n');
+    const rM5Live = await verifyResponseClaims(m5Live, 'Solve dy/dx = 3y, given y(0) = 2.');
+    assert(rM5Live.claims.some(c => c.claim_type === 'ode_solution'), 'Missing ode_solution');
+    assert.strictEqual(rM5Live.invalidClaims.length, 0, `Unexpected invalid: ${JSON.stringify(rM5Live.invalidClaims)}`);
+    assert.strictEqual((rM5Live.unknownClaims || []).length, 0, `Expected 0 UNKNOWN on M5, got: ${JSON.stringify(rM5Live.unknownClaims)}`);
+
+    // Exact M6_Eigenvalues unboxed pattern from live staging eb8674c
+    const pEig = 'Find the eigenvalues of \\begin{bmatrix}2&1\\\\1&2\\end{bmatrix}.';
+    const m6Live = 'Expanding gives $(2-\\lambda)^2 - 1 = (1-\\lambda)(3-\\lambda)$.\nThe eigenvalues of the matrix \\(\\begin{bmatrix}2&1\\\\1&2\\end{bmatrix}\\) are **1** and **3**.';
+    const rM6Live = await verifyResponseClaims(m6Live, pEig);
+    assert(rM6Live.claims.some(c => c.claim_type === 'eigenvalues'), 'M6 unboxed bold eigenvalues MUST extract eigenvalues claim');
+    assert.strictEqual(rM6Live.invalidClaims.length, 0);
+    assert.strictEqual((rM6Live.unknownClaims || []).length, 0);
+
+    // Negative control: valid intermediate algebra + wrong unboxed eigenvalues MUST be rejected!
+    const m6Wrong = 'Expanding gives $(2-\\lambda)^2 - 1 = (1-\\lambda)(3-\\lambda)$.\nThe eigenvalues of the matrix \\(\\begin{bmatrix}2&1\\\\1&2\\end{bmatrix}\\) are **4** and **1**.';
+    const rM6Wrong = await verifyResponseClaims(m6Wrong, pEig);
+    assert(rM6Wrong.invalidClaims.some(ic => ic.verification?.status === 'INCORRECT_EIGENVALUES'),
+      `Wrong unboxed eigenvalues must be rejected, got ${JSON.stringify(rM6Wrong.verificationResults)}`);
+  });
+
   console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
   process.exit(failed > 0 ? 1 : 0);
 })();

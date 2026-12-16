@@ -143,6 +143,7 @@ function extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, ex
       let proposedList = null;
       const parseEigList = (str) => {
         const cleaned = String(str || '')
+          .replace(/\*\*|\*/g, '')
           .replace(/\\lambda(?:_\{?\d+\}?)?\s*=\s*/gi, '')
           .replace(/\b(?:lambda|λ|L)(?:_\{?\d+\}?)?\s*=\s*/gi, '')
           .replace(/\b(?:eigenvalues?\s*(?:are|:)?|and)\b/gi, ',')
@@ -158,7 +159,9 @@ function extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, ex
       };
       if (lastBoxStr) proposedList = parseEigList(lastBoxStr);
       if (!proposedList) {
-        const eigM = rClean.match(/\beigenvalues?\s+(?:are|is|:)\s*([^\n.?!]+)/i);
+        const eigM =
+          rClean.match(/\beigenvalues?\s+(?:of\s+[^.\n]{0,120}?\s+)?(?:are|is|:)\s*([^\n.?!]+)/i) ||
+          rClean.match(/((?:\\lambda|lambda|λ|L)_\{?1\}?\s*=\s*[^,\n.;]+(?:\s*[,;]\s*(?:\\lambda|lambda|λ|L)_\{?\d+\}?\s*=\s*[^,\n.;]+)+)/i);
         if (eigM) proposedList = parseEigList(eigM[1]);
       }
       if (proposedList) {

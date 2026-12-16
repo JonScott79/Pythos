@@ -945,7 +945,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
   }
 
   // 1b. Indefinite Integrals / Antiderivatives (e.g. \int 2x\,dx = x^2 + C or ∫ 3t^2 dt = t^3 + C)
-  const indefIntegralRegex = /(?:\\int(?!\s*_)|∫(?!\s*_))\s*([^=$\n]+?)\s*(?:\\,|\\;|\\!|\s|\*)*d([a-zA-Z])\s*=\s*([^$\n]+?)(?=\$|\\\]|\\quad|\\\\|\.\s+(?:Final|Therefore|Thus|So|Hence|[A-Z])|\n|$)/g;
+  const indefIntegralRegex = /(?:\\int(?!\s*_)|∫(?!\s*_))\s*([^=$\n]+?)\s*(?:\\,|\\;|\\!|\s|\*)*d([a-zA-Z])\s*=\s*([^$\n]+?)(?=\$|\\\)|\\\]|\\quad|\\qquad|\\\\|\.\s+(?:Final|Therefore|Thus|So|Hence|[A-Z])|\n|$)/g;
   while ((match = indefIntegralRegex.exec(text)) !== null) {
     if (hasAbstractFunctionPlaceholder(match[0])) continue;
     let rawIntegrand = match[1].trim()
@@ -6415,6 +6415,21 @@ function auditPromptClaimFidelity(claims, prompt, verificationResults = null) {
         isUncertainty: check.status !== 'INVALID',
         uncertaintyTarget: 'antiderivative',
         reason: 'Prompt requested an indefinite integral / antiderivative, but no verified antiderivative claim was established.'
+      };
+    }
+  }
+
+  // 6c. Explicit Matrix Eigenvalue Queries
+  if (/\beigenvalues?\b/i.test(prompt) && (/\\begin\{[bpvV]?matrix\}/.test(prompt) || /\[\s*\[[^\]]+\]\s*,\s*\[[^\]]+\]\s*\]/.test(prompt))) {
+    const check = hasAffirmativelyVerifiedClaim(c => c.claim_type === 'eigenvalues');
+    if (!check.ok) {
+      return {
+        valid: false,
+        primaryClaimVerified: false,
+        primaryClaimStatus: check.status,
+        isUncertainty: check.status !== 'INVALID',
+        uncertaintyTarget: 'eigenvalues',
+        reason: 'Prompt requested matrix eigenvalues, but no verified eigenvalues claim was established (intermediate characteristic-polynomial algebra alone cannot certify final eigenvalues).'
       };
     }
   }
