@@ -731,7 +731,11 @@ function extractActiveProblemState(messages = [], preflightFacts = [], options =
     }
 
     const turnTaskCls = classifyUserTask(msg.content);
+    const isConversationalMetaTurn = Boolean(currentActive && !extractedEq && (
+      /\b(?:go\s+back\s+to\s+(?:step|line|part)\s*#?\d+|(?:on|in|about)\s+(?:step|line)\s*#?\d+|why\s+did\s+(?:the\s+)?[-+]?\d+[^\n?]{0,28}\s+(?:cancel|disappear|vanish|drop|become|change)|slow\s+down|too\s+fast|shorter\s+please|explain\s+(?:it\s+)?(?:shorter|briefly|concisely)|use\s+an?\s+analogy|stressed|anxious|overwhelmed|test\s+tomorrow|exam\s+tomorrow)\b/i.test(msg.content)
+    ));
     const isFollowUpCritiqueOrExplain = Boolean(currentActive && (
+      isConversationalMetaTurn ||
       turnTaskCls.requiresExplanation || turnTaskCls.requiresCritique ||
       /\b(?:you\s+returned|explain\s+why|does\s+not\s+allow|rejected\s+root|other\s+(?:quadratic\s+)?root|original\s+equation|do\s+not\s+simply\s+repeat)\b/i.test(msg.content)
     ));

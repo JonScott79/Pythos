@@ -861,6 +861,185 @@ class TestF24_VerifierConsensus(unittest.TestCase):
         self.assertEqual(res["first_invalid_step"], 1)
 
 
+# ============================================================
+# F25: v1.9.16 Expanded CAS Verifiers (Counterexamples, Inequalities, ODEs, LinAlg, Units)
+# ============================================================
+
+class TestF25_V1916ExpandedVerifiers(unittest.TestCase):
+    """Positive & adversarial tests for the 5 new v1.9.16 deterministic verifiers."""
+
+    def test_counterexample_refutation_valid_and_adversarial(self):
+        ok = dispatch_verification({
+            "domain": "algebra",
+            "claim_type": "counterexample_refutation",
+            "data": {"lhs": "sin(x) + cos(x)", "rhs": "1", "variable": "x", "point": "pi/4"}
+        })
+        self.assertTrue(ok["verified"])
+        self.assertEqual(ok["status"], "VERIFIED")
+
+        bogus_eq = dispatch_verification({
+            "domain": "algebra",
+            "claim_type": "counterexample_refutation",
+            "data": {"lhs": "sin(x) + cos(x)", "rhs": "1", "variable": "x", "point": "0"}
+        })
+        self.assertFalse(bogus_eq["verified"])
+        self.assertEqual(bogus_eq["status"], "INVALID_COUNTEREXAMPLE")
+
+        bogus_pole = dispatch_verification({
+            "domain": "algebra",
+            "claim_type": "counterexample_refutation",
+            "data": {"lhs": "tan(x)", "rhs": "sin(x)/cos(x)", "variable": "x", "point": "pi/2"}
+        })
+        self.assertFalse(bogus_pole["verified"])
+        self.assertEqual(bogus_pole["status"], "INVALID_COUNTEREXAMPLE_DOMAIN")
+
+    def test_inequality_solution_and_pole_endpoint_guard(self):
+        ok = dispatch_verification({
+            "domain": "algebra",
+            "claim_type": "inequality_solution",
+            "data": {"inequality": "(x - 1)*(x + 3)/(x - 2) >= 0", "variable": "x", "proposed_intervals": "[-3, 1] U (2, oo)"}
+        })
+        self.assertTrue(ok["verified"])
+        self.assertEqual(ok["status"], "VERIFIED")
+
+        pole_err = dispatch_verification({
+            "domain": "algebra",
+            "claim_type": "inequality_solution",
+            "data": {"inequality": "(x - 1)*(x + 3)/(x - 2) >= 0", "variable": "x", "proposed_intervals": "[-3, 1] U [2, oo)"}
+        })
+        self.assertFalse(pole_err["verified"])
+        self.assertEqual(pole_err["status"], "DOMAIN_ENDPOINT_VIOLATION")
+
+        abs_ok = dispatch_verification({
+            "domain": "algebra",
+            "claim_type": "inequality_solution",
+            "data": {"inequality": "|2*x - 1| < 3", "variable": "x", "proposed_intervals": "-1 < x < 2"}
+        })
+        self.assertTrue(abs_ok["verified"])
+
+        abs_ep_err = dispatch_verification({
+            "domain": "algebra",
+            "claim_type": "inequality_solution",
+            "data": {"inequality": "|2*x - 1| < 3", "variable": "x", "proposed_intervals": "[-1, 2]"}
+        })
+        self.assertFalse(abs_ep_err["verified"])
+        self.assertEqual(abs_ep_err["status"], "INCORRECT_INEQUALITY_ENDPOINTS")
+
+    def test_ode_solution_and_initial_conditions(self):
+        ok = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "ode_solution",
+            "data": {"ode": "dy/dx = 3*y", "proposed_solution": "y = 2*exp(3*x)", "initial_conditions": ["y(0) = 2"]}
+        })
+        self.assertTrue(ok["verified"])
+
+        bad_ic = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "ode_solution",
+            "data": {"ode": "dy/dx = 3*y", "proposed_solution": "y = 3*exp(3*x)", "initial_conditions": ["y(0) = 2"]}
+        })
+        self.assertFalse(bad_ic["verified"])
+        self.assertEqual(bad_ic["status"], "INITIAL_CONDITION_MISMATCH")
+
+        bad_ode = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "ode_solution",
+            "data": {"ode": "dy/dx = 3*y", "proposed_solution": "y = 2*exp(2*x)", "initial_conditions": ["y(0) = 2"]}
+        })
+        self.assertFalse(bad_ode["verified"])
+        self.assertEqual(bad_ode["status"], "INCORRECT_ODE_SOLUTION")
+
+        second_order = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "ode_solution",
+            "data": {"ode": "y'' + y = 0", "proposed_solution": "y = cos(x) + 2*sin(x)", "initial_conditions": ["y(0) = 1", "y'(0) = 2"]}
+        })
+        self.assertTrue(second_order["verified"])
+
+    def test_linear_algebra_operations(self):
+        eig_ok = dispatch_verification({
+            "domain": "linear_algebra",
+            "claim_type": "eigenvalues",
+            "data": {"matrix": [[2, 1], [1, 2]], "proposed_eigenvalues": [1, 3]}
+        })
+        self.assertTrue(eig_ok["verified"])
+
+        eig_bad = dispatch_verification({
+            "domain": "linear_algebra",
+            "claim_type": "eigenvalues",
+            "data": {"matrix": [[2, 1], [1, 2]], "proposed_eigenvalues": [1, 4]}
+        })
+        self.assertFalse(eig_bad["verified"])
+        self.assertEqual(eig_bad["status"], "INCORRECT_EIGENVALUES")
+
+        det_ok = dispatch_verification({
+            "domain": "linear_algebra",
+            "claim_type": "determinant",
+            "data": {"matrix": [[1, 2, 3], [0, 1, 4], [5, 6, 0]], "proposed_determinant": 1}
+        })
+        self.assertTrue(det_ok["verified"])
+
+        dot_ok = dispatch_verification({
+            "domain": "linear_algebra",
+            "claim_type": "dot_product",
+            "data": {"vector_a": [1, 2, -1], "vector_b": [3, 0, 3], "proposed_dot_product": 0, "proposed_orthogonal": True}
+        })
+        self.assertTrue(dot_ok["verified"])
+
+        cross_ok = dispatch_verification({
+            "domain": "linear_algebra",
+            "claim_type": "cross_product",
+            "data": {"vector_a": [1, 2, 3], "vector_b": [4, 5, 6], "proposed_vector": [-3, 6, -3]}
+        })
+        self.assertTrue(cross_ok["verified"])
+
+        cross_bad = dispatch_verification({
+            "domain": "linear_algebra",
+            "claim_type": "cross_product",
+            "data": {"vector_a": [1, 2, 3], "vector_b": [4, 5, 6], "proposed_vector": [-3, -6, -3]}
+        })
+        self.assertFalse(cross_bad["verified"])
+        self.assertEqual(cross_bad["status"], "INCORRECT_CROSS_PRODUCT")
+
+        inv_ok = dispatch_verification({
+            "domain": "linear_algebra",
+            "claim_type": "matrix_inverse",
+            "data": {"matrix": [[1, 2], [3, 4]], "proposed_inverse": [[-2, 1], ["3/2", "-1/2"]]}
+        })
+        self.assertTrue(inv_ok["verified"])
+
+    def test_physics_unit_conversion_and_dimensional_mismatch(self):
+        ok = dispatch_verification({
+            "domain": "physics",
+            "claim_type": "unit_conversion",
+            "data": {"source_value": 72, "source_unit": "km/h", "target_value": 20, "target_unit": "m/s"}
+        })
+        self.assertTrue(ok["verified"])
+
+        bad_val = dispatch_verification({
+            "domain": "physics",
+            "claim_type": "unit_conversion",
+            "data": {"source_value": 72, "source_unit": "km/h", "target_value": 25, "target_unit": "m/s"}
+        })
+        self.assertFalse(bad_val["verified"])
+        self.assertEqual(bad_val["status"], "INCORRECT_UNIT_CONVERSION")
+
+        bad_dim = dispatch_verification({
+            "domain": "physics",
+            "claim_type": "unit_conversion",
+            "data": {"source_value": 10, "source_unit": "m", "target_value": 10, "target_unit": "s"}
+        })
+        self.assertFalse(bad_dim["verified"])
+        self.assertEqual(bad_dim["status"], "INCOMPATIBLE_DIMENSIONS")
+
+        deg_ok = dispatch_verification({
+            "domain": "physics",
+            "claim_type": "unit_conversion",
+            "data": {"source_value": 180, "source_unit": "deg", "target_value": "pi", "target_unit": "rad"}
+        })
+        self.assertTrue(deg_ok["verified"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

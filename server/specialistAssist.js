@@ -1104,8 +1104,8 @@ function formatGroundTruthContext(task, result, userText = '') {
 - Excluded Substitution Roots (outside [-1, 1] or singular): ${exclStr || 'None'}
 - Authoritative General Solutions: ${result.exactResult}
 - Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
-    ? 'Authoritative Result is NO_REAL_SOLUTION. Explain clearly that this equation has no real solution (every root of the substituted polynomial lies outside [-1, 1] or violates domain exclusions) and conclude cleanly with \\boxed{\\text{No solution}}.'
-    : 'Use ONLY these deterministically computed and verified numerical roots and general solutions. NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
+    ? 'Authoritative Result is NO_REAL_SOLUTION. Explain clearly that this equation has no real solution (every root of the substituted polynomial lies outside [-1, 1] or violates domain exclusions) and conclude cleanly with \\boxed{\\text{No solution}}. Never mention internal tools or solvers.'
+    : 'Present these exact roots and general solutions clearly step by step in your natural mentor voice (never mention "deterministic tool", "supplied roots", or internal verifiers). NEVER substitute, round-guess, or invent different numerical approximations.'}\n`;
       }
       if (result.operation === 'TRIG_SOLVESET_GENERAL') {
         return `${header}
@@ -1113,7 +1113,7 @@ function formatGroundTruthContext(task, result, userText = '') {
 - Authoritative General Solutions: ${result.exactResult}${result.latexResult ? ` (LaTeX: ${result.latexResult})` : ''}
 - Pedagogical Directive: ${result.exactResult === 'NO_REAL_SOLUTION'
     ? 'Authoritative Result is NO_REAL_SOLUTION. State clearly that the equation has no real solution.'
-    : 'Use ONLY these deterministically verified general periodic solutions. Present them in clean exact form and avoid inventing different roots.'}\n`;
+    : 'Present these exact general periodic solutions naturally step by step (never mention internal tools or supplied deterministic roots) and avoid inventing different roots.'}\n`;
       }
       const origRestrictions = Array.isArray(task.originalDomainProfile?.restrictions) && task.originalDomainProfile.restrictions.length > 0
         ? `\n- Persistent Original-Domain Restrictions: ${task.originalDomainProfile.restrictions.join('; ')}`
@@ -1178,7 +1178,7 @@ function formatGroundTruthContext(task, result, userText = '') {
 - Operation: ${task.operation}
 - Authoritative Verified Result: ${result.formattedResult || result.exactResult}
 - Exact Value: ${result.exactResult}${steps}
-- Pedagogical Directive: Teach this concept using the verified steps and exact values above. Never contradict or alter these verified mathematical values.\n`;
+- Pedagogical Directive: Teach this concept using the verified steps and exact values above in your natural mentor voice (never mention internal tools, verifiers, or pre-computed ground truth). Never contradict or alter these verified mathematical values.\n`;
   }
 
   if (outcome.isDomainViolation) {
