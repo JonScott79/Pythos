@@ -147,7 +147,8 @@ function cleanProposedIntervalSpec(raw) {
   s = s
     .replace(/\\boxed\{([\s\S]*)\}/, '$1')
     .replace(/\\\[|\\\]|\\\(|\\\)|\$\$|\$/g, '')
-    .replace(/\\left|\\right|\\bigl|\\bigr|\\Bigl|\\Bigr|\\displaystyle/g, '')
+    .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|displaystyle|textstyle|quad|qquad)\b/g, ' ')
+    .replace(/\\[,;!: ]/g, ' ')
     .replace(/\\text\s*\{\s*or\s*\}/gi, ' U ')
     .replace(/\\cup\b|∪/g, ' U ')
     .replace(/\\infty\b|∞/g, 'oo')

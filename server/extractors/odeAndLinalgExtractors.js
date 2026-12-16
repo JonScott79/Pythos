@@ -10,6 +10,8 @@
 function stripMathDelims(str) {
   return String(str || '')
     .replace(/\\\[|\\\]|\\\(|\\\)|\$\$|\$/g, ' ')
+    .replace(/\\langle\b/g, '⟨')
+    .replace(/\\rangle\b/g, '⟩')
     .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|displaystyle|textstyle|quad|qquad)\b/g, ' ')
     .replace(/\\[,;!: ]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -216,17 +218,48 @@ function extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, ex
     const va = crossPromptM[1].split(',').map(s => normalizeSymbolicSide(s.trim()));
     const vb = crossPromptM[2].split(',').map(s => normalizeSymbolicSide(s.trim()));
     if (va.length === 3 && vb.length === 3) {
+      const parseIjkVector = (src) => {
+        const s = String(src || '')
+          .replace(/\\(?:mathbf|vec|hat|boldsymbol)\s*\{\s*([ijk])\s*\}/gi, '$1')
+          .replace(/\\(?:hat|vec)\s*([ijk])\b/gi, '$1')
+          .replace(/\u2212/g, '-')
+          .replace(/\s+/g, '');
+        if (!/[ijk]/i.test(s)) return null;
+        const terms = s.match(/[+-]?(?:\d+(?:\.\d+)?(?:\/\d+)?)?[ijk]/gi);
+        if (!terms || terms.length === 0) return null;
+        // Ensure the string is essentially a linear combination of i, j, k (possibly after '=')
+        const rhsOnly = s.includes('=') ? s.slice(s.lastIndexOf('=') + 1) : s;
+        const rhsTerms = rhsOnly.match(/[+-]?(?:\d+(?:\.\d+)?(?:\/\d+)?)?[ijk]/gi);
+        if (!rhsTerms || rhsTerms.join('') !== rhsOnly) return null;
+        const comps = { i: '0', j: '0', k: '0' };
+        for (const t of rhsTerms) {
+          const axis = t.slice(-1).toLowerCase();
+          const coeff = t.slice(0, -1);
+          comps[axis] = (coeff === '' || coeff === '+') ? '1' : (coeff === '-' ? '-1' : coeff.replace(/^\+/, ''));
+        }
+        return [comps.i, comps.j, comps.k];
+      };
+
+      const parseTupleVector = (src) => {
+        const cleaned = String(src || '').replace(/\u2212/g, '-');
+        const m = cleaned.match(/[(\[<⟨]\s*([-+*/^0-9.\s]+)\s*,\s*([-+*/^0-9.\s]+)\s*,\s*([-+*/^0-9.\s]+)\s*[)\]>⟩]/);
+        if (m) return [m[1].replace(/\s+/g, ''), m[2].replace(/\s+/g, ''), m[3].replace(/\s+/g, '')];
+        // Also support column vector \begin{bmatrix} -3 \\ 6 \\ -3 \end{bmatrix}
+        const colM = cleaned.match(/\\begin\{[bp]?matrix\}\s*([-+*/^0-9.\s]+)\s*\\\\\s*([-+*/^0-9.\s]+)\s*\\\\\s*([-+*/^0-9.\s]+)\s*\\end\{[bp]?matrix\}/);
+        if (colM) return [colM[1].replace(/\s+/g, ''), colM[2].replace(/\s+/g, ''), colM[3].replace(/\s+/g, '')];
+        return null;
+      };
+
       let propVec = null;
-      const vecRe = /[(\[<⟨]\s*([-+*/^0-9.\s]+)\s*,\s*([-+*/^0-9.\s]+)\s*,\s*([-+*/^0-9.\s]+)\s*[)\]>⟩]/g;
       if (lastBoxStr) {
-        const bm = vecRe.exec(lastBoxStr);
-        if (bm) propVec = [bm[1].trim(), bm[2].trim(), bm[3].trim()];
+        propVec = parseTupleVector(lastBoxStr) || parseIjkVector(lastBoxStr);
       }
       if (!propVec) {
-        const allVecs = [...rClean.matchAll(/[(\[<⟨]\s*([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*[)\]>⟩]/g)];
-        if (allVecs.length > 0) {
-          const lastV = allVecs[allVecs.length - 1];
-          propVec = [lastV[1].trim(), lastV[2].trim(), lastV[3].trim()];
+        // Only take vectors explicitly appearing after '=' so we never grab input vector vb!
+        const eqVecs = [...rClean.replace(/\u2212/g, '-').matchAll(/=\s*[(\[<⟨]\s*([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*[)\]>⟩]/g)];
+        if (eqVecs.length > 0) {
+          const lastV = eqVecs[eqVecs.length - 1];
+          propVec = [lastV[1].replace(/\s+/g, ''), lastV[2].replace(/\s+/g, ''), lastV[3].replace(/\s+/g, '')];
         }
       }
       if (propVec) {

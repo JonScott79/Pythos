@@ -249,13 +249,22 @@ async function runTest(name, fn) {
     assert.strictEqual(rM5.invalidClaims.length, 0);
     assert.strictEqual((rM5.unknownClaims || []).length, 0, `M5 had UNKNOWN: ${JSON.stringify(rM5.unknownClaims)}`);
 
-    // M4_Inequality_Rational: auxiliary sign-chart equations x-1=0, x+3=0, x-2=0 must NOT hijack inequality_solution
-    const m4Resp = 'Critical points: $x - 1 = 0 \\implies x = 1$, $x + 3 = 0 \\implies x = -3$, and excluded pole $x - 2 = 0 \\implies x = 2$. Testing intervals yields $$\\boxed{[-3, 1] \\cup (2, \\infty)}$$';
+    // M4_Inequality_Rational: auxiliary sign-chart equations x-1=0, x+3=0, x-2=0 + thin spaces \, \; in boxed intervals
+    const m4Resp = 'Critical points: $x - 1 = 0 \\implies x = 1$, $x + 3 = 0 \\implies x = -3$, and excluded pole $x - 2 = 0 \\implies x = 2$. Testing intervals yields $$\\boxed{\\,[-3,\\,1]\\;\\cup\\;(2,\\;\\infty)\\,}$$';
     const rM4 = await verifyResponseClaims(m4Resp, 'Solve \\frac{(x-1)(x+3)}{x-2} \\geq 0');
     assert(rM4.claims.some(c => c.claim_type === 'inequality_solution'));
     assert(!rM4.claims.some(c => c.claim_type === 'equation_solution'), 'Auxiliary critical-point equation_solution must not hijack inequality');
     assert.strictEqual(rM4.invalidClaims.length, 0);
-    assert.strictEqual((rM4.unknownClaims || []).length, 0);
+    assert.strictEqual((rM4.unknownClaims || []).length, 0, `M4 had UNKNOWN: ${JSON.stringify(rM4.unknownClaims)}`);
+
+    // M7_CrossProduct: \langle...\rangle and i,j,k vector notation must parse & verify cleanly
+    const pCross = 'Calculate (1,2,3) \\times (4,5,6).';
+    const rAngle = await verifyResponseClaims('We compute $(1,2,3) \\times (4,5,6)$ and obtain $$\\boxed{\\langle -3, 6, -3 \\rangle}$$', pCross);
+    assert(rAngle.claims.some(c => c.claim_type === 'cross_product'));
+    assert.strictEqual(rAngle.invalidClaims.length, 0);
+    const rIjk = await verifyResponseClaims('Expanding the determinant gives $$\\boxed{-3\\mathbf{i} + 6\\mathbf{j} - 3\\mathbf{k}}$$', pCross);
+    assert(rIjk.claims.some(c => c.claim_type === 'cross_product'));
+    assert.strictEqual(rIjk.invalidClaims.length, 0);
   });
 
   console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
