@@ -18,7 +18,7 @@ const {
 } = require('../server/conversationalEngine');
 const { INTENTS, classifyStudentIntent } = require('../server/studentIntentClassifier');
 const { extractActiveProblemState } = require('../server/contextManager');
-const { verifyResponseClaims } = require('../server/verificationBridge');
+const { extractClaims, verifyResponseClaims } = require('../server/verificationBridge');
 
 let passed = 0;
 let failed = 0;
@@ -293,6 +293,62 @@ async function runTest(name, fn) {
     const rM6Wrong = await verifyResponseClaims(m6Wrong, pEig);
     assert(rM6Wrong.invalidClaims.some(ic => ic.verification?.status === 'INCORRECT_EIGENVALUES'),
       `Wrong unboxed eigenvalues must be rejected, got ${JSON.stringify(rM6Wrong.verificationResults)}`);
+  });
+
+  await runTest('T2.9 Hotfix: LaTeX text-command eigenvalue extraction (\\text{and}, \\text{,}, \\mathrm{and}, mixed LaTeX) + negative controls', async () => {
+    const pEig = 'Find the eigenvalues of \\begin{bmatrix}2&1\\\\1&2\\end{bmatrix}.';
+    const positiveCases = [
+      ['prod_repro_text_and', 'Computing $\\det(A-\\lambda I) = (2-\\lambda)^2 - 1 = (1-\\lambda)(3-\\lambda) = 0$. Therefore $$\\boxed{1 \\text{ and } 3}$$'],
+      ['text_comma', 'The eigenvalues are $$\\boxed{1\\text{, }3}$$'],
+      ['lambda_text_and', 'The eigenvalues are $$\\boxed{\\lambda_1 = 1 \\text{ and } \\lambda_2 = 3}$$'],
+      ['mathrm_and', 'The eigenvalues are $$\\boxed{1 \\mathrm{ and } 3}$$'],
+      ['text_label_and', 'Result: $$\\boxed{\\text{eigenvalues: } 1 \\text{ and } 3}$$'],
+      ['boxed_prose_of_A_are', 'Result: $$\\boxed{\\text{The eigenvalues of } A \\text{ are } 1 \\text{ and } 3}$$'],
+      ['boxed_prose_are', 'Result: $$\\boxed{\\text{The eigenvalues are } 1 \\text{ and } 3}$$'],
+      ['nested_text_textbf', 'Result: $$\\boxed{1 \\text{\\textbf{ and }} 3}$$'],
+      ['set_braces', 'Result: $$\\boxed{\\{1, 3\\}}$$'],
+      ['plain_numeric_list', 'The eigenvalues are 1, 3.'],
+      ['markdown_bold', 'The eigenvalues of the matrix \\(\\begin{bmatrix}2&1\\\\1&2\\end{bmatrix}\\) are **1** and **3**.']
+    ];
+
+    for (const [label, resp] of positiveCases) {
+      // Confirm extracted list contains BOTH eigenvalues BEFORE SymPy verification
+      const extracted = extractClaims(resp, pEig).find(c => c.claim_type === 'eigenvalues');
+      assert(extracted, `${label}: missing eigenvalues claim in extractClaims`);
+      assert.deepStrictEqual(extracted.data.proposed_eigenvalues, ['1', '3'],
+        `${label}: expected extracted ['1', '3'], got ${JSON.stringify(extracted.data.proposed_eigenvalues)}`);
+
+      const res = await verifyResponseClaims(resp, pEig);
+      const eigIdx = res.claims.findIndex(c => c.claim_type === 'eigenvalues');
+      assert(eigIdx >= 0 && res.verificationResults[eigIdx]?.status === 'VERIFIED',
+        `${label}: expected VERIFIED, got ${JSON.stringify(res.verificationResults[eigIdx])}`);
+      assert.strictEqual(res.invalidClaims.length, 0, `${label}: unexpected invalid claims`);
+      assert.strictEqual((res.unknownClaims || []).length, 0, `${label}: unexpected unknown claims`);
+    }
+
+    // Fractional eigenvalues preserved (inner braces of \frac must not be stripped)
+    const pFrac = 'Find the eigenvalues of \\begin{bmatrix}0&1/2\\\\1/2&0\\end{bmatrix}.';
+    const rFrac = await verifyResponseClaims('The eigenvalues are $$\\boxed{\\frac{1}{2} \\text{ and } -\\frac{1}{2}}$$', pFrac);
+    const fIdx = rFrac.claims.findIndex(c => c.claim_type === 'eigenvalues');
+    assert(fIdx >= 0 && rFrac.verificationResults[fIdx]?.status === 'VERIFIED',
+      `Fractional eigenvalues with \\text{and} must verify, got ${JSON.stringify(rFrac.verificationResults[fIdx])}`);
+
+    // Negative controls: incomplete, incorrect, and extra eigenvalues MUST still be rejected by SymPy
+    const negativeCases = [
+      ['incomplete_single', 'The eigenvalues are $$\\boxed{3}$$', ['3']],
+      ['incorrect_text_and', 'The eigenvalues are $$\\boxed{1 \\text{ and } 4}$$', ['1', '4']],
+      ['extra_eigenvalue', 'The eigenvalues are $$\\boxed{1, 3 \\text{ and } 5}$$', ['1', '3', '5']]
+    ];
+    for (const [label, resp, expectedExtracted] of negativeCases) {
+      const extracted = extractClaims(resp, pEig).find(c => c.claim_type === 'eigenvalues');
+      assert(extracted, `${label}: missing eigenvalues claim`);
+      assert.deepStrictEqual(extracted.data.proposed_eigenvalues, expectedExtracted,
+        `${label}: expected extracted ${JSON.stringify(expectedExtracted)}, got ${JSON.stringify(extracted.data.proposed_eigenvalues)}`);
+
+      const res = await verifyResponseClaims(resp, pEig);
+      assert(res.invalidClaims.some(ic => ic.claim?.claim_type === 'eigenvalues' && ic.verification?.status === 'INCORRECT_EIGENVALUES'),
+        `${label}: MUST be rejected with INCORRECT_EIGENVALUES, got ${JSON.stringify(res.verificationResults)}`);
+    }
   });
 
   console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
