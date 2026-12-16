@@ -3006,11 +3006,14 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   }
 
   // Specialist Assist Ground Truth Evaluation (Calculus, Algebra & Geometry)
+  const isConversationalMetaIntent = Boolean(
+    studentIntent && ['STEP_BACKPOINTER', 'PACING_OR_STYLE_ADJUSTMENT', 'EMOTIONAL_CHECKIN', 'CASUAL_CHAT'].includes(studentIntent.intent)
+  );
   const turnTaskClassification = classifyUserTask(lastUserMsg?.content || effectiveProblemText || '');
   const turnOriginalDomainProfile =
     activeProblemState?.active?.originalDomainRestrictions ||
     extractOriginalDomainProfile(effectiveProblemText || lastUserMsg?.content || '');
-  const specialistEval = lastUserMsg
+  const specialistEval = (lastUserMsg && !isConversationalMetaIntent)
     ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages, {
         activeProblemState,
         originalDomainProfile: turnOriginalDomainProfile
@@ -3738,7 +3741,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
     };
     let effectiveVerificationPrompt = (lastUserMsg ? lastUserMsg.content : '');
     try {
-      if (contextManager.buildEffectivePrompt && Array.isArray(messages)) {
+      if (!isConversationalMetaIntent && contextManager.buildEffectivePrompt && Array.isArray(messages)) {
         effectiveVerificationPrompt = contextManager.buildEffectivePrompt(messages);
       }
       if (notationClarification.hasExplicitClarification) {

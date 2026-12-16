@@ -1016,7 +1016,10 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       const beforeHeader = derivScanText.slice(Math.max(0, dhm.index - 80), dhm.index);
       const segStartMatch = beforeHeader.match(/(?:^|[=$\n]|\\\[)\s*([a-zA-Z0-9_^{}\\]+(?:\s*\\!|\s*\\,|\s)*)$/);
       if (segStartMatch && segStartMatch[1]) {
-        const candPre = segStartMatch[1].replace(/\\(?:!|,|;|:)\s*/g, '').trim();
+        const candPre = segStartMatch[1]
+          .replace(/\\(?:displaystyle|textstyle|scriptstyle|scriptscriptstyle|quad|qquad|big|Big|bigg|Bigg)\b/g, '')
+          .replace(/\\(?:!|,|;|:)\s*/g, '')
+          .trim();
         if (candPre && !new RegExp(`\\b${dVar}\\b`).test(candPre) && /^[a-zA-Z0-9_^{}()+\-*/\\]+$/.test(candPre)) {
           segmentPreFactor = candPre;
         }
@@ -4208,11 +4211,16 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
     ];
     if (modularClaims.length > 0) {
       const hasEigenvalueClaim = modularClaims.some(c => c.claim_type === 'eigenvalues');
+      const hasInequalityClaim = modularClaims.some(c => c.claim_type === 'inequality_solution');
       for (let i = claims.length - 1; i >= 0; i--) {
         if (claims[i].claim_type === 'unverified_boxed_answer') {
           claims.splice(i, 1);
         } else if (hasEigenvalueClaim && claims[i].claim_type === 'equation_solution' && /^[lLλ]$/.test(String(claims[i].data?.variable || ''))) {
           // Characteristic polynomial roots are authoritatively verified by the matrix eigenvalues verifier
+          claims.splice(i, 1);
+        } else if (hasInequalityClaim && claims[i].claim_type === 'equation_solution') {
+          // Auxiliary critical-point equations (e.g. x-1=0, x+3=0, x-2=0 in a sign chart) must not hijack
+          // an inequality prompt into a single-factor equation recovery; inequality_solution verifies the full set.
           claims.splice(i, 1);
         }
       }

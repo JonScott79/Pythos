@@ -10,7 +10,8 @@
 function stripMathDelims(str) {
   return String(str || '')
     .replace(/\\\[|\\\]|\\\(|\\\)|\$\$|\$/g, ' ')
-    .replace(/\\left|\\right|\\bigl|\\bigr|\\Bigl|\\Bigr|\\displaystyle/g, '')
+    .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|displaystyle|textstyle|quad|qquad)\b/g, ' ')
+    .replace(/\\[,;!: ]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
