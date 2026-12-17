@@ -94,7 +94,7 @@ def dispatch_verification(payload: dict) -> dict:
         elif claim_type in ("implicit_differentiation", "implicit_derivative"):
             return verify_implicit_differentiation(data)
 
-        elif domain in ("number_theory", "combinatorics") or claim_type in ("number_theory", "modular_arithmetic", "primality", "gcd_lcm", "combinatorics", "diophantine"):
+        elif domain in ("number_theory", "combinatorics") or claim_type in ("number_theory", "modular_arithmetic", "primality", "gcd_lcm", "combinatorics", "diophantine", "pythagorean_perimeter"):
             if isinstance(data, dict) and "operation" not in data and claim_type and claim_type != "number_theory":
                 data["operation"] = claim_type
             return verify_number_theory(data)

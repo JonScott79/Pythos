@@ -634,7 +634,7 @@ app.use(cors({
   },
   credentials: false,
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Key', 'X-Request-Id'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Key', 'X-Request-Id', 'X-Pythos-Session'],
   optionsSuccessStatus: 204
 }));
 
@@ -878,7 +878,7 @@ const {
   classifyProviderFailure,
   PROVIDER_FAILURE_CATEGORIES
 } = require('./errorHandler');
-const { classifyUserTask, extractOriginalDomainProfile } = require('./mathIR');
+const { classifyUserTask, extractOriginalDomainProfile, extractActiveAssumptionProfile } = require('./mathIR');
 const { classifyStudentIntent } = require('./studentIntentClassifier');
 const { generatePracticeProblem } = require('./practiceProblemGenerator');
 const { evaluateStudentWork, formatStudentWorkContext, stripModelScratchpad } = require('./studentWorkEvaluator');
@@ -2580,6 +2580,14 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   const turnOriginalDomainProfile =
     activeProblemState?.active?.originalDomainRestrictions ||
     extractOriginalDomainProfile(effectiveProblemText || lastUserMsg?.content || '');
+  const turnActiveAssumptionProfile = extractActiveAssumptionProfile(
+    effectiveProblemText || lastUserMsg?.content || '',
+    {
+      taskType: turnTaskClassification?.primaryTask,
+      existingProfile: activeProblemState?.active?.activeAssumptionProfile || null,
+      falsePremiseTriggered: Boolean(adversarialGuardEval?.falsePremise?.triggered)
+    }
+  );
   const specialistEval = (lastUserMsg && !isConversationalMetaIntent && !skipMechanicalSolversForAdversarial)
     ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages, {
         activeProblemState,
@@ -2905,6 +2913,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             activeProblemState,
             taskClassification: turnTaskClassification,
             originalDomainProfile: turnOriginalDomainProfile,
+            activeAssumptionProfile: turnActiveAssumptionProfile,
+            casScratchpadEval,
             messages: req.body?.messages || [],
             tutorMode
           });
@@ -3036,6 +3046,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
               activeProblemState,
               taskClassification: turnTaskClassification,
               originalDomainProfile: turnOriginalDomainProfile,
+              activeAssumptionProfile: turnActiveAssumptionProfile,
+              casScratchpadEval,
               messages: req.body?.messages || [],
               tutorMode
             });
@@ -3404,7 +3416,9 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       problemModel: activeProblemModel,
       studentChallenged: Boolean(challengeAudit?.triggered),
       taskClassification: turnTaskClassification,
-      originalDomainProfile: turnOriginalDomainProfile
+      originalDomainProfile: turnOriginalDomainProfile,
+      activeAssumptionProfile: turnActiveAssumptionProfile,
+      falsePremiseTriggered: Boolean(adversarialGuardEval?.falsePremise?.triggered)
     };
     let { claims, internalContradictions, verificationResults, invalidClaims, unknownClaims, verificationAudit } = await verifyResponseClaims(
       finalContent,
@@ -3440,6 +3454,10 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         const domainRevisionNote = hasDomainMismatch
           ? '\nIMPORTANT: One or more rational/trigonometric simplification steps cancelled a denominator without stating its domain restrictions. In your revised solution, you MUST explicitly state the required domain exclusions on a dedicated line using parenthesized notation (for example: "Domain restrictions: $\\sin(x) \\neq 0$ and $\\cos(x) \\neq 0$" or "Domain restrictions: $\\cos(x) \\neq 1$ and $\\sin(x) \\neq 1$").'
           : '';
+        const activeAssumptionsRevisionNote =
+          Array.isArray(turnActiveAssumptionProfile?.assumptions) && turnActiveAssumptionProfile.assumptions.length > 0
+            ? `\nACTIVE PROBLEM CONSTRAINTS TO PRESERVE: ${turnActiveAssumptionProfile.assumptions.map(a => a.equation).join('; ')}${turnActiveAssumptionProfile.domainRestrictions?.length ? ` (Domain: ${turnActiveAssumptionProfile.domainRestrictions.join(', ')})` : ''}. Every substitution or derived equation must follow strictly from these established constraints.`
+            : '';
         // Truth-Guided Revision: Harvest any exact proven ground truth from ProblemModel, specialistAssist,
         // preflightFacts, or the verifier's own disproof payloads ("Prove Wrong -> Produce Right").
         let provenTruthRevisionNote = '';
@@ -3487,7 +3505,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
               },
               {
                 role: 'user',
-                content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n').slice(0, 1800)}${domainRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
+                content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n').slice(0, 1800)}${domainRevisionNote}${activeAssumptionsRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
               }
             ]
           : [
@@ -3495,7 +3513,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
               { role: 'assistant', content: finalContent },
               {
                 role: 'user',
-                content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n')}${domainRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
+                content: `[VERIFICATION FEEDBACK]: An independent verification check found mathematical contradictions in your steps:\n${feedbackLines.join('\n')}${domainRevisionNote}${activeAssumptionsRevisionNote}${provenTruthRevisionNote}\n\nPlease revise your solution and provide the correct calculation and conclusions. DO NOT mention the verifier, verification checks, internal software tools, or CAS to the student. Present the revised steps cleanly and naturally as the mathematical solution.`
               }
             ];
 
@@ -3742,6 +3760,8 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             activeProblemState,
             taskClassification: turnTaskClassification,
             originalDomainProfile: turnOriginalDomainProfile,
+            activeAssumptionProfile: turnActiveAssumptionProfile,
+            casScratchpadEval,
             messages: req.body.messages,
             claims,
             verificationResults,
@@ -4094,6 +4114,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         adversarialGuardEval,
         handoffContract,
         turnOriginalDomainProfile,
+        turnActiveAssumptionProfile,
         specialistEval
       });
       ollamaResponse.proofAudit = proofAudit;
