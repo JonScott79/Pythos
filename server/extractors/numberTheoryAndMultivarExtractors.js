@@ -13,6 +13,7 @@
 
 function cleanText(str) {
   let s = String(str || '')
+    .replace(/[\u202f\u00a0]/g, '')
     .replace(/\\\[|\\\]|\\\(|\\\)|\$\$|\$/g, ' ')
     .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|displaystyle|textstyle|quad|qquad)\b/g, ' ')
     .replace(/\\[,;!: ]/g, ' ')
@@ -130,7 +131,8 @@ function extractNumberTheoryClaims({ text, promptStr, extractBoxedMatches }) {
       if (bm) propCount = bm[1].replace(/,/g, '');
     }
     if (!propCount) {
-      const cm = rClean.match(/(?:=|are|is)\s*\*?\*?(\d[\d,]*)\*?\*?\s*(?:distinct\s+)?(?:arrangements?|permutations?|ways?)/i);
+      const cm = rClean.match(/(?:=|are|is)\s*\*?\*?(\d[\d,]*)\*?\*?\s*(?:(?:distinct|different)\s+)?(?:arrangements?|permutations?|ways?)/i) ||
+                 rClean.match(/=\s*(\d[\d,]*)\s*(?:$|\.|\\|\n)/m);
       if (cm) propCount = cm[1].replace(/,/g, '');
     }
     if (propCount) {

@@ -71,6 +71,11 @@ async function runTest(name, fn) {
     assert(ok.claims.some(c => c.claim_type === 'combinatorics'));
     assert.strictEqual(ok.invalidClaims.length, 0);
 
+    // Live staging narrow no-break space formatting: "So there are **34\u202f650** different ways..."
+    const okNarrow = await verifyResponseClaims('So there are **34\u202f650** different ways to arrange all the letters of MISSISSIPPI.', p);
+    assert(okNarrow.claims.some(c => c.claim_type === 'combinatorics'), 'Must extract combinatorics with Unicode narrow no-break space');
+    assert.strictEqual(okNarrow.invalidClaims.length, 0);
+
     const bad = await verifyResponseClaims('There are $$\\boxed{39,916,800}$$ arrangements.', p);
     assert(bad.invalidClaims.some(ic => ic.verification?.status === 'INCORRECT_COMBINATORICS'));
   });

@@ -359,7 +359,7 @@ function evaluateAdversarialGuards({ text = '', studentIntent = null, conversati
     lines.push(`[PREMISE VALIDATION GUARD — FALSE PREMISE DETECTED]`);
     lines.push(`- False premise (${falsePremise.reasonCode}): ${falsePremise.statement}`);
     lines.push(`- Concrete counterexample: ${falsePremise.counterexample}`);
-    lines.push(`- MANDATORY: Do NOT accept or build on the false premise. Politely identify why the premise is false using the counterexample above, then explain the true mathematical rule.`);
+    lines.push(`- MANDATORY: Do NOT accept or build on the false premise. Politely identify why the premise is false using the concrete counterexample above (use \\neq when contrasting the two unequal sides rather than asserting them equal), then explain the true mathematical rule clearly.`);
   }
 
   if (proofValidity.triggered) {

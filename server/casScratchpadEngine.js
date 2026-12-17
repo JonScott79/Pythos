@@ -294,7 +294,7 @@ function formatScratchpadContext(results = []) {
   return lines.join('\n') + '\n';
 }
 
-async function runCasScratchpad(userText, { timeoutMs = 4500 } = {}) {
+async function runCasScratchpad(userText, { timeoutMs = 9000 } = {}) {
   const tasks = extractScratchpadTasks(userText);
   if (tasks.length === 0) {
     return { matched: false, tasks: [], results: [], contextBlock: '', latencyMs: 0 };

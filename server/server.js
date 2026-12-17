@@ -3007,33 +3007,10 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     }
   }
 
-  // Specialist Assist Ground Truth Evaluation (Calculus, Algebra & Geometry)
+  // Adversarial Torture-Test & Anti-Sycophancy Guards (Phase B — v1.9.17: T02, T04, T07, T09)
   const isConversationalMetaIntent = Boolean(
     studentIntent && ['STEP_BACKPOINTER', 'PACING_OR_STYLE_ADJUSTMENT', 'EMOTIONAL_CHECKIN', 'CASUAL_CHAT'].includes(studentIntent.intent)
   );
-  const turnTaskClassification = classifyUserTask(lastUserMsg?.content || effectiveProblemText || '');
-  const turnOriginalDomainProfile =
-    activeProblemState?.active?.originalDomainRestrictions ||
-    extractOriginalDomainProfile(effectiveProblemText || lastUserMsg?.content || '');
-  const specialistEval = (lastUserMsg && !isConversationalMetaIntent)
-    ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages, {
-        activeProblemState,
-        originalDomainProfile: turnOriginalDomainProfile
-      })
-    : { contextString: '' };
-  const specialistContext = specialistEval?.contextString || '';
-
-  // Live Multi-Step CAS Scratchpad Pre-Solve (Phase B — v1.9.17)
-  // Computes exact symbolic ground truth across inequalities, ODEs, linalg, number theory, Taylor, and implicit diff
-  const casScratchpadEval = (lastUserMsg && !isConversationalMetaIntent)
-    ? await runCasScratchpad(effectiveProblemText)
-    : { matched: false, contextBlock: '', results: [] };
-  const casScratchpadContext = casScratchpadEval?.contextBlock || '';
-  if (casScratchpadEval?.matched) {
-    console.log(`[CAS SCRATCHPAD] Executed ${(casScratchpadEval.results || []).filter(r => r?.ok).map(r => r.tool).join(', ')} (${casScratchpadEval.latencyMs}ms)`);
-  }
-
-  // Adversarial Torture-Test & Anti-Sycophancy Guards (Phase B — v1.9.17: T02, T04, T07, T09)
   const adversarialGuardEval = lastUserMsg
     ? evaluateAdversarialGuards({
         text: lastUserMsg.content,
@@ -3045,6 +3022,31 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   const adversarialGuardContext = adversarialGuardEval?.contextBlock || '';
   if (adversarialGuardEval?.triggered) {
     console.log(`[ADVERSARIAL GUARD] Triggered: ${adversarialGuardEval.triggeredGuards.join(', ')}`);
+  }
+
+  // Specialist Assist Ground Truth Evaluation (Calculus, Algebra & Geometry)
+  // Skip mechanical specialist pre-solving on conversational meta-turns or explicit false-premise traps
+  // so false-premise refutations are never overwritten by simplifying an embedded false clause.
+  const turnTaskClassification = classifyUserTask(lastUserMsg?.content || effectiveProblemText || '');
+  const turnOriginalDomainProfile =
+    activeProblemState?.active?.originalDomainRestrictions ||
+    extractOriginalDomainProfile(effectiveProblemText || lastUserMsg?.content || '');
+  const specialistEval = (lastUserMsg && !isConversationalMetaIntent && !adversarialGuardEval?.falsePremise?.triggered)
+    ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages, {
+        activeProblemState,
+        originalDomainProfile: turnOriginalDomainProfile
+      })
+    : { contextString: '' };
+  const specialistContext = specialistEval?.contextString || '';
+
+  // Live Multi-Step CAS Scratchpad Pre-Solve (Phase B — v1.9.17)
+  // Computes exact symbolic ground truth across inequalities, ODEs, linalg, number theory, Taylor, and implicit diff
+  const casScratchpadEval = (lastUserMsg && !isConversationalMetaIntent && !adversarialGuardEval?.falsePremise?.triggered)
+    ? await runCasScratchpad(effectiveProblemText)
+    : { matched: false, contextBlock: '', results: [] };
+  const casScratchpadContext = casScratchpadEval?.contextBlock || '';
+  if (casScratchpadEval?.matched) {
+    console.log(`[CAS SCRATCHPAD] Executed ${(casScratchpadEval.results || []).filter(r => r?.ok).map(r => r.tool).join(', ')} (${casScratchpadEval.latencyMs}ms)`);
   }
 
   // Persistent Deterministic ProblemModel & Anti-Anchoring Challenge Self-Audit (survives follow-up turns
