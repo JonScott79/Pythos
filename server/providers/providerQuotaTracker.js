@@ -113,6 +113,8 @@ function pruneBucket(bucket, now = Date.now()) {
 
 /**
  * Estimates total token budget needed for a chat payload (prompt + completion headroom).
+ * Accounts for cloud provider system-prompt compaction so uncompacted local Ollama system prompts
+ * (~25k chars) do not inflate Groq/Gemini token estimates.
  */
 function estimateMessagesTokens(messages = [], completionHeadroom = 650) {
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -121,8 +123,10 @@ function estimateMessagesTokens(messages = [], completionHeadroom = 650) {
   let charCount = 0;
   for (const m of messages) {
     if (!m) continue;
-    charCount += typeof m.content === 'string' ? m.content.length : 0;
-    charCount += 24; // role + framing overhead
+    const rawLen = typeof m.content === 'string' ? m.content.length : 0;
+    // Cloud providers compact oversized system prompts (>3000 chars) to PYTHOS_COMPACT_VOICE_CORE (~1.8k chars + directives)
+    const effectiveLen = (m.role === 'system' && rawLen > 3500) ? 2600 : rawLen;
+    charCount += effectiveLen + 24;
   }
   const promptEst = Math.ceil(charCount / 3.6);
   return promptEst + Math.max(0, completionHeadroom);
@@ -280,7 +284,9 @@ function canAcceptRequest(providerName, estimatedTokens = 0, now = Date.now()) {
       remainingRequests: 0
     };
   }
-  if (Number.isFinite(limits.tpm) && estimatedTokens > 0 && (tpmUsed + estimatedTokens) > limits.tpm) {
+  // Only trigger local-window proactive TPM skip when the bucket actually has recorded rolling usage
+  // (never self-block a cold bucket with tpmUsed === 0 on a rough heuristic before upstream headers sync).
+  if (Number.isFinite(limits.tpm) && tpmUsed > 0 && estimatedTokens > 0 && (tpmUsed + estimatedTokens) > limits.tpm) {
     const oldestMin = bucket.minuteEvents[0]?.ts || now;
     const retryAfter = Math.max(1, Math.ceil((oldestMin + ONE_MINUTE_MS - now) / 1000));
     return {

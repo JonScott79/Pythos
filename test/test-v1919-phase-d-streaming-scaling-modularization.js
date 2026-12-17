@@ -57,6 +57,15 @@ async function runTest(name, fn) {
     const est = quotaTracker.estimateMessagesTokens([{ role: 'user', content: 'Solve x^2 - 5x + 6 = 0' }], 500);
     assert(est > 500 && est < 700, `Expected reasonable token estimate, got ${est}`);
 
+    // Large uncompacted Ollama system prompt (~26k chars) must NOT inflate cloud estimate past 7,600 TPM or self-block a cold bucket
+    const bigSysEst = quotaTracker.estimateMessagesTokens([
+      { role: 'system', content: 'S'.repeat(26000) },
+      { role: 'user', content: 'Differentiate x^3 + 4x^2.' }
+    ], 700);
+    assert(bigSysEst < 2200, `Compacted system prompt estimate should stay well below 2200 tokens, got ${bigSysEst}`);
+    const coldCheck = quotaTracker.canAcceptRequest('groq-text', 9000, Date.now());
+    assert.strictEqual(coldCheck.allowed, true, 'Cold bucket with tpmUsed=0 must never self-block before upstream headers sync');
+
     const now = Date.now();
     quotaTracker.syncProviderHeaders('groq-text', {
       'x-ratelimit-limit-requests': '30',
