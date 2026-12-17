@@ -71,6 +71,15 @@ async function runTest(name, fn) {
     assert(okChain.claims.some(c => c.claim_type === 'gcd_lcm'), 'Chained GCD/LCM must extract gcd_lcm');
     assert.strictEqual(okChain.invalidClaims.length, 0, `Chained GCD/LCM failed: ${JSON.stringify(okChain.invalidClaims)}`);
 
+    // Live-staging LaTeX format: \gcd(...) and \operatorname{lcm}(...) with chained prime factorizations
+    const opLatex = await verifyResponseClaims(
+      'Thus $$\\boxed{\\gcd(252,198)=2^{1}\\,3^{2}=2\\cdot9=18}.$$ Hence $$\\boxed{\\operatorname{lcm}(252,198)=2^{2}\\,3^{2}\\,7^{1}\\,11^{1}=4\\cdot9\\cdot7\\cdot11=2772}.$$ **Result** $$\\gcd(252,198)=18,\\qquad \\operatorname{lcm}(252,198)=2772.$$',
+      p
+    );
+    assert.strictEqual(opLatex.invalidClaims.length, 0, `LaTeX \\gcd / \\operatorname{lcm} failed: ${JSON.stringify(opLatex.invalidClaims)}`);
+    const opClaim = opLatex.claims.find(c => c.claim_type === 'gcd_lcm');
+    assert(opClaim && opClaim.data.proposed_gcd === '18' && opClaim.data.proposed_lcm === '2772', `Expected gcd=18, lcm=2772, got ${JSON.stringify(opClaim?.data)}`);
+
     const bad = await verifyResponseClaims('We find $\\text{GCD} = 9$ and $\\text{LCM} = 2772$.', p);
     assert(bad.invalidClaims.some(ic => ic.verification?.status === 'INCORRECT_GCD_LCM'));
   });

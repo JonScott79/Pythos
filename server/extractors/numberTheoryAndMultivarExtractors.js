@@ -23,8 +23,9 @@ function cleanText(str) {
   let prev;
   do {
     prev = s;
-    s = s.replace(/\\(?:text|mathrm|textbf|textit|mathbf)\s*\{([^{}]*)\}/g, ' $1 ');
+    s = s.replace(/\\(?:text|mathrm|textbf|textit|mathbf|operatorname)\s*\{([^{}]*)\}/g, ' $1 ');
   } while (s !== prev);
+  s = s.replace(/\\(gcd|lcm)\b/gi, ' $1 ');
   return s.replace(/\s+/g, ' ').trim();
 }
 
