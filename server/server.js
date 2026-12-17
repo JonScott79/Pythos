@@ -3127,7 +3127,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             bufferDraftTokensForVerification &&
             !adversarialGuardEval?.triggered &&
             !isCritiqueOrAuditTask &&
-            !isTutorHintTurn &&
+            !(tutorMode && !revealSolutionRequested) &&
             req.body?.disableProgressiveStreaming !== true
           );
           const progressiveStreamer = allowProgressiveForTurn
