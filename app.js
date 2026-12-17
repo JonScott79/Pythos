@@ -13,6 +13,17 @@
     - Client error handling, telemetry, and recovery boundaries
 */
 
+import {
+  resolveProofAuditChips,
+  buildProofAuditChipsHtml,
+  buildAuditStepRowsHtml,
+  formatProofCertificateText
+} from "./modules/proofAuditDrawer.js?v=1.9.19";
+import {
+  parseWorkbenchStepsInput,
+  renderWorkbenchAuditResults
+} from "./modules/derivationWorkbenchUI.js?v=1.9.19";
+
 // =========================
 // FIREBASE CONFIGURATION (Deferred Non-Blocking Initialization)
 // (Shared with LANZAR Auth Hub & Threadline: lanzar-95ae3)
@@ -3231,45 +3242,10 @@ function appendMessage(role, text, images = null, metadata = {}) {
       + (countSummaryText ? `<span style="font-size:0.7rem; color:var(--text-muted); font-weight:normal;">${countSummaryText}</span>` : "")
       + `</div>`;
 
-    // Phase C Proof Audit Engine, CAS Scratchpad, Adversarial Guard & Preserved Domain Chips
-    const pa = metadata.proofAudit || {};
-    const paEngines = Array.isArray(pa.engines) && pa.engines.length > 0
-      ? pa.engines
-      : [...new Set(auditSteps.map(s => s && s.engine).filter(Boolean))];
-    const paTools = Array.isArray(pa.casScratchpadTools) && pa.casScratchpadTools.length > 0
-      ? pa.casScratchpadTools
-      : (Array.isArray(metadata.casScratchpadTools) ? metadata.casScratchpadTools : []);
-    const paGuards = Array.isArray(pa.adversarialGuards) && pa.adversarialGuards.length > 0
-      ? pa.adversarialGuards
-      : (Array.isArray(metadata.adversarialGuards) ? metadata.adversarialGuards : []);
-    const paDomains = Array.isArray(pa.domainRestrictions) && pa.domainRestrictions.length > 0
-      ? pa.domainRestrictions
-      : (Array.isArray(metadata.handoffContract?.domainRestrictions) ? metadata.handoffContract.domainRestrictions : []);
-
-    const enginePretty = {
-      sympy: "SymPy CAS",
-      mathjs: "Math.js Exact",
-      deterministic_ratio: "Ratio/Parametric Verifier",
-      deterministic: "Deterministic Verifier"
-    };
-    const guardPretty = {
-      ANTI_SYCOPHANCY: "Anti-Sycophancy Guard",
-      UNDERDETERMINED_PROBLEM: "Underdetermined Guard",
-      FALSE_PREMISE: "False-Premise Refuted",
-      PROOF_VALIDITY_AUDIT: "Proof-Validity Audit"
-    };
-    const chipItems = [];
-    paEngines.forEach(eng => chipItems.push(`<span class="pythos-audit-chip is-engine">⚙ ${escapeHtml(enginePretty[eng] || eng)}</span>`));
-    if (paTools.length > 0) {
-      chipItems.push(`<span class="pythos-audit-chip is-scratchpad">🧮 CAS Scratchpad: ${escapeHtml(paTools.map(t => t.replace(/_/g, " ")).join(", "))}</span>`);
-    }
-    paGuards.forEach(g => chipItems.push(`<span class="pythos-audit-chip is-guard">🛡 ${escapeHtml(guardPretty[g] || g)}</span>`));
-    if (paDomains.length > 0) {
-      chipItems.push(`<span class="pythos-audit-chip is-domain">⚠ Domain: ${escapeHtml(paDomains.slice(0, 4).join(", "))}</span>`);
-    }
-    if (chipItems.length > 0) {
-      panelHtml += `<div class="pythos-audit-chips">${chipItems.join("")}</div>`;
-    }
+    // Phase C/D Proof Audit Engine, CAS Scratchpad, Adversarial Guard & Preserved Domain Chips
+    // Delegated cleanly to modular ES module ./modules/proofAuditDrawer.js
+    const { engines: paEngines, tools: paTools, guards: paGuards, domains: paDomains } = resolveProofAuditChips(metadata, auditSteps);
+    panelHtml += buildProofAuditChipsHtml({ engines: paEngines, tools: paTools, guards: paGuards, domains: paDomains }, escapeHtml);
 
     if (hasTrustReport) {
       if (trustReport.isNumericalOnly) {
@@ -3298,36 +3274,7 @@ function appendMessage(role, text, images = null, metadata = {}) {
     }
 
     if (auditSteps.length > 0) {
-      let stepsHtml = "";
-      auditSteps.forEach(step => {
-        const isStepOk = step.verdict === "VERIFIED";
-        const isStepUnknown = step.verdict === "UNKNOWN";
-        const icon = isStepOk ? "✅" : (isStepUnknown ? "⚠️" : "❌");
-        const engineLabel = escapeHtml(step.verificationMethod || step.engine || "verified");
-        const expr = escapeHtml(step.expressionEvaluated || step.rawClaim || "");
-        const expected = step.checkedState && step.checkedState.expected !== null && step.checkedState.expected !== undefined ? escapeHtml(String(step.checkedState.expected)) : "";
-        const proposed = step.checkedState && step.checkedState.proposed !== null && step.checkedState.proposed !== undefined ? escapeHtml(String(step.checkedState.proposed)) : "";
-        const domain = step.assumptions && step.assumptions.domain ? escapeHtml(String(step.assumptions.domain)) : "real";
-        const discrepancy = step.checkedState && step.checkedState.discrepancy !== null && step.checkedState.discrepancy !== undefined ? escapeHtml(String(step.checkedState.discrepancy)) : "";
-
-        let metaHtml = `<span><strong>Assumptions:</strong> ${domain} domain</span>`;
-        if (expected) metaHtml += `<span><strong>Expected:</strong> ${expected}</span>`;
-        if (proposed && proposed !== expected) metaHtml += `<span><strong>Proposed:</strong> ${proposed}</span>`;
-        if (discrepancy && discrepancy !== "0") metaHtml += `<span style="color:#dc2626;"><strong>Diff:</strong> ${discrepancy}</span>`;
-
-        let stepInner = `<div class="pythos-audit-step-header">`
-          + `<span>${icon} Step ${step.stepIndex + 1} (${escapeHtml(step.verdict)})</span>`
-          + `<span style="font-size:0.72rem; color:var(--text-muted); font-family:monospace;">${engineLabel}</span>`
-          + `</div>`
-          + `<div class="pythos-audit-step-expr">${expr}</div>`
-          + `<div class="pythos-audit-step-meta">${metaHtml}</div>`;
-
-        if (step.rejectionRationale) {
-          const rationaleColor = isStepUnknown ? "#b45309" : "#dc2626";
-          stepInner += `<div style="font-size:0.75rem; color:${rationaleColor}; margin-top:2px;">${escapeHtml(step.rejectionRationale)}</div>`;
-        }
-        stepsHtml += `<div class="pythos-audit-step">${stepInner}</div>`;
-      });
+      const stepsHtml = buildAuditStepRowsHtml(auditSteps, escapeHtml);
 
       if (hasTrustReport) {
         const stepLabel = totalCount === 1 ? "1 step" : `${totalCount} steps`;
@@ -3344,15 +3291,18 @@ function appendMessage(role, text, images = null, metadata = {}) {
     const copyCertBtn = auditPanel.querySelector(".pythos-audit-copy-btn");
     if (copyCertBtn) {
       copyCertBtn.addEventListener("click", async () => {
-        const certLines = [
-          `Pythos Proof Audit Certificate (${metadata.verificationState || "VERIFIED"})`,
-          `Checks: ${verifiedCount} verified, ${unknownCount} unknown, ${rejectedCount} rejected (${totalCount} total)`,
-          paEngines.length ? `Engines: ${paEngines.join(", ")}` : null,
-          paTools.length ? `CAS Scratchpad: ${paTools.join(", ")}` : null,
-          paGuards.length ? `Safeguards: ${paGuards.join(", ")}` : null,
-          paDomains.length ? `Domain Restrictions: ${paDomains.join(", ")}` : null,
-          ...auditSteps.map(s => `  [${s.verdict}] Step ${s.stepIndex + 1} (${s.claimType || s.engine || "check"}): ${s.expressionEvaluated || s.rawClaim || ""}`)
-        ].filter(Boolean).join("\n");
+        const certLines = formatProofCertificateText({
+          verificationState: metadata.verificationState || "VERIFIED",
+          verifiedCount,
+          unknownCount,
+          rejectedCount,
+          totalCount,
+          engines: paEngines,
+          tools: paTools,
+          guards: paGuards,
+          domains: paDomains,
+          auditSteps
+        });
         try {
           await navigator.clipboard.writeText(certLines);
           copyCertBtn.textContent = "✓ Certificate Copied";
@@ -5316,7 +5266,17 @@ async function askPythos(userText) {
             continue;
           }
 
-          if (ev.type === "token") {
+          if (ev.type === "verified_block" && typeof ev.content === "string") {
+            const sep = streamedText.length > 0 ? "\n\n" : "";
+            streamedText = (streamedText + sep + ev.content).replace(/([A-Za-z])\uFFFD+(s|t|re|ve|ll|d|m)\b/g, "$1'$2");
+            contentDiv.textContent = streamedText;
+            const blkNum = (typeof ev.blockIndex === "number" ? ev.blockIndex : 0) + 1;
+            statusBadge.style.color = "#16a34a";
+            statusBadge.innerHTML = `<span class="stream-dot" style="width:6px; height:6px; border-radius:50%; background:#16a34a;"></span><span>✓ Verified section ${blkNum} — checking next...</span>`;
+            if (!isUserScrolledUp && isNearBottom(output, 80)) {
+              scrollToChatBottom(false);
+            }
+          } else if (ev.type === "token") {
             streamedText = (streamedText + ev.content).replace(/([A-Za-z])\uFFFD+(s|t|re|ve|ll|d|m)\b/g, "$1'$2");
             contentDiv.textContent = streamedText;
 
@@ -5359,6 +5319,9 @@ async function askPythos(userText) {
             if (ev.withheld) {
               statusBadge.style.color = "#d97706";
               statusBadge.innerHTML = `<span style="color:#d97706; font-weight:500;">Clarification Needed</span>`;
+            } else if (ev.progressiveSync) {
+              statusBadge.style.color = "#059669";
+              statusBadge.innerHTML = `<span style="color:#059669; font-weight:600;">✓ Solution verified</span>`;
             } else {
               statusBadge.style.color = "#059669";
               statusBadge.innerHTML = `<span style="color:#059669; font-weight:600;">✓ Solution revised & verified</span>`;
@@ -5484,7 +5447,17 @@ async function askPythos(userText) {
       if (lineBuffer.trim()) {
         try {
           const ev = JSON.parse(lineBuffer.trim());
-          if (ev.type === "token") {
+          if (ev.type === "verified_block" && typeof ev.content === "string") {
+            const sep = streamedText.length > 0 ? "\n\n" : "";
+            streamedText = (streamedText + sep + ev.content).replace(/([A-Za-z])\uFFFD+(s|t|re|ve|ll|d|m)\b/g, "$1'$2");
+            contentDiv.textContent = streamedText;
+            const blkNum = (typeof ev.blockIndex === "number" ? ev.blockIndex : 0) + 1;
+            statusBadge.style.color = "#16a34a";
+            statusBadge.innerHTML = `<span class="stream-dot" style="width:6px; height:6px; border-radius:50%; background:#16a34a;"></span><span>✓ Verified section ${blkNum} — checking next...</span>`;
+            if (!isUserScrolledUp && isNearBottom(output, 80)) {
+              scrollToChatBottom(false);
+            }
+          } else if (ev.type === "token") {
             streamedText = (streamedText + ev.content).replace(/([A-Za-z])\uFFFD+(s|t|re|ve|ll|d|m)\b/g, "$1'$2");
           }
           if (ev.type === "revision" && ev.revisedContent) {
@@ -7568,7 +7541,7 @@ if (workbenchLoadSampleBtn && workbenchProblemInput && workbenchStepsInput) {
 async function runDerivationWorkbenchAudit() {
   if (!workbenchProblemInput || !workbenchStepsInput || !workbenchResultArea) return;
   const problem = workbenchProblemInput.value.trim();
-  const steps = workbenchStepsInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const steps = parseWorkbenchStepsInput(workbenchStepsInput.value);
 
   if (!problem || steps.length === 0) {
     workbenchResultArea.style.display = "flex";
@@ -7596,41 +7569,12 @@ async function runDerivationWorkbenchAudit() {
       return;
     }
 
-    workbenchResultArea.innerHTML = "";
-    if (Array.isArray(data.originalDomainRestrictions) && data.originalDomainRestrictions.length > 0) {
-      const domBar = document.createElement("div");
-      domBar.className = "workbench-domain-bar";
-      domBar.innerHTML = `<strong>⚠ Preserved Domain Restrictions:</strong> <code>${escapeHtml(data.originalDomainRestrictions.join(", "))}</code>`;
-      workbenchResultArea.appendChild(domBar);
-    }
-
-    (data.steps || []).forEach((st) => {
-      const card = document.createElement("div");
-      const statusCls = st.status === "EQUIVALENT"
-        ? "is-equivalent"
-        : (st.status === "DOMAIN_WARNING"
-            ? "is-domain-warning"
-            : (st.status === "WARNING" ? "is-warning" : (st.status === "INVALID" ? "is-invalid" : "is-unknown")));
-      const icon = st.status === "EQUIVALENT" ? "✓" : (st.status === "INVALID" ? "✗" : (st.status === "UNKNOWN" ? "○" : "⚠"));
-      card.className = `workbench-step-card ${statusCls}`;
-      card.innerHTML = `
-        <div class="workbench-step-top">
-          <span class="workbench-step-math">Step ${st.index}: ${escapeHtml(st.raw)}</span>
-          <span class="workbench-step-badge">${icon} ${escapeHtml(st.badge || st.status)}</span>
-        </div>
-        <div class="workbench-step-reason">${escapeHtml(st.reason || "")}</div>
-      `;
-      if (st.status !== "EQUIVALENT") {
-        const hintBtn = document.createElement("button");
-        hintBtn.type = "button";
-        hintBtn.className = "workbench-hint-btn";
-        hintBtn.textContent = `Ask Pythos for a hint on Step ${st.index} ↵`;
-        hintBtn.addEventListener("click", () => {
-          askPythos(`I'm working on: ${problem}. On step ${st.index} I wrote "${st.raw}" and got flagged (${st.badge}: ${st.reason}). Can you give me a hint without spoiling the whole answer?`);
-        });
-        card.appendChild(hintBtn);
-      }
-      workbenchResultArea.appendChild(card);
+    renderWorkbenchAuditResults({
+      container: workbenchResultArea,
+      data,
+      problem,
+      escapeHtml,
+      onRequestHint: (promptText) => askPythos(promptText)
     });
   } catch (err) {
     workbenchResultArea.innerHTML = `<div class="workbench-step-card is-invalid"><div class="workbench-step-reason">Could not reach the symbolic checker. Please try again.</div></div>`;
