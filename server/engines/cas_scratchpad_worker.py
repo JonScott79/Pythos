@@ -195,6 +195,73 @@ def _run_tool(task: dict) -> dict:
                 denom *= math.factorial(c)
             total = math.factorial(len(word)) // denom
             return {"ok": True, "tool": tool, "operation": op, "word": word, "length": len(word), "letter_counts": dict(counts), "count": total}
+        if op == "pythagorean_perimeter":
+            P = int(args["perimeter"])
+            if P <= 0:
+                return {"ok": False, "error": "Perimeter must be a positive integer"}
+            if P % 2 != 0:
+                return {
+                    "ok": True,
+                    "tool": tool,
+                    "operation": op,
+                    "perimeter": P,
+                    "half_perimeter": None,
+                    "half_perimeter_is_prime": False,
+                    "exists": False,
+                    "solutions": [],
+                    "impossibility_reason": f"Every integer right triangle has perimeter P = 2km(m + n), which must be even; since {P} is odd, no positive integer right triangle can have perimeter {P}."
+                }
+            H = P // 2
+            is_h_prime = bool(sp.isprime(H))
+            h_factors = {str(k): int(v) for k, v in sp.factorint(H).items()} if H < 10**12 else {}
+            sol_set = set()
+            divs = sp.divisors(H) if H <= 10**9 else []
+            for m in divs:
+                if m < 2:
+                    continue
+                rem_after_m = H // m
+                for s in sp.divisors(rem_after_m):
+                    # s = m + n with 1 <= n < m  <=>  m < s < 2m
+                    if m < s < 2 * m:
+                        n = s - m
+                        if math.gcd(m, n) == 1 and ((m - n) % 2 == 1):
+                            k = rem_after_m // s
+                            a = k * (m * m - n * n)
+                            b = 2 * k * m * n
+                            c = k * (m * m + n * n)
+                            triple = tuple(sorted((a, b, c)))
+                            if triple[0] > 0 and sum(triple) == P and triple[0] ** 2 + triple[1] ** 2 == triple[2] ** 2:
+                                sol_set.add(triple)
+            solutions = [list(t) for t in sorted(sol_set)]
+            reason = None
+            if not solutions:
+                if is_h_prime:
+                    reason = (
+                        f"Using Euclid's parameterization a = k(m^2 - n^2), b = 2kmn, c = k(m^2 + n^2) "
+                        f"with positive integers k >= 1, m > n >= 1, gcd(m, n) = 1, and opposite parity, "
+                        f"the perimeter is P = 2km(m + n) = {P}, so km(m + n) = {H}. "
+                        f"Since {H} is prime and both m >= 2 and m + n >= 3 are integers strictly greater than 1, "
+                        f"no positive integers (k, m, n) exist. Do NOT claim perimeter must be divisible by 4 or 12 "
+                        f"(counterexample: (5, 12, 13) has perimeter 30, which is not divisible by 4)."
+                    )
+                else:
+                    reason = (
+                        f"From P = 2km(m + n) = {P}, we require km(m + n) = {H} (factorization {h_factors}) "
+                        f"with m > n >= 1, gcd(m, n) = 1, and m, n of opposite parity (so m < m + n < 2m). "
+                        f"Checking all divisors of {H} yields no valid pair (m, m + n), so no positive integer right triangle exists."
+                    )
+            return {
+                "ok": True,
+                "tool": tool,
+                "operation": op,
+                "perimeter": P,
+                "half_perimeter": H,
+                "half_perimeter_is_prime": is_h_prime,
+                "half_perimeter_factorization": h_factors,
+                "exists": len(solutions) > 0,
+                "solutions": solutions,
+                "impossibility_reason": reason
+            }
         return {"ok": False, "error": f"Unknown number_theory op: {op}"}
 
     if tool == "taylor_expand":

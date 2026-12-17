@@ -90,6 +90,20 @@ const TASK_TYPES = Object.freeze({
   PROVE_OR_DISPROVE: 'PROVE_OR_DISPROVE'
 });
 
+const ASSUMPTION_PROVENANCE = Object.freeze({
+  PROBLEM_EXPLICIT: 'PROBLEM_EXPLICIT',
+  PROBLEM_STRUCTURAL: 'PROBLEM_STRUCTURAL',
+  FRESH_AUXILIARY_DEFINITION: 'FRESH_AUXILIARY_DEFINITION',
+  DERIVED_CONSEQUENCE: 'DERIVED_CONSEQUENCE',
+  LOCAL_SCOPED_BRANCH: 'LOCAL_SCOPED_BRANCH'
+});
+
+const ASSUMPTION_SCOPE = Object.freeze({
+  GLOBAL: 'GLOBAL',
+  FROM_OFFSET: 'FROM_OFFSET',
+  BRANCH: 'BRANCH'
+});
+
 const KNOWN_SYMBOLIC_PARAMETERS = new Set([
   'r_s', 'rs', 'L', 'G', 'M', 'c', 'g', 'm', 'k', 'n', 'C', 'R', 'T_H', 'T_C', 'v_0', 'b_crit'
 ]);
@@ -826,6 +840,11 @@ function extractBoundSubstitutionSpec(promptStr, responseText, existingClaims = 
       const varName = bm[1];
       const numVal = Number(bm[2]);
       if (Number.isFinite(numVal)) {
+        if (Object.prototype.hasOwnProperty.call(bindings, varName) && Math.abs(bindings[varName] - numVal) > 1e-12) {
+          // Contradictory bindings for the same variable (e.g. "Given x = 1 and x = 2"):
+          // do NOT silently overwrite one with the other; defer to SymPy INCONSISTENT_ASSUMPTIONS verification!
+          return null;
+        }
         bindings[varName] = numVal;
       }
     }
@@ -926,6 +945,539 @@ function extractBoundSubstitutionSpec(promptStr, responseText, existingClaims = 
 }
 
 /**
+ * Extracts canonical variable names from a canonical math string, splitting juxtaposed
+ * single-letter products (e.g. "2ab", "2kmn") when safe.
+ */
+function _extractAssumptionVars(exprStr) {
+  const reserved = new Set([
+    'sin', 'cos', 'tan', 'sec', 'csc', 'cot',
+    'arcsin', 'arccos', 'arctan', 'asin', 'acos', 'atan',
+    'sinh', 'cosh', 'tanh', 'log', 'log10', 'log2', 'ln',
+    'exp', 'sqrt', 'cbrt', 'abs', 'pi', 'mod', 'gcd', 'lcm', 'det', 'oo', 'e', 'i'
+  ]);
+  const greek = new Set(['theta', 'alpha', 'beta', 'gamma', 'phi', 'lambda', 'omega', 'mu', 'rho', 'tau', 'sigma']);
+  const tokens = String(exprStr || '').match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g) || [];
+  const vars = new Set();
+  for (const tok of tokens) {
+    const low = tok.toLowerCase();
+    if (reserved.has(low)) continue;
+    if (tok.length === 1 || tok.includes('_') || greek.has(low)) {
+      vars.add(tok);
+    } else if (/^[a-zA-Z]{2,4}$/.test(tok) && !/^(?:true|false|deg|rad|and|for|the|not|all|any|let|set|are|can|has|may|per|sum|max|min|lhs|rhs|lcd)$/i.test(tok)) {
+      for (const ch of tok) vars.add(ch);
+    }
+  }
+  return [...vars];
+}
+
+function _isKnownFalseUniversalPremise(lhsCanon, rhsCanon) {
+  const l = String(lhsCanon || '').replace(/\s+/g, '').toLowerCase();
+  const r = String(rhsCanon || '').replace(/\s+/g, '').toLowerCase();
+  const pair = `${l}=${r}`;
+  const swapped = `${r}=${l}`;
+  const knownFalse = [
+    /^sqrt\(([a-z])\+([a-z])\)=sqrt\(\1\)\+sqrt\(\2\)$/,
+    /^\(([a-z])\+([a-z])\)\^2=\1\^2\+\2\^2$/,
+    /^\(([a-z])\+([a-z])\)\^3=\1\^3\+\2\^3$/,
+    /^1\/\(([a-z])\+([a-z])\)=1\/\1\+1\/\2$/,
+    /^(?:ln|log)\(([a-z])\+([a-z])\)=(?:ln|log)\(\1\)\+(?:ln|log)\(\2\)$/,
+    /^(?:sin|cos)\(([a-z])\+([a-z])\)=(?:sin|cos)\(\1\)\+(?:sin|cos)\(\2\)$/
+  ];
+  return knownFalse.some(re => re.test(pair) || re.test(swapped));
+}
+
+function _normalizeAssumptionEquation(rawEq) {
+  if (!rawEq || typeof rawEq !== 'string') return null;
+  let s = rawEq
+    .replace(/\\\[|\\\]|\\\(|\\\)|\$\$|\$/g, ' ')
+    .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|displaystyle|textstyle|quad|qquad)\b/g, ' ')
+    .replace(/\\[,;!: ]/g, ' ')
+    .replace(/\\text\s*\{([^{}]*)\}/g, ' $1 ')
+    .replace(/\u2212/g, '-')
+    .replace(/[.,;?!]+$/, '')
+    .trim();
+  // Strip leading English premise words from LHS and trailing prose / inline domain clauses from RHS
+  s = s.replace(/\s*(?:[,;]\s*|\s+)(?:where|for|with|when|provided(?:\s+that)?|assuming)\s+[a-zA-Z_][a-zA-Z0-9_()+\-*/\s]*(?:!=|\\neq|≠|<>|>=|<=|>|<|≥|≤)[\s\S]*$/i, '').trim();
+  if (!s.includes('=') || /[<>]|!=|\\neq|≠|\\approx|≈|~/.test(s)) return null;
+  const parts = s.split(/(?<![<>!=])=(?!=)/);
+  if (parts.length !== 2) return null;
+  let lhsRaw = parts[0].trim();
+  let rhsRaw = parts[1].trim();
+  lhsRaw = lhsRaw
+    .replace(/^(?:(?:given|assuming|suppose|supposing|since|because|if|where|with|when|let|set|define|knowing|subject\s+to|such\s+that|provided(?:\s+that)?|satisfying|satisfies|satisfy|and|or|also|first|second|condition\s*\d*|equation\s*\d*|perimeter|area|constraint|relation|the\s+(?:equation|constraint|condition|perimeter|area|system|relation))\s*[:,-]?\s*)+/i, '')
+    .trim();
+  // Strip outer unmatched parentheses around inline equation e.g. "(a^2 + b^2 = c^2)"
+  if (lhsRaw.startsWith('(') && !lhsRaw.includes(')') && rhsRaw.endsWith(')') && !rhsRaw.slice(0, -1).includes('(')) {
+    lhsRaw = lhsRaw.slice(1).trim();
+    rhsRaw = rhsRaw.slice(0, -1).trim();
+  }
+  rhsRaw = rhsRaw
+    .replace(/\s+(?:where|with|for|when|if|assuming|provided|subject\s+to|such\s+that|and\s+(?:find|show|prove|simplify|evaluate|solve|determine|calculate)|find|show|prove|simplify|evaluate|solve|determine|calculate)\b[\s\S]*$/i, '')
+    .replace(/[.,;?!]+$/, '')
+    .trim();
+  if (!lhsRaw || !rhsRaw) return null;
+  // Reject function definitions f(x) = ... or equations with English words
+  if (/^[fghFGHpPqQ]\s*\([^()]+\)$/.test(lhsRaw)) return null;
+  const proseRe = /\b(?:the|that|this|with|from|into|have|has|are|can|will|what|which|find|solve|prove|show|simplify|triangle|perimeter|integer|positive|real|number|numbers|sides?|lengths?|area|volume|radius|equation|solution|solutions|root|roots|value|values|exists?|possible|impossible)\b/i;
+  if (proseRe.test(lhsRaw) || proseRe.test(rhsRaw)) return null;
+
+  const lhsCanon = toCanonicalMath(lhsRaw).trim();
+  const rhsCanon = toCanonicalMath(rhsRaw).trim();
+  if (!lhsCanon || !rhsCanon || /[\\{}]/.test(lhsCanon) || /[\\{}]/.test(rhsCanon)) return null;
+  const vars = _extractAssumptionVars(`${lhsCanon} ${rhsCanon}`);
+  if (vars.length === 0) return null;
+
+  const astL = parseCanonicalToAstSummary(lhsCanon);
+  const astR = parseCanonicalToAstSummary(rhsCanon);
+  if (!astL.parseable && !astR.parseable) return null;
+
+  const domainRestrictions = [
+    ...new Set([
+      ...(astL.domainHazards?.denominators || []).map(d => `${d} != 0`),
+      ...(astR.domainHazards?.denominators || []).map(d => `${d} != 0`),
+      ...(astL.domainHazards?.evenRootRadicands || []).map(r => `${r} >= 0`),
+      ...(astR.domainHazards?.evenRootRadicands || []).map(r => `${r} >= 0`),
+      ...(astL.domainHazards?.logArguments || []).map(a => `${a} > 0`),
+      ...(astR.domainHazards?.logArguments || []).map(a => `${a} > 0`),
+      ...(astL.domainHazards?.trigPoleArguments || []),
+      ...(astR.domainHazards?.trigPoleArguments || [])
+    ])
+  ];
+
+  return {
+    equation: `${lhsCanon} = ${rhsCanon}`,
+    lhs: lhsCanon,
+    rhs: rhsCanon,
+    variables: vars,
+    domainRestrictions
+  };
+}
+
+/**
+ * Extracts a structured, provenance-tagged Active Assumption Profile strictly grounded in
+ * the user's prompt (and preserved problem state across revision/recovery).
+ *
+ * Guarantees:
+ * - Never treats an ungrounded goal identity ("Prove that (a+b)^2 = a^2 + b^2") as an assumption.
+ * - Never admits false universal-identity premises ("Since sqrt(a+b) = sqrt(a)+sqrt(b), simplify...").
+ * - Explicitly tags every assumption with provenance (PROBLEM_EXPLICIT vs PROBLEM_STRUCTURAL),
+ *   scope (GLOBAL), variables, and domainRestrictions.
+ */
+function extractActiveAssumptionProfile(userPrompt = '', options = {}) {
+  const existing = options.existingProfile || null;
+  const raw = String(userPrompt || '').trim();
+  const assumptions = [];
+  const seenKeys = new Set();
+  const positiveVars = new Set(Array.isArray(existing?.positiveVars) ? existing.positiveVars : []);
+  const integerVars = new Set(Array.isArray(existing?.integerVars) ? existing.integerVars : []);
+  const domainRestrictions = new Set(Array.isArray(existing?.domainRestrictions) ? existing.domainRestrictions : []);
+
+  const addAssumption = (entry) => {
+    if (!entry || !entry.equation) return;
+    const key = entry.equation.replace(/\s+/g, '');
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    assumptions.push(entry);
+    if (Array.isArray(entry.domainRestrictions)) {
+      entry.domainRestrictions.forEach(r => domainRestrictions.add(r));
+    }
+  };
+
+  // Preserve previously established grounded assumptions across revision/recovery
+  if (existing && Array.isArray(existing.assumptions)) {
+    for (const prev of existing.assumptions) {
+      if (prev && (prev.provenance === ASSUMPTION_PROVENANCE.PROBLEM_EXPLICIT || prev.provenance === ASSUMPTION_PROVENANCE.PROBLEM_STRUCTURAL)) {
+        addAssumption({ ...prev });
+      }
+    }
+  }
+
+  if (!raw || options.falsePremiseTriggered === true) {
+    return {
+      assumptions,
+      positiveVars: [...positiveVars],
+      integerVars: [...integerVars],
+      domainRestrictions: [...domainRestrictions],
+      variables: [...new Set(assumptions.flatMap(a => a.variables || []))]
+    };
+  }
+
+  // Strip user-proposed derivation blocks so quoted erroneous student steps never become trusted assumptions!
+  const propIdx = raw.search(/\b(?:a\s+proposed\s+(?:solution|derivation|proof)|proposed\s+(?:solution|derivation|proof)|student(?:'s)?\s+(?:solution|derivation|work|attempt))\b/i);
+  const promptHead = propIdx > 0 ? raw.slice(0, propIdx) : raw;
+
+  // Record explicit inequality/domain restrictions from the prompt (e.g. x != 1, a > 0, b > 0)
+  for (const r of extractCanonicalRestrictions(promptHead)) {
+    domainRestrictions.add(r);
+  }
+  const posListMatch = promptHead.match(/\bpositive\s+(?:real\s+|integer\s+)?(?:numbers?|integers?|reals?|values?|side\s+lengths?|sides?|legs?)\s+([a-zA-Z](?:\s*,\s*[a-zA-Z])*(?:\s*(?:,?\s*and\s+)[a-zA-Z])?)/i);
+  if (posListMatch) {
+    for (const v of (posListMatch[1].match(/\b[a-zA-Z]\b/g) || [])) {
+      positiveVars.add(v);
+      domainRestrictions.add(`${v} > 0`);
+    }
+  }
+
+  const taskType = options.taskType || classifyUserTask(promptHead).primaryTask;
+  const isPureGoalIdentity =
+    (taskType === TASK_TYPES.PROVE_OR_DISPROVE ||
+      /^\s*(?:please\s+)?(?:prove|verify|show\s+that|is\s+it\s+true\s+that|simplify|expand|factor)\b/i.test(promptHead)) &&
+    !/\b(?:given|assuming|suppose|if|where|subject\s+to|such\s+that|when|with)\b/i.test(promptHead);
+  const isFalsePremiseSimplify =
+    /\b(?:since|because|assuming|given\s+that|using\s+the\s+(?:fact|rule|identity))\b[\s\S]{0,120}\b(?:simplify|expand|factor|evaluate)\b/i.test(promptHead);
+
+  // 1. PROBLEM_EXPLICIT equations from premise clauses or multi-equation systems in prompt
+  if (!isPureGoalIdentity) {
+    // Isolate premise portion BEFORE any goal verb ("prove", "show", "verify", "find", "simplify", "evaluate", "determine")
+    // when explicit premise/goal separation exists, OR take the full promptHead for system/constraint problems.
+    let premiseRegion = promptHead;
+    const hasPremiseKeyword = /\b(?:given|assuming|suppose|supposing|since|because|if|where|subject\s+to|such\s+that|provided(?:\s+that)?|satisfying|satisfies|satisfy|system|conditions?|constraints?)\b/i.test(promptHead);
+    const goalSplitM = promptHead.match(/(?:[,;.\n]\s*|\s+)(?:prove(?:\s+that)?|show(?:\s+that)?|verify(?:\s+that)?|determine\s+whether|check\s+whether|is\s+(?:the\s+|this\s+|that\s+)?(?:algebraic\s+|following\s+)?(?:step|equation|identity|equality|claim|statement|transformation|formula)|is\s+it\s+(?:valid|true|correct)|does\s+|can\s+|express|simplify|expand|factor|evaluate|find\s+(?:the\s+value\s+of|all)?|calculate|substitute)\b/i);
+    if (hasPremiseKeyword && goalSplitM && goalSplitM.index > 6) {
+      premiseRegion = promptHead.slice(0, goalSplitM.index);
+    }
+
+    const candidateEqStrings = [];
+    // Collect delimited math blocks with '='
+    for (const mb of premiseRegion.matchAll(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\\\(([\s\S]*?)\\\)|\$([^$\n]+)\$/g)) {
+      const inner = (mb[1] || mb[2] || mb[3] || mb[4] || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+      if (inner.includes('=')) {
+        // Split comma/and-separated equations inside a single math span: "x = y + 1, y = 2z"
+        for (const piece of inner.split(/\s*(?:,|;|\\quad|\\qquad|\\text\s*\{\s*(?:and|,)\s*\})\s*/)) {
+          if (piece.includes('=')) candidateEqStrings.push(piece.trim());
+        }
+      }
+    }
+    // Collect plain-text equations from premiseRegion (outside LaTeX delimiters)
+    const plainPremise = premiseRegion
+      .replace(/\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\$[^$\n]+\$/g, '\n');
+    const plainSegments = plainPremise.split(/\r?\n|;\s*|,\s*|\s+\band\b\s+|\.\s+/i);
+    for (const seg of plainSegments) {
+      const trimmed = seg.trim();
+      if (!trimmed || !/(?<![<>!=])=(?!=)/.test(trimmed)) continue;
+      // Extract the equation portion from a premise clause like "Given a^2 + b^2 = c^2" or "perimeter condition: a + b + c = 2026"
+      const afterColon = trimmed.includes(':') ? trimmed.slice(trimmed.lastIndexOf(':') + 1).trim() : trimmed;
+      candidateEqStrings.push(afterColon);
+    }
+
+    const parsedExplicit = [];
+    for (const eqRaw of candidateEqStrings) {
+      const norm = _normalizeAssumptionEquation(eqRaw);
+      if (!norm) continue;
+      if (isFalsePremiseSimplify && _isKnownFalseUniversalPremise(norm.lhs, norm.rhs)) continue;
+      parsedExplicit.push(norm);
+    }
+
+    // Do NOT turn a lone single-variable "Solve f(x) = g(x)" equation into a global assumption
+    // (those are handled by the univariate equation_equivalence solver).
+    // DO admit when:
+    //  - There are >= 2 explicit equations (system or chained constraints), OR
+    //  - The equation is multivariate (>= 2 distinct variables, e.g. a + b + c = 2026 or x + y = 5 or y = (x^2-1)/(x-1)), OR
+    //  - Explicit premise keyword ("given", "assuming", "suppose", "if", "where", "subject to", "such that") introduces it.
+    const isBareSingleVarSolve =
+      !hasPremiseKeyword &&
+      parsedExplicit.length === 1 &&
+      parsedExplicit[0].variables.length === 1 &&
+      /\b(?:solve|roots?|zeros?|solutions?)\b/i.test(promptHead);
+
+    if (!isBareSingleVarSolve) {
+      for (const pe of parsedExplicit) {
+        addAssumption({
+          equation: pe.equation,
+          lhs: pe.lhs,
+          rhs: pe.rhs,
+          variables: pe.variables,
+          domainRestrictions: pe.domainRestrictions,
+          provenance: ASSUMPTION_PROVENANCE.PROBLEM_EXPLICIT,
+          scope: { type: ASSUMPTION_SCOPE.GLOBAL },
+          origin: 'prompt_explicit'
+        });
+      }
+    }
+  }
+
+  // 2. PROBLEM_STRUCTURAL constraints entailed deterministically by named problem geometry/algebra objects
+  const isRightTrianglePrompt = /\b(?:right[- ]angled?\s+triangle|right\s+triangle|pythagorean\s+triple)\b/i.test(promptHead);
+  if (isRightTrianglePrompt) {
+    // Detect side variable names (default a, b, c with hypotenuse c)
+    let leg1 = 'a';
+    let leg2 = 'b';
+    let hyp = 'c';
+    const namedSidesM = promptHead.match(/\b(?:side\s+lengths?|sides?)\s+(?:\$|\\\()?\s*([a-zA-Z])\s*(?:\$|\\\))?\s*,\s*(?:\$|\\\()?\s*([a-zA-Z])\s*(?:\$|\\\))?\s*,?\s*(?:and\s+)?(?:\$|\\\()?\s*([a-zA-Z])\s*(?:\$|\\\))?/i);
+    if (namedSidesM) {
+      leg1 = namedSidesM[1];
+      leg2 = namedSidesM[2];
+      hyp = namedSidesM[3];
+    } else {
+      const legsHypM = promptHead.match(/\blegs?\s+(?:\$|\\\()?\s*([a-zA-Z])\s*(?:\$|\\\))?\s*(?:,|and)\s*(?:\$|\\\()?\s*([a-zA-Z])\s*(?:\$|\\\))?[\s\S]{0,40}?\bhypotenuse\s+(?:\$|\\\()?\s*([a-zA-Z])\s*(?:\$|\\\))?/i);
+      if (legsHypM) {
+        leg1 = legsHypM[1];
+        leg2 = legsHypM[2];
+        hyp = legsHypM[3];
+      }
+    }
+    const pythEq = `${leg1}^2 + ${leg2}^2 = ${hyp}^2`;
+    addAssumption({
+      equation: pythEq,
+      lhs: `${leg1}^2 + ${leg2}^2`,
+      rhs: `${hyp}^2`,
+      variables: [leg1, leg2, hyp],
+      domainRestrictions: [`${leg1} > 0`, `${leg2} > 0`, `${hyp} > 0`],
+      provenance: ASSUMPTION_PROVENANCE.PROBLEM_STRUCTURAL,
+      scope: { type: ASSUMPTION_SCOPE.GLOBAL },
+      origin: 'right_triangle_pythagorean'
+    });
+    positiveVars.add(leg1);
+    positiveVars.add(leg2);
+    positiveVars.add(hyp);
+    if (/\b(?:integer|whole[- ]number|natural|pythagorean\s+triple|diophantine)\b/i.test(promptHead)) {
+      integerVars.add(leg1);
+      integerVars.add(leg2);
+      integerVars.add(hyp);
+    }
+    const perimM = promptHead.match(/\bperimeter\s+(?:of|is|equals?|=|be|to\s+be)?\s*(?:exact(?:ly)?\s+)?(?:\$|\\\()?\s*(\d+(?:\.\d+)?)\b/i);
+    if (perimM) {
+      const P = perimM[1];
+      addAssumption({
+        equation: `${leg1} + ${leg2} + ${hyp} = ${P}`,
+        lhs: `${leg1} + ${leg2} + ${hyp}`,
+        rhs: P,
+        variables: [leg1, leg2, hyp],
+        domainRestrictions: [`${leg1} > 0`, `${leg2} > 0`, `${hyp} > 0`],
+        provenance: ASSUMPTION_PROVENANCE.PROBLEM_STRUCTURAL,
+        scope: { type: ASSUMPTION_SCOPE.GLOBAL },
+        origin: 'right_triangle_perimeter'
+      });
+    }
+    const areaM = promptHead.match(/\barea\s+(?:of|is|equals?|=)\s*(?:\$|\\\()?\s*(\d+(?:\.\d+)?)\b/i);
+    if (areaM) {
+      const A = areaM[1];
+      addAssumption({
+        equation: `(1/2)*${leg1}*${leg2} = ${A}`,
+        lhs: `(1/2)*${leg1}*${leg2}`,
+        rhs: A,
+        variables: [leg1, leg2],
+        domainRestrictions: [`${leg1} > 0`, `${leg2} > 0`],
+        provenance: ASSUMPTION_PROVENANCE.PROBLEM_STRUCTURAL,
+        scope: { type: ASSUMPTION_SCOPE.GLOBAL },
+        origin: 'right_triangle_area'
+      });
+    }
+  }
+
+  return {
+    assumptions,
+    positiveVars: [...positiveVars],
+    integerVars: [...integerVars],
+    domainRestrictions: [...domainRestrictions],
+    variables: [...new Set(assumptions.flatMap(a => a.variables || []))]
+  };
+}
+
+/**
+ * Extracts strictly conservative auxiliary variable definitions and explicitly scoped
+ * branch/case assumptions from a derivation response, recording exact character spans.
+ *
+ * Security / Soundness Invariants:
+ * - NEVER admits an assistant-invented constraint on existing problem variables as GLOBAL
+ *   (e.g. "Assume ab = 0" or "Assume a = 0" is REJECTED).
+ * - Fresh auxiliary definitions (`Let u = ...`, `Set t = ...`) are ONLY admitted when LHS
+ *   is a brand-new symbol disjoint from all existing problem variables and absent from RHS.
+ * - Fresh-parameter Pythagorean parameterizations (`a = k(m^2-n^2), b = 2kmn, c = k(m^2+n^2)`)
+ *   are tagged `requiresIdentityCheck: true` so SymPy independently proves the parameterization
+ *   satisfies `a^2 + b^2 = c^2` identically before trusting it.
+ * - Branch/case assumptions (`Case 1 (x = 2): ...`) are bounded strictly to their local branch
+ *   span `[startOffset, endOffset]` and NEVER leak into later cases or global conclusions.
+ */
+function extractScopedAuxiliaryDefinitions(responseText = '', activeAssumptionProfile = null, options = {}) {
+  const txt = String(responseText || '');
+  if (!txt) return [];
+
+  const existingVars = new Set(activeAssumptionProfile?.variables || []);
+  const existingAssumptions = Array.isArray(activeAssumptionProfile?.assumptions) ? activeAssumptionProfile.assumptions : [];
+  const scopedDefs = [];
+  const seen = new Set();
+
+  // 1. Fresh auxiliary definitions: "Let u = ...", "Set s = ...", "Define t = ..."
+  const freshDefRe = /\b(?:let|set|define|substitut(?:e|ing)|put)\s+(?:\$|\\\()?\s*([a-zA-Z](?:_\{?[a-zA-Z0-9]+\}?)?)\s*=\s*([^$\n,;]+?)(?:\$|\\\)|[,;.\n]|$)/gi;
+  let fm;
+  while ((fm = freshDefRe.exec(txt)) !== null) {
+    const lhsSym = fm[1].replace(/[{}]/g, '').trim();
+    const rhsRaw = fm[2].trim().replace(/[.,;]+$/, '');
+    if (!lhsSym || !rhsRaw || rhsRaw.includes('=')) continue;
+    // Must be a FRESH variable not already constrained by the problem!
+    if (existingVars.has(lhsSym)) continue;
+    const norm = _normalizeAssumptionEquation(`${lhsSym} = ${rhsRaw}`);
+    if (!norm) continue;
+    // Must be acyclic (LHS symbol must not appear on RHS)
+    if (new RegExp(`(?<![a-zA-Z0-9_])${lhsSym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-zA-Z0-9_])`).test(norm.rhs)) continue;
+    const key = `fresh:${norm.equation.replace(/\s+/g, '')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    scopedDefs.push({
+      ...norm,
+      provenance: ASSUMPTION_PROVENANCE.FRESH_AUXILIARY_DEFINITION,
+      scope: { type: ASSUMPTION_SCOPE.FROM_OFFSET, startOffset: fm.index, endOffset: txt.length },
+      origin: 'fresh_auxiliary_definition'
+    });
+    existingVars.add(lhsSym);
+  }
+
+  // 2. Fresh-parameter Pythagorean parameterization (when a^2 + b^2 = c^2 is an active problem assumption)
+  const pythAssumption = existingAssumptions.find(a =>
+    a.origin === 'right_triangle_pythagorean' ||
+    /^[a-zA-Z]\^2\s*\+\s*[a-zA-Z]\^2\s*=\s*[a-zA-Z]\^2$/.test(String(a.equation || '').trim())
+  );
+  if (pythAssumption && Array.isArray(pythAssumption.variables) && pythAssumption.variables.length === 3) {
+    const [vA, vB, vC] = pythAssumption.variables;
+    const paramCandidates = {};
+    for (const vName of [vA, vB, vC]) {
+      const pRe = new RegExp(`(?:^|[\\s,$(\\[])(${vName})\\s*=\\s*([^$\\n,;\\]]+?)(?=$|\\$|\\\\\\)|\\\\\\]|[,;\\n])`, 'g');
+      let pm;
+      while ((pm = pRe.exec(txt)) !== null) {
+        const rhsNorm = toCanonicalMath(pm[2].trim()).trim();
+        if (!rhsNorm || /[\\{}]/.test(rhsNorm)) continue;
+        const rVars = _extractAssumptionVars(rhsNorm);
+        // Must express vName purely in terms of FRESH parameter variables (disjoint from {vA, vB, vC})
+        if (rVars.length >= 2 && rVars.every(rv => rv !== vA && rv !== vB && rv !== vC)) {
+          if (!paramCandidates[vName]) {
+            paramCandidates[vName] = {
+              equation: `${vName} = ${rhsNorm}`,
+              lhs: vName,
+              rhs: rhsNorm,
+              variables: [vName, ...rVars],
+              startOffset: pm.index
+            };
+          }
+        }
+      }
+    }
+    if (paramCandidates[vA] && paramCandidates[vB] && paramCandidates[vC]) {
+      const startOff = Math.min(paramCandidates[vA].startOffset, paramCandidates[vB].startOffset, paramCandidates[vC].startOffset);
+      for (const vName of [vA, vB, vC]) {
+        const pc = paramCandidates[vName];
+        const key = `param:${pc.equation.replace(/\s+/g, '')}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          scopedDefs.push({
+            equation: pc.equation,
+            lhs: pc.lhs,
+            rhs: pc.rhs,
+            variables: pc.variables,
+            domainRestrictions: [],
+            provenance: ASSUMPTION_PROVENANCE.FRESH_AUXILIARY_DEFINITION,
+            requiresIdentityCheck: true,
+            targetConstraint: pythAssumption.equation,
+            scope: { type: ASSUMPTION_SCOPE.FROM_OFFSET, startOffset: startOff, endOffset: txt.length },
+            origin: 'fresh_parameterization'
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Strictly offset-bounded local branch/case scopes: "Case 1 (when x = 2): ... Case 2: ..."
+  // Never allowed on pure identity/simplification tasks or to smuggle false universal identities!
+  const allowBranchScopes = options.allowBranchScopes !== false && options.taskType !== TASK_TYPES.PROVE_OR_DISPROVE;
+  if (allowBranchScopes) {
+    const branchHeaderRe = /(?:^|\n)\s*(?:#{1,4}\s*|\*\*)?(?:case|subcase|branch)\s*\d+\s*(?:\([^)\n]{1,60}\)|[:\-–—][^\n]{0,80})/gi;
+    const headers = [];
+    let hm;
+    while ((hm = branchHeaderRe.exec(txt)) !== null) {
+      headers.push({ text: hm[0], index: hm.index });
+    }
+    for (let hi = 0; hi < headers.length; hi++) {
+      const hdr = headers[hi];
+      const nextBoundary = hi + 1 < headers.length
+        ? headers[hi + 1].index
+        : (() => {
+            const conclM = txt.slice(hdr.index + hdr.text.length).search(/\n\s*(?:#{1,4}\s*|\*\*)?(?:in\s+general|therefore|conclusion|overall|summary|final\s+answer|combining)\b/i);
+            return conclM >= 0 ? hdr.index + hdr.text.length + conclM : txt.length;
+          })();
+      // Look for an explicit single-variable assignment inside the branch header (e.g. "Case 1 (x = 2):" or "Case 1: x = 0")
+      const eqInHdr = hdr.text.match(/(?:\$|\\\()?\s*([a-zA-Z])\s*=\s*([-+]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?|[a-zA-Z])\s*(?:\$|\\\))?/);
+      if (eqInHdr) {
+        const norm = _normalizeAssumptionEquation(`${eqInHdr[1]} = ${eqInHdr[2]}`);
+        if (norm) {
+          scopedDefs.push({
+            ...norm,
+            provenance: ASSUMPTION_PROVENANCE.LOCAL_SCOPED_BRANCH,
+            scope: { type: ASSUMPTION_SCOPE.BRANCH, startOffset: hdr.index, endOffset: nextBoundary },
+            origin: 'local_case_branch'
+          });
+        }
+      }
+    }
+  }
+
+  return scopedDefs;
+}
+
+/**
+ * Selects the exact subset of active assumptions that are:
+ *  1. In scope at `claimOffset` (GLOBAL, FROM_OFFSET <= claimOffset, or BRANCH covering claimOffset), AND
+ *  2. Connected in the variable co-occurrence graph to `claimVars` (so chained substitutions are preserved
+ *     while unrelated equations stay out of the ideal), PLUS any duplicate-variable conflicting global
+ *     assumptions so contradictory premises are always detected by SymPy.
+ */
+function selectRelevantAssumptionsForClaim(claimVars = [], allAssumptions = [], claimOffset = -1) {
+  if (!Array.isArray(allAssumptions) || allAssumptions.length === 0) return [];
+
+  const inScope = allAssumptions.filter(a => {
+    if (!a || !a.equation) return false;
+    const sc = a.scope || { type: ASSUMPTION_SCOPE.GLOBAL };
+    if (sc.type === ASSUMPTION_SCOPE.GLOBAL) return true;
+    if (claimOffset < 0) return sc.type === ASSUMPTION_SCOPE.FROM_OFFSET;
+    if (sc.type === ASSUMPTION_SCOPE.FROM_OFFSET) {
+      return claimOffset >= (sc.startOffset || 0);
+    }
+    if (sc.type === ASSUMPTION_SCOPE.BRANCH) {
+      return claimOffset >= (sc.startOffset || 0) && claimOffset <= (sc.endOffset ?? Infinity);
+    }
+    return false;
+  });
+
+  if (inScope.length === 0) return [];
+  const targetVars = new Set(Array.isArray(claimVars) ? claimVars : [...claimVars]);
+  if (targetVars.size === 0) return [];
+
+  // Connected-component expansion in variable graph so chained substitutions (x=y+1, y=2z, z=w-3) all join
+  const reachableVars = new Set(targetVars);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const a of inScope) {
+      const aVars = Array.isArray(a.variables) ? a.variables : _extractAssumptionVars(a.equation);
+      if (aVars.some(v => reachableVars.has(v))) {
+        for (const v of aVars) {
+          if (!reachableVars.has(v)) {
+            reachableVars.add(v);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  const selected = inScope.filter(a => {
+    const aVars = Array.isArray(a.variables) ? a.variables : _extractAssumptionVars(a.equation);
+    return aVars.some(v => reachableVars.has(v));
+  });
+
+  // Also ensure any global assumption pair sharing the exact same single-var LHS (potential contradiction like x=1, x=2)
+  // is kept together if any of them was selected (already guaranteed by reachableVars) — and if the problem has
+  // explicit global contradictory equations on the same variable set, preserve them!
+  return selected.map(a => ({
+    equation: a.equation,
+    provenance: a.provenance,
+    origin: a.origin || null,
+    scope: a.scope?.type || ASSUMPTION_SCOPE.GLOBAL,
+    domain_restrictions: Array.isArray(a.domainRestrictions) ? a.domainRestrictions : [],
+    ...(a.requiresIdentityCheck ? { requires_identity_check: true, target_constraint: a.targetConstraint } : {})
+  }));
+}
+
+/**
  * Enriches extracted claims and their verification results with the formal
  * Structured Claim & Derivation-Step Verification Contract.
  */
@@ -977,6 +1529,10 @@ function enrichClaimsWithContract(claims, verificationResults = [], options = {}
       ? (verification.details || verification.reason || verification.error_type || 'Verification failed')
       : null;
 
+    const activeAssumptions = Array.isArray(claim?.data?.active_assumptions) ? claim.data.active_assumptions : [];
+    const equivalenceMode = verification?.equivalence_mode ||
+      (verification?.status === 'CONDITIONALLY_EQUIVALENT' ? 'conditional_under_assumptions' : (verification?.status === 'VERIFIED' && claim?.claim_type === 'symbolic_equivalence' ? 'unconditional_identity' : null));
+
     claim.contract = {
       claimId,
       stepIndex: idx,
@@ -990,7 +1546,9 @@ function enrichClaimsWithContract(claims, verificationResults = [], options = {}
       domain: claim?.domain || 'general',
       variables: ir.variables,
       parameters: ir.parameters,
-      assumptions: ir.assumptions,
+      assumptions: [...new Set([...(ir.assumptions || []), ...activeAssumptions.map(a => a.equation)])],
+      activeAssumptions,
+      ...(equivalenceMode ? { equivalenceMode } : {}),
       originalDomainRestrictions: ir.originalDomainRestrictions || [],
       domainRestrictions: ir.domainRestrictions,
       ...(claim?.data?.symbol_bindings ? { symbolBindings: claim.data.symbol_bindings } : {}),
@@ -1011,6 +1569,8 @@ module.exports = {
   CLAIM_PROVENANCE,
   ASSERTION_POLARITY,
   TASK_TYPES,
+  ASSUMPTION_PROVENANCE,
+  ASSUMPTION_SCOPE,
   buildMathIR,
   analyzeMathjsAst,
   parseCanonicalToAstSummary,
@@ -1018,6 +1578,9 @@ module.exports = {
   classifyUserTask,
   extractPromptProposedSteps,
   extractOriginalDomainProfile,
+  extractActiveAssumptionProfile,
+  extractScopedAuxiliaryDefinitions,
+  selectRelevantAssumptionsForClaim,
   extractExactBoundRootBindings,
   classifyClaimProvenanceAndPolarity,
   canonicalPairKey,

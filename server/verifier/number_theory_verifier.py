@@ -221,6 +221,91 @@ def verify_number_theory(claim: dict) -> dict:
                 "details": f"Integer assignment {int_vals} does not satisfy {eq_raw}: LHS = {lhs_v} != RHS = {rhs_v}."
             }
 
+        elif op == "pythagorean_perimeter":
+            P = _parse_exact_int(claim.get("perimeter"))
+            if P <= 0:
+                return {"verified": False, "status": "UNKNOWN", "reason": "Perimeter must be positive"}
+            # Reject invalid general perimeter-divisibility rules (e.g. claiming every Pythagorean triple perimeter is divisible by 4 or 12)
+            if claim.get("uses_invalid_divisibility_rule") is True:
+                return {
+                    "verified": False,
+                    "status": "INVALID_PROOF_RULE",
+                    "error_type": "INVALID_PROOF_RULE",
+                    "details": "Invalid divisibility argument: the perimeter of a Pythagorean triple is NOT required to be divisible by 4 or 12 (counterexample: (5, 12, 13) has perimeter 30 = 2 * 15). Use P = 2km(m + n) and factor P/2 instead."
+                }
+            sol_set = set()
+            is_h_prime = False
+            H = P // 2 if P % 2 == 0 else None
+            if H is not None:
+                is_h_prime = bool(sp.isprime(H))
+                for m in sp.divisors(H):
+                    if m < 2:
+                        continue
+                    rem_m = H // m
+                    for s in sp.divisors(rem_m):
+                        if m < s < 2 * m:
+                            n = s - m
+                            if math.gcd(m, n) == 1 and ((m - n) % 2 == 1):
+                                k = rem_m // s
+                                a = k * (m * m - n * n)
+                                b = 2 * k * m * n
+                                c = k * (m * m + n * n)
+                                t = tuple(sorted((a, b, c)))
+                                if t[0] > 0 and sum(t) == P and t[0] ** 2 + t[1] ** 2 == t[2] ** 2:
+                                    sol_set.add(t)
+            actual_solutions = [list(t) for t in sorted(sol_set)]
+            actual_exists = len(actual_solutions) > 0
+            proposed_exists = claim.get("proposed_exists")
+            proposed_triple = claim.get("proposed_triple")
+
+            if proposed_exists is False:
+                if not actual_exists:
+                    reason_detail = (
+                        f"Verified impossibility: no positive integer right triangle has perimeter {P}"
+                        + (f" (since P/2 = {H} is prime and km(m+n) = {H} has no integer solutions with m > n >= 1)." if is_h_prime else ".")
+                    )
+                    return {
+                        "verified": True,
+                        "status": "VERIFIED",
+                        "operation": "pythagorean_perimeter",
+                        "perimeter": P,
+                        "exists": False,
+                        "half_perimeter": H,
+                        "half_perimeter_is_prime": is_h_prime,
+                        "details": reason_detail
+                    }
+                return {
+                    "verified": False,
+                    "status": "INCORRECT_IMPOSSIBILITY_CLAIM",
+                    "error_type": "INCORRECT_IMPOSSIBILITY_CLAIM",
+                    "perimeter": P,
+                    "exists": True,
+                    "actual_solutions": actual_solutions,
+                    "details": f"False impossibility claim: integer right triangle(s) with perimeter {P} DO exist, e.g. {actual_solutions[0]}."
+                }
+            if isinstance(proposed_triple, list) and len(proposed_triple) == 3:
+                pt = sorted(_parse_exact_int(x) for x in proposed_triple)
+                if pt[0] > 0 and sum(pt) == P and pt[0] ** 2 + pt[1] ** 2 == pt[2] ** 2:
+                    return {
+                        "verified": True,
+                        "status": "VERIFIED",
+                        "operation": "pythagorean_perimeter",
+                        "perimeter": P,
+                        "exists": True,
+                        "solution": pt,
+                        "details": f"Verified integer right triangle {pt} with perimeter {P}."
+                    }
+                return {
+                    "verified": False,
+                    "status": "INCORRECT_DIOPHANTINE_SOLUTION",
+                    "error_type": "INCORRECT_DIOPHANTINE_SOLUTION",
+                    "perimeter": P,
+                    "exists": actual_exists,
+                    "actual_solutions": actual_solutions,
+                    "details": f"Triple {pt} is not a valid positive integer right triangle with perimeter {P}."
+                }
+            return {"verified": False, "status": "UNKNOWN", "reason": "Missing proposed_exists or proposed_triple for pythagorean_perimeter check"}
+
         return {"verified": False, "status": "UNKNOWN", "reason": f"Unsupported number theory operation: {op}"}
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}

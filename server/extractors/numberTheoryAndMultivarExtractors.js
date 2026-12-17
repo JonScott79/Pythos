@@ -187,6 +187,75 @@ function extractNumberTheoryClaims({ text, promptStr, extractBoxedMatches }) {
     }
   }
 
+  // 5. Integer right-triangle perimeter Diophantine claim (e.g. perimeter 2026 impossibility)
+  if (/\b(?:right[- ]angled?\s+triangle|right\s+triangle|pythagorean\s+triple)\b/i.test(pClean) &&
+      /\b(?:integer|whole[- ]number|natural|pythagorean\s+triple|diophantine)\b/i.test(pClean)) {
+    const pythPerimM = pClean.match(/\bperimeter\s+(?:of|is|equals?|=|be|to\s+be)?\s*(?:exact(?:ly)?\s+)?(\d[\d,]*)\b/i);
+    if (pythPerimM) {
+      const P = pythPerimM[1].replace(/,/g, '');
+      const conclusionSrc = lastBoxStr || rClean.slice(-600);
+      const claimsImpossible = /\b(?:no\s+(?:such\s+|positive\s+)?(?:integer(?:[- ]sided?)?\s+)?(?:right\s+triangle|pythagorean\s+triple|solution|solutions|integer\s+solutions?)|impossible|does\s+not\s+exist|cannot\s+exist|unsatisfiable|no\s+solution)\b/i.test(conclusionSrc) ||
+        /\bno\s+(?:positive\s+)?integer(?:[- ]sided?)?\s+right\s+triangle\b/i.test(rClean);
+      // Detect bogus general perimeter divisibility rule ("perimeter of any/every right triangle/Pythagorean triple must be divisible by 4 / 12")
+      const usesInvalidDivRule =
+        /\b(?:perimeter\s+of\s+(?:any|every|all|a)\s+(?:integer\s+|primitive\s+)?(?:right\s+triangle|pythagorean\s+triple)[\s\S]{0,60}?(?:must\s+be\s+|is\s+always\s+)?divisible\s+by\s+(?:4|8|12)|(?:must\s+be|always)\s+(?:a\s+multiple\s+of|divisible\s+by)\s+(?:4|8|12)[\s\S]{0,60}?not\s+divisible\s+by\s+(?:4|8|12))\b/i.test(rClean) &&
+        !/\b(?:not\s+required\s+to\s+be\s+divisible\s+by\s+(?:4|12)|false\s+rule|counterexample[\s\S]{0,40}30)\b/i.test(rClean);
+
+      // Extract any proposed concrete triple (a, b, c) if the response claims a solution exists
+      let proposedTriple = null;
+      if (!claimsImpossible) {
+        const tripM = (lastBoxStr || rClean).match(/\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/) ||
+          rClean.match(/\ba\s*=\s*(\d+)\s*,\s*b\s*=\s*(\d+)\s*,\s*(?:and\s+)?c\s*=\s*(\d+)\b/i);
+        if (tripM) {
+          proposedTriple = [tripM[1], tripM[2], tripM[3]];
+        }
+      }
+
+      if (claimsImpossible || proposedTriple) {
+        out.push({
+          domain: 'number_theory',
+          claim_type: 'pythagorean_perimeter',
+          raw_match: claimsImpossible
+            ? `pythagorean_perimeter(${P}): impossible`
+            : `pythagorean_perimeter(${P}): (${proposedTriple.join(', ')})`,
+          data: {
+            operation: 'pythagorean_perimeter',
+            perimeter: P,
+            proposed_exists: !claimsImpossible,
+            ...(proposedTriple ? { proposed_triple: proposedTriple } : {}),
+            uses_invalid_divisibility_rule: usesInvalidDivRule,
+            forceSympy: true,
+            userPrompt: promptStr
+          },
+          userPrompt: promptStr
+        });
+      }
+
+      // Also verify inline primality claim for P/2 (e.g. "1013 is prime")
+      const halfP = Math.floor(Number(P) / 2);
+      if (Number(P) % 2 === 0 && halfP >= 2) {
+        const halfRe = new RegExp(`\\b${halfP}\\s+is\\s+(?:a\\s+)?(prime|not\\s+prime|composite)\\b`, 'i');
+        const hm = rClean.match(halfRe);
+        if (hm) {
+          const propIsPrime = /^prime$/i.test(hm[1].trim());
+          out.push({
+            domain: 'number_theory',
+            claim_type: 'primality',
+            raw_match: `isprime(${halfP}) = ${propIsPrime}`,
+            data: {
+              operation: 'primality',
+              number: String(halfP),
+              proposed_is_prime: propIsPrime,
+              forceSympy: true,
+              userPrompt: promptStr
+            },
+            userPrompt: promptStr
+          });
+        }
+      }
+    }
+  }
+
   return out;
 }
 

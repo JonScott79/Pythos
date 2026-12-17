@@ -17,6 +17,7 @@ function buildProofAuditCertificate({
   adversarialGuardEval = null,
   handoffContract = null,
   turnOriginalDomainProfile = null,
+  turnActiveAssumptionProfile = null,
   specialistEval = null
 }) {
   return {
@@ -34,6 +35,11 @@ function buildProofAuditCertificate({
       : [],
     adversarialGuards: adversarialGuardEval?.triggered ? (adversarialGuardEval.triggeredGuards || []) : [],
     domainRestrictions: (handoffContract?.domainRestrictions || turnOriginalDomainProfile?.restrictions || []).slice(0, 8),
+    activeAssumptions: (turnActiveAssumptionProfile?.assumptions || []).slice(0, 8).map(a => ({
+      equation: a.equation,
+      provenance: a.provenance,
+      scope: a.scope?.type || 'GLOBAL'
+    })),
     excludedCandidates: (specialistEval?.result?.excludedCandidates || []).slice(0, 6),
     steps: (verificationAudit || []).slice(0, 20).map(s => ({
       stepIndex: s.stepIndex,

@@ -2251,11 +2251,39 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
             return {
                 "verified": True,
                 "status": "VERIFIED",
+                "conditional": False,
+                "equivalence_mode": "unconditional_identity",
                 "domain_assumptions": domain_policy,
                 "details": details,
                 "domain_restrictions": sorted_restr
             }
         else:
+            # Tier 2: Conditional Symbolic Equivalence Under Grounded Active Assumptions
+            active_assumptions_raw = claim.get("active_assumptions")
+            if isinstance(active_assumptions_raw, list) and len(active_assumptions_raw) > 0:
+                cond_res = _verify_conditional_under_assumptions(
+                    e1=e1,
+                    e2=e2,
+                    norm1=norm1,
+                    norm2=norm2,
+                    expr1_str=expr1_str,
+                    expr2_str=expr2_str,
+                    active_assumptions=active_assumptions_raw,
+                    local_syms=local_syms,
+                    use_real_domain=use_real_domain,
+                    domain_policy=domain_policy,
+                    stated_restrictions=stated_restrictions,
+                    sorted_restr=sorted_restr,
+                    restrictions_1=restrictions_1,
+                    restrictions_2=restrictions_2,
+                    positive_vars=claim.get("positive_vars") or [],
+                    var_bounds=var_bounds,
+                    sign_assumptions=sign_assumptions,
+                    extra_cond_sources=extra_condSources,
+                )
+                if cond_res is not None:
+                    return cond_res
+
             ce_obj = _find_clean_counterexample(
                 e1, e2, primary_sym,
                 var_bounds=var_bounds,
@@ -2272,12 +2300,16 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
                 simp_lhs_latex = sp.latex(s_e1)
             except Exception:
                 pass
+            assumption_fail_note = ""
+            if isinstance(active_assumptions_raw, list) and len(active_assumptions_raw) > 0:
+                eq_list = [a.get("equation") if isinstance(a, dict) else str(a) for a in active_assumptions_raw[:4]]
+                assumption_fail_note = f" Also not conditionally equivalent under active assumption(s) [{'; '.join(e for e in eq_list if e)}]."
             res_non_eq = {
                 "verified": False,
                 "status": "NON_EQUIVALENT",
                 "error_type": "NON_EQUIVALENT_EXPRESSIONS",
                 "domain_assumptions": domain_policy,
-                "details": f"Expressions {expr1_str} and {expr2_str} are not algebraically equivalent over the {domain_policy} domain (Difference simplifies to {diff}).{ce_note}"
+                "details": f"Expressions {expr1_str} and {expr2_str} are not algebraically equivalent over the {domain_policy} domain (Difference simplifies to {diff}).{ce_note}{assumption_fail_note}"
             }
             if ce_obj is not None:
                 res_non_eq["counterexample"] = ce_obj
@@ -2287,6 +2319,546 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
             return res_non_eq
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
+
+def _verify_conditional_under_assumptions(
+    e1, e2, norm1, norm2, expr1_str, expr2_str,
+    active_assumptions, local_syms, use_real_domain, domain_policy,
+    stated_restrictions, sorted_restr, restrictions_1, restrictions_2,
+    positive_vars, var_bounds, sign_assumptions, extra_cond_sources
+):
+    """
+    Exact SymPy conditional symbolic equivalence verifier under grounded active assumptions.
+
+    Distinguishes:
+      - Consistent assumptions that entail e1 == e2 (via acyclic symbolic substitution or
+        exact polynomial ideal membership via Groebner basis) while preserving domain restrictions
+        -> CONDITIONALLY_EQUIVALENT (verified=True)
+      - Mutually contradictory / domain-violating active assumptions
+        -> INCONSISTENT_ASSUMPTIONS (verified=False; prevents ex falso quodlibet)
+      - Dropped denominator/domain restrictions from assumptions or expressions
+        -> DOMAIN_RESTRICTION_MISMATCH (verified=False)
+      - Non-entailed expressions (invalid algebra even under valid assumptions)
+        -> None (caller returns NON_EQUIVALENT fail-closed)
+    """
+    if not isinstance(active_assumptions, list) or len(active_assumptions) == 0:
+        return None
+
+    # 1. Check sign/bound contradictions upfront (e.g. x > 5 and x < 2, or x > 0 and x < 0)
+    for v_nm, b_ent in (var_bounds or {}).items():
+        if b_ent and b_ent.get("bad"):
+            return {
+                "verified": False,
+                "status": "INCONSISTENT_ASSUMPTIONS",
+                "error_type": "INCONSISTENT_ASSUMPTIONS",
+                "conditional": False,
+                "domain_assumptions": domain_policy,
+                "details": f"Contradictory domain bounds on '{v_nm}'; conditional equivalence cannot be established from inconsistent assumptions."
+            }
+    for v_nm, ops in (sign_assumptions or {}).items():
+        if ('>' in ops and ('<' in ops or '<=' in ops)) or ('<' in ops and ('>' in ops or '>=' in ops)):
+            return {
+                "verified": False,
+                "status": "INCONSISTENT_ASSUMPTIONS",
+                "error_type": "INCONSISTENT_ASSUMPTIONS",
+                "conditional": False,
+                "domain_assumptions": domain_policy,
+                "details": f"Contradictory sign assumptions on '{v_nm}'; conditional equivalence cannot be established from inconsistent assumptions."
+            }
+
+    # 2. Build unified symbol table across expressions + assumptions
+    raw_eq_items = []
+    combined_norm_text = f"{norm1} {norm2}"
+    for item in active_assumptions[:12]:
+        if isinstance(item, str):
+            eq_s = item.strip()
+            meta = {"equation": eq_s, "provenance": "PROBLEM_EXPLICIT"}
+        elif isinstance(item, dict) and item.get("equation"):
+            eq_s = str(item.get("equation")).strip()
+            meta = item
+        else:
+            continue
+        if "=" not in eq_s:
+            continue
+        l_raw, r_raw = [p.strip() for p in eq_s.split("=", 1)]
+        if not l_raw or not r_raw:
+            continue
+        l_n = _normalize_math_expr(l_raw, use_real_domain=use_real_domain)
+        r_n = _normalize_math_expr(r_raw, use_real_domain=use_real_domain)
+        combined_norm_text += f" {l_n} {r_n}"
+        raw_eq_items.append((eq_s, l_n, r_n, meta))
+
+    if not raw_eq_items:
+        return None
+
+    single_tokens = set(_re.findall(r'\b([a-zA-Z])\b', _re.sub(r'\b\d+(?:\.\d+)?[eE][+-]?\d+\b', '', combined_norm_text)))
+    # Also include variables explicitly named in positive_vars
+    for pv in (positive_vars or []):
+        if isinstance(pv, str) and len(pv) == 1 and pv.isalpha():
+            single_tokens.add(pv)
+    RESERVED_WORDS = RESERVED_MATH_WORDS | GREEK_VAR_NAMES
+
+    def _split_jux(expr_n: str) -> str:
+        def _repl(m):
+            w = m.group(0)
+            if w in RESERVED_WORDS or len(w) <= 1:
+                return w
+            if all(ch.isalpha() for ch in w) and (any(ch in single_tokens for ch in w) or (len(w) <= 3 and w.islower()) or (len(w) == 2 and w.isupper())):
+                return "*".join(list(w))
+            return w
+        return _re.sub(r'\b[a-zA-Z]{2,}\b', _repl, expr_n)
+
+    norm1_c = _split_jux(norm1)
+    norm2_c = _split_jux(norm2)
+    split_items = []
+    all_ident_src = f"{norm1_c} {norm2_c}"
+    for eq_s, l_n, r_n, meta in raw_eq_items:
+        l_s = _split_jux(l_n)
+        r_s = _split_jux(r_n)
+        all_ident_src += f" {l_s} {r_s}"
+        split_items.append((eq_s, l_s, r_s, meta))
+
+    all_idents = set(_re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', _re.sub(r'\b\d+(?:\.\d+)?[eE][+-]?\d+\b', '', all_ident_src))) - RESERVED_MATH_WORDS
+    cond_locals = make_base_locals()
+    for ident in all_idents:
+        if ident == 'I':
+            cond_locals[ident] = sp.I
+        elif ident in local_syms:
+            cond_locals[ident] = local_syms[ident]
+        elif use_real_domain:
+            cond_locals[ident] = sp.Symbol(ident, real=True)
+        else:
+            cond_locals[ident] = sp.Symbol(ident)
+
+    try:
+        e1_c = safe_sympify(norm1_c, locals=cond_locals)
+        e2_c = safe_sympify(norm2_c, locals=cond_locals)
+    except Exception:
+        return None
+
+    def _extract_raw_denoms(expr_str_n):
+        ds = []
+        try:
+            raw_e = safe_sympify(expr_str_n, locals=cond_locals, evaluate=False)
+            for atom in sp.preorder_traversal(raw_e):
+                if isinstance(atom, sp.Pow) and (atom.exp.is_negative or (atom.exp.is_Number and float(atom.exp) < 0)):
+                    if atom.base.free_symbols:
+                        ds.append(atom.base)
+        except Exception:
+            pass
+        return ds
+
+    parsed_assumptions = []
+    param_groups = {}
+    for eq_s, l_s, r_s, meta in split_items:
+        try:
+            lhs_e = safe_sympify(l_s, locals=cond_locals)
+            rhs_e = safe_sympify(r_s, locals=cond_locals)
+            res_e = lhs_e - rhs_e
+            denoms = _extract_raw_denoms(l_s) + _extract_raw_denoms(r_s)
+            entry = {
+                "equation": eq_s,
+                "lhs": lhs_e,
+                "rhs": rhs_e,
+                "residual": res_e,
+                "denoms": denoms,
+                "provenance": str(meta.get("provenance") or "PROBLEM_EXPLICIT"),
+                "requires_identity_check": bool(meta.get("requires_identity_check")),
+                "target_constraint": meta.get("target_constraint"),
+                "domain_restrictions": list(meta.get("domain_restrictions") or [])
+            }
+            if entry["requires_identity_check"] and entry["target_constraint"]:
+                param_groups.setdefault(str(entry["target_constraint"]), []).append(entry)
+            else:
+                parsed_assumptions.append(entry)
+        except Exception:
+            continue
+
+    # 3. Validate any fresh-parameter parameterization identically against its target constraint before admitting
+    for target_eq_str, grp in param_groups.items():
+        if "=" not in target_eq_str:
+            continue
+        try:
+            tl_r, tr_r = [p.strip() for p in target_eq_str.split("=", 1)]
+            tl_e = safe_sympify(_split_jux(_normalize_math_expr(tl_r, use_real_domain=use_real_domain)), locals=cond_locals)
+            tr_e = safe_sympify(_split_jux(_normalize_math_expr(tr_r, use_real_domain=use_real_domain)), locals=cond_locals)
+            p_subs = {}
+            for ent in grp:
+                if isinstance(ent["lhs"], sp.Symbol):
+                    p_subs[ent["lhs"]] = ent["rhs"]
+            if p_subs:
+                chk = sp.simplify(sp.expand((tl_e - tr_e).subs(p_subs)))
+                if chk == 0:
+                    parsed_assumptions.extend(grp)
+        except Exception:
+            continue
+
+    if not parsed_assumptions:
+        return None
+
+    # 4. Build acyclic directed substitution map (for elimination & chained substitutions)
+    diff_c = e1_c - e2_c
+    claim_syms = e1_c.free_symbols | e2_c.free_symbols
+
+    def _build_acyclic_subs(entries):
+        sub_map = {}
+        used_idx = set()
+        # First pass: prefer eliminating variables NOT in claim_syms (e.g. c in a + b + c = 2026)
+        # Second pass: explicit single-symbol LHS definitions (e.g. x = y + 1, y = 2z, u = 3^x)
+        for pass_num in (1, 2):
+            changed = True
+            while changed:
+                changed = False
+                for idx, ent in enumerate(entries):
+                    if idx in used_idx:
+                        continue
+                    res_sub = sp.simplify(ent["residual"].subs(sub_map))
+                    if res_sub == 0:
+                        used_idx.add(idx)
+                        continue
+                    # Direct inconsistency check: nonzero constant residual (e.g. 1 = 0 or -1 = 0)
+                    if not res_sub.free_symbols and res_sub.is_number and res_sub != 0:
+                        return None, None, True  # inconsistent!
+                    cand_sym = None
+                    if pass_num == 1:
+                        # Pick a symbol not in claim_syms that appears linearly with constant nonzero coeff
+                        non_claim = sorted(res_sub.free_symbols - claim_syms, key=str)
+                        for s_try in non_claim:
+                            try:
+                                if res_sub.diff(s_try).is_number and res_sub.diff(s_try) != 0 and res_sub.diff(s_try, 2) == 0:
+                                    cand_sym = s_try
+                                    break
+                            except Exception:
+                                pass
+                    else:
+                        if isinstance(ent["lhs"], sp.Symbol) and ent["lhs"] not in ent["rhs"].free_symbols:
+                            if ent["lhs"] in res_sub.free_symbols:
+                                try:
+                                    if res_sub.diff(ent["lhs"]).is_number and res_sub.diff(ent["lhs"]) != 0 and res_sub.diff(ent["lhs"], 2) == 0:
+                                        cand_sym = ent["lhs"]
+                                except Exception:
+                                    pass
+                        if cand_sym is None:
+                            for s_try in sorted(res_sub.free_symbols, key=str):
+                                try:
+                                    if res_sub.diff(s_try).is_number and res_sub.diff(s_try) != 0 and res_sub.diff(s_try, 2) == 0:
+                                        cand_sym = s_try
+                                        break
+                                except Exception:
+                                    pass
+                    if cand_sym is not None:
+                        try:
+                            sols = sp.solve(res_sub, cand_sym)
+                            if len(sols) == 1 and cand_sym not in sols[0].free_symbols:
+                                expr_val = sp.simplify(sols[0])
+                                # Substitute into existing sub_map values to maintain transitive closure
+                                sub_map = {k: sp.simplify(v.subs(cand_sym, expr_val)) for k, v in sub_map.items()}
+                                sub_map[cand_sym] = expr_val
+                                used_idx.add(idx)
+                                changed = True
+                        except Exception:
+                            pass
+        # Final consistency check over remaining residuals under sub_map
+        remaining = []
+        for idx, ent in enumerate(entries):
+            if idx in used_idx:
+                continue
+            r_sub = sp.simplify(ent["residual"].subs(sub_map))
+            if not r_sub.free_symbols and r_sub.is_number and r_sub != 0:
+                return None, None, True
+            if r_sub != 0:
+                remaining.append((ent, r_sub))
+        return sub_map, remaining, False
+
+    sub_map, remaining_after_sub, sub_inconsistent = _build_acyclic_subs(parsed_assumptions)
+    if sub_inconsistent:
+        return {
+            "verified": False,
+            "status": "INCONSISTENT_ASSUMPTIONS",
+            "error_type": "INCONSISTENT_ASSUMPTIONS",
+            "conditional": False,
+            "domain_assumptions": domain_policy,
+            "details": "Active assumptions are mutually contradictory; conditional equivalence cannot be established from inconsistent premises."
+        }
+
+    # 5. Build exact Groebner basis over polynomial assumptions (with complexity guard)
+    all_cleared_denoms = []
+    poly_gens = []
+    all_poly_syms = set(e1_c.free_symbols | e2_c.free_symbols)
+    for ent in parsed_assumptions:
+        all_cleared_denoms.extend(ent["denoms"])
+        try:
+            num_e, den_e = sp.fraction(sp.together(ent["residual"]))
+            if den_e != 1 and den_e.free_symbols:
+                all_cleared_denoms.append(den_e)
+            num_exp = sp.expand(num_e)
+            if num_exp == 0:
+                continue
+            if not num_exp.free_symbols and num_exp.is_number and num_exp != 0:
+                return {
+                    "verified": False,
+                    "status": "INCONSISTENT_ASSUMPTIONS",
+                    "error_type": "INCONSISTENT_ASSUMPTIONS",
+                    "conditional": False,
+                    "domain_assumptions": domain_policy,
+                    "details": "Active assumptions contain a direct algebraic contradiction."
+                }
+            all_poly_syms |= num_exp.free_symbols
+            poly_gens.append(num_exp)
+        except Exception:
+            pass
+
+    G = None
+    ordered_poly_vars = sorted(all_poly_syms, key=str)
+    if poly_gens and 1 <= len(ordered_poly_vars) <= 8:
+        try:
+            all_are_poly = True
+            for g_e in poly_gens:
+                p_obj = sp.Poly(g_e, *ordered_poly_vars)
+                if p_obj.total_degree() > 6 or len(p_obj.terms()) > 40:
+                    all_are_poly = False
+                    break
+            if all_are_poly:
+                G = sp.groebner(poly_gens, *ordered_poly_vars, order='grevlex')
+                if len(G) == 1 and G[0].is_number and G[0] != 0:
+                    return {
+                        "verified": False,
+                        "status": "INCONSISTENT_ASSUMPTIONS",
+                        "error_type": "INCONSISTENT_ASSUMPTIONS",
+                        "conditional": False,
+                        "domain_assumptions": domain_policy,
+                        "details": "Active assumptions form an algebraically inconsistent system (1 lies in the assumption ideal); conditional equivalence is rejected."
+                    }
+        except Exception:
+            G = None
+
+    # 6. Domain-restriction & positivity consistency check against assumptions (e.g. x = 1 with 1/(x-1) or a = 0 with a > 0)
+    expr_denoms = _extract_raw_denoms(norm1_c) + _extract_raw_denoms(norm2_c)
+    for d_expr in (all_cleared_denoms + expr_denoms):
+        try:
+            if sub_map:
+                d_sub = sp.simplify(d_expr.subs(sub_map))
+                if d_sub == 0:
+                    return {
+                        "verified": False,
+                        "status": "INCONSISTENT_ASSUMPTIONS",
+                        "error_type": "INCONSISTENT_ASSUMPTIONS",
+                        "conditional": False,
+                        "domain_assumptions": domain_policy,
+                        "details": f"Active assumptions force required denominator ({d_expr}) to equal 0, violating domain restrictions."
+                    }
+            if G is not None:
+                d_num, _ = sp.fraction(sp.together(d_expr))
+                if d_num.is_polynomial(*ordered_poly_vars):
+                    _, d_rem = G.reduce(sp.expand(d_num))
+                    if d_rem == 0:
+                        return {
+                            "verified": False,
+                            "status": "INCONSISTENT_ASSUMPTIONS",
+                            "error_type": "INCONSISTENT_ASSUMPTIONS",
+                            "conditional": False,
+                            "domain_assumptions": domain_policy,
+                            "details": f"Active assumptions force required denominator ({d_expr}) to equal 0, violating domain restrictions."
+                        }
+        except Exception:
+            pass
+
+    for pv in (positive_vars or []):
+        pv_sym = cond_locals.get(pv)
+        if pv_sym is None:
+            continue
+        try:
+            if sub_map and pv_sym in sub_map:
+                v_val = sp.simplify(sub_map[pv_sym])
+                if v_val.is_number and v_val.is_real and float(sp.N(v_val, 20)) <= 0:
+                    return {
+                        "verified": False,
+                        "status": "INCONSISTENT_ASSUMPTIONS",
+                        "error_type": "INCONSISTENT_ASSUMPTIONS",
+                        "conditional": False,
+                        "domain_assumptions": domain_policy,
+                        "details": f"Active assumptions force positive variable '{pv}' = {v_val} <= 0."
+                    }
+            if G is not None and pv_sym in ordered_poly_vars:
+                _, pv_rem = G.reduce(pv_sym)
+                if pv_rem.is_number and pv_rem.is_real and float(sp.N(pv_rem, 20)) <= 0:
+                    return {
+                        "verified": False,
+                        "status": "INCONSISTENT_ASSUMPTIONS",
+                        "error_type": "INCONSISTENT_ASSUMPTIONS",
+                        "conditional": False,
+                        "domain_assumptions": domain_policy,
+                        "details": f"Active assumptions force positive variable '{pv}' to be <= 0."
+                    }
+        except Exception:
+            pass
+
+    for sr in (stated_restrictions or set()):
+        if isinstance(sr, str) and "!=" in sr and "," not in sr:
+            try:
+                sl_s, sr_s = [p.strip() for p in sr.split("!=", 1)]
+                excl_e = safe_sympify(_split_jux(_normalize_math_expr(sl_s, use_real_domain=True)), locals=cond_locals) - safe_sympify(_split_jux(_normalize_math_expr(sr_s, use_real_domain=True)), locals=cond_locals)
+                if sub_map and sp.simplify(excl_e.subs(sub_map)) == 0:
+                    return {
+                        "verified": False,
+                        "status": "INCONSISTENT_ASSUMPTIONS",
+                        "error_type": "INCONSISTENT_ASSUMPTIONS",
+                        "conditional": False,
+                        "domain_assumptions": domain_policy,
+                        "details": f"Active assumptions violate stated domain exclusion '{sr}'."
+                    }
+                if G is not None and excl_e.is_polynomial(*ordered_poly_vars):
+                    _, ex_rem = G.reduce(sp.expand(excl_e))
+                    if ex_rem == 0:
+                        return {
+                            "verified": False,
+                            "status": "INCONSISTENT_ASSUMPTIONS",
+                            "error_type": "INCONSISTENT_ASSUMPTIONS",
+                            "conditional": False,
+                            "domain_assumptions": domain_policy,
+                            "details": f"Active assumptions violate stated domain exclusion '{sr}'."
+                        }
+            except Exception:
+                pass
+
+    # 7. Exact Conditional Equivalence Proof: Method A (Acyclic Substitution) & Method B (Groebner Ideal Membership)
+    proved_method = None
+    if sub_map:
+        try:
+            diff_sub = sp.simplify(sp.trigsimp(diff_c.subs(sub_map)))
+            if diff_sub == 0:
+                proved_method = "symbolic_substitution"
+            elif remaining_after_sub:
+                for _ent, r_sub in remaining_after_sub:
+                    if r_sub == 0:
+                        continue
+                    if sp.simplify(diff_sub - r_sub) == 0 or sp.simplify(diff_sub + r_sub) == 0:
+                        proved_method = "symbolic_substitution"
+                        break
+                    try:
+                        ratio = sp.simplify(diff_sub / r_sub)
+                        if ratio.is_number and ratio != 0 and ratio not in (sp.zoo, sp.nan, sp.oo, -sp.oo):
+                            proved_method = "symbolic_substitution"
+                            break
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    if proved_method is None and G is not None:
+        try:
+            d_num, d_den = sp.fraction(sp.together(diff_c))
+            d_num_exp = sp.expand(d_num)
+            if d_num_exp.is_polynomial(*ordered_poly_vars):
+                p_d = sp.Poly(d_num_exp, *ordered_poly_vars)
+                if p_d.total_degree() <= 8 and len(p_d.terms()) <= 60:
+                    _, rem = G.reduce(d_num_exp)
+                    if rem == 0:
+                        proved_method = "groebner_ideal_membership"
+        except Exception:
+            pass
+
+    if proved_method is None:
+        return None
+
+    # 8. Enforce domain-restriction preservation (both expression-level and assumption-level cleared denominators)
+    assumption_restr_strs = []
+    dropped_denoms = []
+    expr_denom_set_str = {str(sp.simplify(d)) for d in expr_denoms}
+
+    def _denom_is_covered(d_expr):
+        d_simp = sp.simplify(d_expr)
+        if d_simp.is_positive is True or d_simp.is_negative is True:
+            return True
+        if str(d_simp) in expr_denom_set_str:
+            return True
+        # Positive variables alone (e.g. a > 0 -> a != 0)
+        if isinstance(d_simp, sp.Symbol) and str(d_simp) in set(positive_vars or []):
+            return True
+        # Check stated_restrictions and extra_cond_sources
+        d_free = sorted(d_simp.free_symbols, key=str)
+        zero_vals = []
+        if len(d_free) == 1:
+            try:
+                for z in sp.solve(d_simp, d_free[0]):
+                    if z.is_number and z.is_real:
+                        zero_vals.append((str(d_free[0]), float(sp.N(z, 20))))
+            except Exception:
+                pass
+        for sr in (stated_restrictions or set()):
+            if isinstance(sr, (int, float)):
+                if any(abs(zv - float(sr)) < 1e-9 for _, zv in zero_vals):
+                    return True
+            elif isinstance(sr, str) and "!=" in sr:
+                try:
+                    sl_s, sr_s = [p.strip() for p in sr.split("!=", 1)]
+                    sr_e = sp.simplify(safe_sympify(_split_jux(_normalize_math_expr(sl_s, use_real_domain=True)), locals=cond_locals) - safe_sympify(_split_jux(_normalize_math_expr(sr_s, use_real_domain=True)), locals=cond_locals))
+                    if sp.simplify(d_simp - sr_e) == 0 or sp.simplify(d_simp + sr_e) == 0:
+                        return True
+                    # Also handle x != 1 covering (x - 1)
+                    if len(d_free) == 1 and sr_e.free_symbols == {d_free[0]}:
+                        if sp.simplify(d_simp / sr_e).is_number:
+                            return True
+                except Exception:
+                    pass
+        # Check extra_cond_sources text directly for explicit x != val
+        for src in (extra_cond_sources or []):
+            if not isinstance(src, str) or not src:
+                continue
+            for v_n, zv in zero_vals:
+                z_txt = f"{int(round(zv))}" if abs(zv - round(zv)) < 1e-9 else f"{zv:g}"
+                if _re.search(rf'\b{_re.escape(v_n)}\s*(?:!=|\\neq|≠|<>)\s*{_re.escape(z_txt)}(?![0-9.])', src):
+                    return True
+        return False
+
+    for d_expr in all_cleared_denoms:
+        d_simp = sp.simplify(d_expr)
+        if not d_simp.free_symbols:
+            continue
+        r_label = f"{d_simp} != 0"
+        if r_label not in assumption_restr_strs:
+            assumption_restr_strs.append(r_label)
+        if not _denom_is_covered(d_simp):
+            dropped_denoms.append(r_label)
+
+    # Also check direct expression-side pole mismatch when not stated
+    if restrictions_1 != restrictions_2:
+        for r_item in (restrictions_1 ^ restrictions_2):
+            if r_item not in (stated_restrictions or set()):
+                # Check if numeric zero is covered by stated_restrictions strings
+                covered_num = False
+                if isinstance(r_item, (int, float)):
+                    for sr in (stated_restrictions or set()):
+                        if (isinstance(sr, (int, float)) and abs(float(sr) - float(r_item)) < 1e-9) or (isinstance(sr, str) and sr.endswith(f"!= {float(r_item):g}")):
+                            covered_num = True
+                            break
+                if not covered_num:
+                    dropped_denoms.append(str(r_item))
+
+    if dropped_denoms:
+        all_restr = sorted(set([str(x) for x in (sorted_restr or [])] + assumption_restr_strs + dropped_denoms))
+        return {
+            "verified": False,
+            "status": "NON_EQUIVALENT",
+            "error_type": "DOMAIN_RESTRICTION_MISMATCH",
+            "domain_assumptions": domain_policy,
+            "domain_restrictions": all_restr,
+            "details": f"Conditional equivalence between {expr1_str} and {expr2_str} holds only when domain restriction(s) {dropped_denoms} are preserved."
+        }
+
+    used_eq_strs = [ent["equation"] for ent in parsed_assumptions]
+    all_restr_out = sorted(set([str(x) for x in (sorted_restr or [])] + assumption_restr_strs))
+    return {
+        "verified": True,
+        "status": "CONDITIONALLY_EQUIVALENT",
+        "conditional": True,
+        "equivalence_mode": "conditional_under_assumptions",
+        "method": proved_method,
+        "used_assumptions": used_eq_strs,
+        "domain_assumptions": domain_policy,
+        "domain_restrictions": all_restr_out,
+        "details": f"Conditional symbolic equivalence verified under active assumption(s) [{'; '.join(used_eq_strs)}]: {expr1_str} = {expr2_str}."
+    }
 
 
 def verify_equation_equivalence(claim: dict) -> dict:

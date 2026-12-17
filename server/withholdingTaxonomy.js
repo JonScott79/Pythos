@@ -754,6 +754,21 @@ function resolveWithholdingDecision({
       };
     }
 
+    // 10d2. Contradictory / inconsistent active assumptions (prevents ex falso quodlibet)
+    if (v.status === 'INCONSISTENT_ASSUMPTIONS' || v.error_type === 'INCONSISTENT_ASSUMPTIONS') {
+      const detailTxt = sanitizePlainDetailsText(v.details || '', 180);
+      return {
+        reason: WITHHOLDING_REASONS.CLAIM_NOT_VERIFIED,
+        overrides: {
+          diagnosticHeadline: "Active assumptions are mutually contradictory.",
+          diagnosticExplanation: detailTxt || "The active constraints or domain restrictions contradict each other, so conditional equivalence cannot be derived from inconsistent premises.",
+          diagnosticCause: detailTxt || "Contradictory equations or domain-violating premises.",
+          diagnosticHelp: "Check whether two stated conditions conflict (for example, conflicting assignments or a value that makes a denominator zero).",
+          diagnosticNextStep: "Clarify which constraints are intended, or ask me to check whether the system has any solution."
+        }
+      };
+    }
+
     // 10e. Non-equivalent expressions & domain restriction mismatches with explicit why/counterexample
     if (v.status === 'NON_EQUIVALENT' || v.error_type === 'NON_EQUIVALENT_EXPRESSIONS' || v.error_type === 'DOMAIN_RESTRICTION_MISMATCH') {
       const expr1 = sanitizePlainDetailsText(c?.data?.expr1 || '', 60);

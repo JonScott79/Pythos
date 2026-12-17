@@ -18,6 +18,9 @@ const {
   classifyUserTask,
   extractPromptProposedSteps,
   extractOriginalDomainProfile,
+  extractActiveAssumptionProfile,
+  extractScopedAuxiliaryDefinitions,
+  selectRelevantAssumptionsForClaim,
   extractExactBoundRootBindings,
   classifyClaimProvenanceAndPolarity,
   canonicalPairKey
@@ -905,6 +908,23 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
   const taskClassification = extractOpts.taskClassification || classifyUserTask(promptStr);
   const promptProposedSteps = extractPromptProposedSteps(promptStr);
   const originalDomainProfile = extractOpts.originalDomainProfile || extractOriginalDomainProfile(promptStr);
+  const activeAssumptionProfile = extractOpts.activeAssumptionProfile || extractActiveAssumptionProfile(promptStr, {
+    taskType: taskClassification.primaryTask,
+    problemModel: extractOpts.problemModel || null,
+    falsePremiseTriggered: Boolean(extractOpts.falsePremiseTriggered)
+  });
+  const scopedAuxAssumptions = extractScopedAuxiliaryDefinitions(text, activeAssumptionProfile, {
+    taskType: taskClassification.primaryTask,
+    allowBranchScopes: !/^\s*(?:please\s+)?(?:simplify|expand|factor|prove|verify)\b/i.test(promptStr)
+  });
+  const allScopedAssumptions = [
+    ...(Array.isArray(activeAssumptionProfile?.assumptions) ? activeAssumptionProfile.assumptions : []),
+    ...scopedAuxAssumptions
+  ];
+  const allActiveAssumptionVars = new Set([
+    ...(Array.isArray(activeAssumptionProfile?.variables) ? activeAssumptionProfile.variables : []),
+    ...scopedAuxAssumptions.flatMap(a => a.variables || [])
+  ]);
   const boundRootBindings = extractExactBoundRootBindings(text, originalDomainProfile?.originalEquation || null);
 
   const lower = text.toLowerCase();
@@ -2458,6 +2478,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       .flatMap(b => (/\s+\|\s+/.test(b) || (/^\s*\|/.test(b) && /\|\s*$/.test(b) && (b.match(/\|/g) || []).length >= 3)) ? b.split(/\s+\|\s+|^\s*\||\|\s*$/).filter(Boolean) : [b])
   ];
 
+  const seenBlockOffsets = new Map();
   for (let block of rawEquivBlocks) {
     let cleanBlock = block
       .replace(/\\tag\s*\{[^{}]*\}/g, ' ')
@@ -2531,8 +2552,21 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       if (/^\s*[a-zA-Z]\s*$/.test(lhsRaw) && /^\s*[a-zA-Z]\s*$/.test(rhsRaw)) continue;
       if (lhsRaw === '0' || rhsRaw === '0') continue;
       if (!/[a-zA-Z]/.test(lhsRaw) && !/[a-zA-Z]/.test(rhsRaw)) continue;
-      // Never treat a bare single-variable assignment on LHS (e.g. x = 5) or numeric LHS (5 = ...) as symbolic_equivalence
-      if (/^\s*[a-zA-Z]\s*$/.test(lhsRaw) || /^[-+]?\d+(?:\.\d+)?$/.test(lhsRaw)) continue;
+      // Never treat a bare numeric LHS (5 = ...) as symbolic_equivalence; allow bare single-variable LHS
+      // ONLY when it is a constrained variable under active problem assumptions with symbolic RHS (e.g. c = 2026 - a - b, y = x + 1).
+      if (/^[-+]?\d+(?:\.\d+)?$/.test(lhsRaw)) continue;
+      const isSingleVarLhs = /^\s*[a-zA-Z]\s*$/.test(lhsRaw);
+      const isFunctionDependenceNotation =
+        isSingleVarLhs &&
+        new RegExp(`^\\s*${lhsRaw.trim()}\\s*\\(\\s*[a-zA-Z](?:\\s*,\\s*[a-zA-Z])*\\s*\\)\\s*$`).test(rhsRaw);
+      const isConstrainedSingleVarRearrangement =
+        isSingleVarLhs &&
+        !isFunctionDependenceNotation &&
+        allScopedAssumptions.length > 0 &&
+        allActiveAssumptionVars.has(lhsRaw.trim()) &&
+        /[a-zA-Z]/.test(rhsRaw) &&
+        !/\b(?:let|set|define|assume|suppose)\s+[a-zA-Z]\s*=/i.test(cleanBlock);
+      if (isSingleVarLhs && !isConstrainedSingleVarRearrangement) continue;
 
       for (const [k, v] of Object.entries(algebraicDefinitions)) {
         if (k !== 'D' && k !== 'LCD') continue;
@@ -2578,12 +2612,51 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
         (exprStr.match(/\b([a-zA-Z]{4,})\b/g) || [])
           .some(w => !reservedFnTokens.has(w.toLowerCase()) && !greekVarTokens.has(w.toLowerCase()) && !Object.prototype.hasOwnProperty.call(algebraicDefinitions, w));
       if (hasProseWord(normLhs) || hasProseWord(normRhs)) continue;
-      const extractVarList = (exprStr) =>
-        (exprStr.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g) || [])
-          .filter(tok => !/^\d/.test(tok) && (tok.length === 1 || tok.includes('_') || greekVarTokens.has(tok.toLowerCase())) && !reservedFnTokens.has(tok.toLowerCase()));
+      const extractVarList = (exprStr) => {
+        const toks = exprStr.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g) || [];
+        const outVars = [];
+        for (const tok of toks) {
+          if (/^\d/.test(tok)) continue;
+          const low = tok.toLowerCase();
+          if (reservedFnTokens.has(low)) continue;
+          if (tok.length === 1 || tok.includes('_') || greekVarTokens.has(low)) {
+            outVars.push(tok);
+          } else if (/^[a-zA-Z]{2,3}$/.test(tok) && !/^(?:and|for|the|not|all|any|let|set|are|can|has|may|per|sum|max|min|lhs|rhs|lcd|deg|rad)$/i.test(low)) {
+            for (const ch of tok) outVars.push(ch);
+          }
+        }
+        return outVars;
+      };
       let lhsVarList = extractVarList(normLhs);
       let rhsVarList = extractVarList(normRhs);
       if (lhsVarList.length === 0) continue;
+
+      // Determine claim offset and applicable in-scope active assumptions early so valid conditional
+      // substitutions & rearrangements (e.g. a^2+b^2 = (2026-a-b)^2, c = 2026-a-b, x^2 = 4w^2-20w+25)
+      // are routed to SymPy with exact grounded assumptions while exact restatements of premises are skipped.
+      const preRawMatchText = parts.length > 2 ? pairCleanBlock : cleanBlock;
+      const preSnippetNeedle = preRawMatchText.slice(0, Math.min(28, preRawMatchText.length));
+      let preMatchPos = -1;
+      if (preSnippetNeedle) {
+        const nextStart = seenBlockOffsets.has(preSnippetNeedle) ? seenBlockOffsets.get(preSnippetNeedle) + 1 : 0;
+        preMatchPos = text.indexOf(preSnippetNeedle, nextStart);
+        if (preMatchPos === -1) preMatchPos = text.indexOf(preSnippetNeedle);
+        if (preMatchPos >= 0) seenBlockOffsets.set(preSnippetNeedle, preMatchPos);
+      }
+      const curPairForAssumptionCheck = canonicalPairKey(normLhs, normRhs);
+      const isExactAssumptionRestatement = Boolean(
+        curPairForAssumptionCheck &&
+        allScopedAssumptions.some(a => {
+          const ap = canonicalPairKey(a.lhs, a.rhs);
+          return ap && (ap.key === curPairForAssumptionCheck.key || ap.swappedKey === curPairForAssumptionCheck.key);
+        })
+      );
+      if (isExactAssumptionRestatement) continue;
+
+      const applicableAssumptions = allScopedAssumptions.length > 0
+        ? selectRelevantAssumptionsForClaim([...lhsVarList, ...rhsVarList], allScopedAssumptions, preMatchPos)
+        : [];
+      const hasGroundedConditionalContext = applicableAssumptions.length > 0;
 
       // Handle constant-RHS symbolic identities and variable-cancelling simplifications
       // (e.g. \sin^2(x) + \cos^2(x) = 1, \sin^2(x) + \cos^2(x) = 2, (x+1)^2 - x^2 - 2x = 1, \frac{x-3}{x-3} = 1, \frac{h}{h} = 1, \frac{-h}{h} = -1)
@@ -2611,7 +2684,11 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
           claims.some(c => c.claim_type === 'equation_solution' || c.claim_type === 'system_solution') ||
           /\b(?:set|setting|let|when|if|where|roots?|zeros?|solve|solutions?|critical|for\s+example|counterexample)\b/i.test(block);
         const hasBoundLhsRoot = lhsVarList.some(v => Boolean(boundRootBindings[v]));
-        if (!isPythagoreanConstantForm && !isSelfQuotientCancellation && !hasBoundLhsRoot && !(isSimplificationOrIdentityPrompt && !hasRootSolvingContext)) {
+        const isConditionalConstantStep =
+          hasGroundedConditionalContext &&
+          lhsVarList.length >= 1 &&
+          lhsVarList.every(v => allActiveAssumptionVars.has(v));
+        if (!isPythagoreanConstantForm && !isSelfQuotientCancellation && !hasBoundLhsRoot && !isConditionalConstantStep && !(isSimplificationOrIdentityPrompt && !hasRootSolvingContext)) {
           continue;
         }
       }
@@ -2648,7 +2725,10 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       // or a single-symbol simplification step (e.g. (3/2)*r_s / sqrt(1 - 2/3) = (3*sqrt(3)/2)*r_s)
       if ((/_/.test(normLhs) || /_/.test(normRhs)) && !usedParamMacroSubstitution && lhsVars.size > 1) continue;
       if (/[\\{}]/.test(normLhs) || /[\\{}]/.test(normRhs)) continue;
-      if (!isConstantRhs && (lhsVars.size !== rhsVars.size || [...lhsVars].some(v => !rhsVars.has(v)))) continue;
+      const allClaimVarsInAssumptions =
+        hasGroundedConditionalContext &&
+        [...lhsVars, ...rhsVars].every(v => allActiveAssumptionVars.has(v));
+      if (!isConstantRhs && !allClaimVarsInAssumptions && (lhsVars.size !== rhsVars.size || [...lhsVars].some(v => !rhsVars.has(v)))) continue;
 
       // Reject variable assignments / substitution definitions / hypothesis-bound equations / concrete sample counterexamples
       // (e.g. "let u = sqrt(2x+9)", "if a = 3, then b^2 = 9", or equations over (a, b) that explicitly assume "a = b")
@@ -2661,8 +2741,8 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
         return v1 && v2 && v1 !== v2 && lhsVars.has(v1) && lhsVars.has(v2);
       });
       if (hasMatchingAssumedVarEquality) continue;
-      // Single variable on one side cannot be symbolically equivalent to an expression in another variable
-      if (!isConstantRhs && lhsVarList[0] !== rhsVarList[0] && (!normLhs.includes(rhsVarList[0]) || !normRhs.includes(lhsVarList[0]))) continue;
+      // Single variable on one side cannot be unconditionally equivalent to an expression in another variable
+      if (!isConstantRhs && !allClaimVarsInAssumptions && lhsVarList[0] !== rhsVarList[0] && (!normLhs.includes(rhsVarList[0]) || !normRhs.includes(lhsVarList[0]))) continue;
 
       // Do not mistake the prompt's or active session's equation-to-solve (even on a Turn-2 follow-up
       // or under different LaTeX/Unicode formatting) for a universal algebraic identity.
@@ -3009,7 +3089,14 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
           });
         }
       } else {
-        const existingEquiv = claims.find(c => c.claim_type === 'symbolic_equivalence' && c.data?.expr1 === normLhs && c.data?.expr2 === normRhs && !claimSymbolBindings && !c.data?.symbol_bindings);
+        const existingEquiv = claims.find(c =>
+          c.claim_type === 'symbolic_equivalence' &&
+          c.data?.expr1 === normLhs &&
+          c.data?.expr2 === normRhs &&
+          !claimSymbolBindings &&
+          !c.data?.symbol_bindings &&
+          JSON.stringify(c.data?.active_assumptions || []) === JSON.stringify(applicableAssumptions || [])
+        );
         if (existingEquiv) {
           if (!existingEquiv.data.condition && effectiveBlockCondition) {
             existingEquiv.data.condition = effectiveBlockCondition;
@@ -3029,6 +3116,11 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
               taskType: taskClassification.primaryTask,
               originalDomainRestrictions: originalDomainProfile.restrictions,
               originalDomainProfile,
+              ...(applicableAssumptions.length > 0 ? {
+                active_assumptions: applicableAssumptions,
+                positive_vars: activeAssumptionProfile?.positiveVars || [],
+                forceSympy: true
+              } : {}),
               ...(claimSymbolBindings ? { symbol_bindings: claimSymbolBindings } : {}),
               userPrompt: promptStr
             },
@@ -5306,6 +5398,7 @@ async function runDeterministicVerification(claim, userPrompt = '') {
     (claim.claim_type === 'equation_solution' && Boolean(claim.data?.is_periodic)) ||
     (claim.claim_type === 'symbolic_equivalence' && Boolean(
       claim.data?.symbol_bindings ||
+      (Array.isArray(claim.data?.active_assumptions) && claim.data.active_assumptions.length > 0) ||
       claim.data?.polarity === ASSERTION_POLARITY.REJECTED ||
       claim.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL ||
       (typeof claim.data?.condition === 'string' && /(?:>=|<=|\\geq|\\ge|\\leq|\\le|≥|≤|>|<)/.test(claim.data.condition))
@@ -5752,9 +5845,17 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
   const promptStr = typeof userQueryText === 'string' ? userQueryText.trim() : '';
   const mergedOriginalDomainProfile = options.originalDomainProfile || extractOriginalDomainProfile(promptStr);
   const taskClassification = options.taskClassification || classifyUserTask(promptStr);
+  const mergedActiveAssumptionProfile = options.activeAssumptionProfile || extractActiveAssumptionProfile(promptStr, {
+    taskType: taskClassification.primaryTask,
+    problemModel: options.problemModel || null,
+    falsePremiseTriggered: Boolean(options.falsePremiseTriggered)
+  });
   const claims = extractClaims(content, userQueryText || '', {
     originalDomainProfile: mergedOriginalDomainProfile,
-    taskClassification
+    activeAssumptionProfile: mergedActiveAssumptionProfile,
+    taskClassification,
+    problemModel: options.problemModel || null,
+    falsePremiseTriggered: Boolean(options.falsePremiseTriggered)
   });
   const internalContradictions = auditInternalConsistency(claims);
   const verificationResults = [];
@@ -5809,6 +5910,7 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
       (claim.claim_type === 'symbolic_equivalence' &&
         Boolean(
           claim.data?.symbol_bindings ||
+          (Array.isArray(claim.data?.active_assumptions) && claim.data.active_assumptions.length > 0) ||
           claim.data?.polarity === ASSERTION_POLARITY.REJECTED ||
           claim.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL ||
           (typeof claim.data?.condition === 'string' && /(?:>=|<=|\\geq|\\ge|\\leq|\\le|≥|≤|>|<)/.test(claim.data.condition))

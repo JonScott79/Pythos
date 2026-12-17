@@ -38,6 +38,8 @@ function constructSafeVerifiedResponse({
   activeProblemState = null,
   taskClassification = null,
   originalDomainProfile = null,
+  activeAssumptionProfile = null,
+  casScratchpadEval = null,
   messages = [],
   claims = [],
   verificationResults = [],
@@ -55,6 +57,53 @@ function constructSafeVerifiedResponse({
     adversarialGuardEval?.sycophancy?.triggered
   ) {
     return null;
+  }
+
+  // 0a. AUTHORITATIVE CAS SCRATCHPAD RECOVERY FOR PYTHAGOREAN PERIMETER DIOPHANTINE PROBLEMS
+  const pythScratch = (casScratchpadEval?.results || []).find(
+    r => r && r.ok && r.tool === 'number_theory_compute' && r.operation === 'pythagorean_perimeter'
+  );
+  if (pythScratch && !tutorMode) {
+    const P = pythScratch.perimeter;
+    const H = pythScratch.half_perimeter;
+    if (!pythScratch.exists) {
+      const proofLines = [
+        `To determine whether a positive integer-sided right triangle can have perimeter $${P}$, let the legs be $a, b$ and hypotenuse $c$, subject to:`,
+        '',
+        `$$a^2 + b^2 = c^2 \\quad \\text{and} \\quad a + b + c = ${P}$$`,
+        '',
+        `Using Euclid's parameterization of all positive integer right triangles:`,
+        `$$a = k(m^2 - n^2), \\quad b = 2kmn, \\quad c = k(m^2 + n^2)$$`,
+        `where $k \\ge 1$ and $m > n \\ge 1$ are positive integers with $\\gcd(m, n) = 1$ and $m, n$ of opposite parity.`,
+        '',
+        `Substituting into the perimeter constraint:`,
+        `$$a + b + c = k(m^2 - n^2) + 2kmn + k(m^2 + n^2) = 2km(m + n) = ${P}$$`
+      ];
+      if (H !== null && pythScratch.half_perimeter_is_prime) {
+        proofLines.push(
+          '',
+          `Dividing both sides by $2$:`,
+          `$$km(m + n) = ${H}$$`,
+          '',
+          `Since $${H}$ is prime, and $m > n \\ge 1$ requires both $m \\ge 2$ and $m + n \\ge 3$ (two integer factors strictly greater than $1$), the product $km(m + n)$ is composite and cannot equal $${H}$.`,
+          '',
+          `$$\\boxed{\\text{No positive integer-sided right triangle has perimeter } ${P}}$$`
+        );
+      } else {
+        proofLines.push(
+          '',
+          pythScratch.impossibility_reason || `No positive integers $k, m, n$ satisfy the perimeter constraint for $${P}$.`,
+          '',
+          `$$\\boxed{\\text{No positive integer-sided right triangle has perimeter } ${P}}$$`
+        );
+      }
+      return {
+        content: proofLines.join('\n'),
+        source: 'cas_scratchpad_pythagorean_perimeter',
+        title: `Verified Pythagorean Perimeter Impossibility (P = ${P})`,
+        activeAssumptions: activeAssumptionProfile?.assumptions || []
+      };
+    }
   }
 
   // 0. AUTHORITATIVE DETERMINISTIC PROBLEM MODEL FALLBACK (e.g., SAS/SSS/ASA/AAS/SSA Triangles & Premise Conflicts)

@@ -210,6 +210,17 @@ function extractScratchpadTasks(userText) {
   if (wordM) {
     tasks.push({ tool: 'number_theory_compute', args: { operation: 'word_arrangements', word: wordM[1].toUpperCase() } });
   }
+  // Pythagorean triple / integer right triangle with specified perimeter
+  if (/\b(?:right[- ]angled?\s+triangle|right\s+triangle|pythagorean\s+triple)\b/i.test(clean) &&
+      /\b(?:integer|whole[- ]number|natural|pythagorean\s+triple|diophantine)\b/i.test(clean)) {
+    const pythPerimM = clean.match(/\bperimeter\s+(?:of|is|equals?|=|be|to\s+be)?\s*(?:exact(?:ly)?\s+)?(\d[\d,]*)\b/i);
+    if (pythPerimM) {
+      const pVal = parseInt(pythPerimM[1].replace(/,/g, ''), 10);
+      if (Number.isFinite(pVal) && pVal > 0 && pVal <= 1e9) {
+        tasks.push({ tool: 'number_theory_compute', args: { operation: 'pythagorean_perimeter', perimeter: pVal } });
+      }
+    }
+  }
 
   // 5. Taylor / Maclaurin Polynomials
   if (/\b(?:taylor|maclaurin)\s+(?:polynomial|series|expansion)\b/i.test(clean)) {
@@ -283,6 +294,12 @@ function formatScratchpadContext(results = []) {
         lines.push(`- GCD & LCM of (${r.a}, ${r.b}): GCD = ${r.gcd}, LCM = ${r.lcm}`);
       } else if (r.operation === 'word_arrangements') {
         lines.push(`- Distinct Arrangements of "${r.word}" (length ${r.length}, counts ${JSON.stringify(r.letter_counts)}): Exact count = ${r.count}`);
+      } else if (r.operation === 'pythagorean_perimeter') {
+        if (r.exists) {
+          lines.push(`- Integer Right Triangle with Perimeter ${r.perimeter}: EXISTS; exact solution triple(s) = ${JSON.stringify(r.solutions)} (from P = 2km(m+n), H = P/2 = ${r.half_perimeter}).`);
+        } else {
+          lines.push(`- Integer Right Triangle with Perimeter ${r.perimeter}: IMPOSSIBLE (NO positive integer solution exists). ${r.impossibility_reason}`);
+        }
       }
     } else if (r.tool === 'taylor_expand') {
       lines.push(`- Degree-${r.degree} Taylor Polynomial of ${r.function} at x = ${r.center}: ${r.polynomial} (LaTeX: ${r.polynomial_latex})`);
