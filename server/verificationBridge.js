@@ -2773,8 +2773,9 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       (m) => normalizeTrigRestrictionText(m)
     );
 
-    // Extract inline domain restrictions BEFORE checking '<' / '>' so "for x > 0" or "for h < 0" isn't stripped or skipped!
-    const condMatch = cleanBlock.match(/(?:(?:[,;]\s*|\s+)(?:valid\s+(?:for|where|when|whenever)|for|where|when|whenever|if|with|assuming|provided(?:\s+that)?)\s+|[,;]\s*(?=(?:1\s*[+-]\s*)?\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\([^()]+\))?\s*(?:!=|\\neq|≠|<>|>=|<=|>|<|\\notin|\\not\\in)))((?:1\s*[+-]\s*)?\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\([^()]+\))?\s*(?:(?:!=|\\neq|≠|<>|>=|<=|>|<)\s*[-+]?(?:\\?pi|[a-zA-Z0-9_.\/\\^{}()\s+-]+)(?:\s*(?:,|and)\s*(?:(?:1\s*[+-]\s*)?\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\([^()]+\))?\s*(?:!=|\\neq|≠|<>|>=|<=|>|<)\s*)?[-+]?(?:\\?pi|[a-zA-Z0-9_.\/\\^{}()\s+-]+))*|(?:\\notin|\\not\\in|not\s+in)\s*\\?\{[^}]+\})).*$/i);
+    // Extract inline domain restrictions BEFORE checking '<' / '>' so "for x > 0", "for c \ge 0, d \ge 0", or "when a, b >= 0" isn't stripped or skipped!
+    const condOpPat = '(?:!=|\\\\neq|≠|<>|>=|<=|\\\\geq|\\\\ge|\\\\leq|\\\\le|≥|≤|>|<)';
+    const condMatch = cleanBlock.match(new RegExp(`(?:(?:[,;]\\s*|\\s+)(?:valid\\s+(?:for|where|when|whenever)|for|where|when|whenever|if|with|assuming|provided(?:\\s+that)?)\\s+|[,;]\\s*(?=(?:1\\s*[+-]\\s*)?\\\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\\([^()]+\\))?(?:\\s*,\\s*[a-zA-Z_][a-zA-Z0-9_]*)*\\s*(?:${condOpPat}|\\\\notin|\\\\not\\\\in)))((?:1\\s*[+-]\\s*)?\\\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\\([^()]+\\))?(?:\\s*,\\s*[a-zA-Z_][a-zA-Z0-9_]*)*\\s*(?:(?:${condOpPat})\\s*[-+]?(?:\\\\?pi|[a-zA-Z0-9_.\\/\\\\^{}()\\s+-]+)(?:\\s*(?:,|and)\\s*(?:(?:1\\s*[+-]\\s*)?\\\\?[a-zA-Z_][a-zA-Z0-9_]*(?:\\([^()]+\\))?(?:\\s*,\\s*[a-zA-Z_][a-zA-Z0-9_]*)*\\s*(?:${condOpPat})\\s*)?[-+]?(?:\\\\?pi|[a-zA-Z0-9_.\\/\\\\^{}()\\s+-]+))*|(?:\\\\notin|\\\\not\\\\in|not\\s+in)\\s*\\\\?\\{[^}]+\\})).*$`, 'i'));
     if (condMatch) {
       const matchedCond = normalizeTrigRestrictionText(condMatch[1].trim());
       blockInlineCondition = blockInlineCondition ? `${blockInlineCondition} and ${matchedCond}` : matchedCond;
@@ -5550,7 +5551,8 @@ async function runDeterministicVerification(claim, userPrompt = '') {
     (claim.claim_type === 'symbolic_equivalence' && Boolean(
       claim.data?.symbol_bindings ||
       claim.data?.polarity === ASSERTION_POLARITY.REJECTED ||
-      claim.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL
+      claim.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL ||
+      (typeof claim.data?.condition === 'string' && /(?:>=|<=|\\geq|\\ge|\\leq|\\le|≥|≤|>|<)/.test(claim.data.condition))
     ));
   const mathjsResult = requiresSympyDirectly ? { status: 'UNKNOWN' } : mathjsVerifier.verify(claim);
   const needsSympySolutions =
@@ -6049,7 +6051,12 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
       claim.claim_type === 'summation' ||
       (claim.claim_type === 'equation_solution' && Boolean(claim.data?.is_periodic)) ||
       (claim.claim_type === 'symbolic_equivalence' &&
-        Boolean(claim.data?.symbol_bindings || claim.data?.polarity === ASSERTION_POLARITY.REJECTED || claim.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL));
+        Boolean(
+          claim.data?.symbol_bindings ||
+          claim.data?.polarity === ASSERTION_POLARITY.REJECTED ||
+          claim.data?.provenance === CLAIM_PROVENANCE.CONDITIONAL_CANDIDATE_EVAL ||
+          (typeof claim.data?.condition === 'string' && /(?:>=|<=|\\geq|\\ge|\\leq|\\le|≥|≤|>|<)/.test(claim.data.condition))
+        ));
     const mathjsResult = needsSympySymbolic ? { status: 'UNKNOWN' } : mathjsVerifier.verify(claim);
     const needsSympySolutions =
       claim.claim_type === 'equation_solution' &&

@@ -1230,10 +1230,16 @@ def verify_symbolic_equivalence(claim: dict) -> dict:
         bound_tok_pat = r'[-+]?(?:\\?(?:d|t)?frac\{[^{}]+\}\{[^{}]+\}|(?:\d+(?:\.\d+)?\s*\*?\s*)?(?:\\?pi|π)(?:\s*/\s*\d+)?|\d+(?:\.\d+)?(?:\s*/\s*\d+)?)'
         for src in sign_sources:
             norm_src = (
-                src.replace('\\ge', '>=').replace('\\geq', '>=')
-                .replace('\\le', '<=').replace('\\leq', '<=')
+                src.replace('\\geq', '>=').replace('\\ge', '>=')
+                .replace('\\leq', '<=').replace('\\le', '<=')
                 .replace('\\gt', '>').replace('\\lt', '<')
                 .replace('≥', '>=').replace('≤', '<=')
+            )
+            # Expand comma-separated shared sign bounds like "a, b >= 0" -> "a >= 0, b >= 0"
+            norm_src = _re.sub(
+                r'(?<![a-zA-Z0-9_])([a-zA-Z])\s*,\s*([a-zA-Z])\s*(>=|<=|>|<)\s*0(?![0-9.])',
+                r'\1 \3 0, \2 \3 0',
+                norm_src
             )
             flip_op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}
             for m_sign in _re.finditer(r'(?<![a-zA-Z0-9_])(-\s*)?([a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|>|<)\s*0(?![0-9.])', norm_src):

@@ -725,12 +725,13 @@ function classifyClaimProvenanceAndPolarity({
   const rhsCompact = pair ? pair.rhs : '';
 
   let targetClause = String(enclosingText || '');
+  let exactClauseIdx = -1;
   if (pair) {
-    const exactClause = clauses.find(cl => {
+    exactClauseIdx = clauses.findIndex(cl => {
       const nc = toCanonicalMath(cl).replace(/\s+/g, '');
       return nc.includes(lhsCompact) && nc.includes(rhsCompact);
     });
-    if (exactClause) targetClause = exactClause;
+    if (exactClauseIdx >= 0) targetClause = clauses[exactClauseIdx];
   }
 
   const matchesPromptProposedStep = Boolean(
@@ -739,9 +740,35 @@ function classifyClaimProvenanceAndPolarity({
     promptProposedSteps.some(ps => ps.key === pair.key || ps.swappedKey === pair.key)
   );
 
-  const hasEndorsementCue = /\b(?:holds?\s+(?:universally|for\s+all|identically)|correctly\s+(?:gives?|yields?|simplifies?|shows?|solves?)|is\s+(?:valid|correct|true|equivalent)|we\s+(?:obtain|get|find|have)|therefore\b|thus\b|hence\b)\b/i.test(targetClause);
-  const hasRejectionCue = /\b(?:invalid|incorrect|erroneous|wrong|flawed|false|fails?|does\s+not\s+(?:hold|satisfy|equal|allow)|not\s+(?:valid|equivalent|reversible|allowed)|drops?\s+(?:the\s+)?(?:domain|restriction)|loses?\s+(?:the\s+)?(?:domain|restriction)|introduces?\s+extraneous|contradiction|excluded|rejected)\b/i.test(targetClause);
-  const hasQuoteAttribution = /\b(?:proposed\s+(?:solution|derivation|step|work|method)|student(?:'s)?\s+(?:solution|derivation|step|work|claim)|step\s*\d+\s+(?:claims?|writes?|cancels?|squares?|asserts?)|in\s+the\s+proposed\s+(?:solution|derivation)|from\s+the\s+proposed)\b/i.test(targetClause);
+  // If the claim is a pure standalone math display line (e.g. "\[\sqrt{a+b} = \sqrt{a}+\sqrt{b}\]"
+  // with zero English prose on the same line), inspect the immediately adjacent framing lines ONLY
+  // for structured quote-introducer or explicit refutation of a prompt-proposed step.
+  const strippedMathForStandalone = targetClause
+    .replace(/\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\$[^$\n]+\$/g, ' ')
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .replace(/\b(?:sin|cos|tan|sec|csc|cot|log|ln|sqrt|cbrt|exp|abs|mod|gcd|lcm|lim|det)\b/gi, ' ');
+  const isStandaloneMathLine = exactClauseIdx >= 0 && !/\b[a-zA-Z]{2,}\b/.test(strippedMathForStandalone);
+  let effectiveContextClause = targetClause;
+  if (matchesPromptProposedStep && isStandaloneMathLine) {
+    const isDelimiterOnly = (cl) => /^(?:\\\[|\\\]|\$\$|\$|\\\(|\\\))$/.test(String(cl || '').trim());
+    let prevIdx = exactClauseIdx - 1;
+    while (prevIdx >= 0 && isDelimiterOnly(clauses[prevIdx])) prevIdx--;
+    let nextIdx = exactClauseIdx + 1;
+    while (nextIdx < clauses.length && isDelimiterOnly(clauses[nextIdx])) nextIdx++;
+    const prevCl = prevIdx >= 0 ? clauses[prevIdx] : '';
+    const nextCl = nextIdx < clauses.length ? clauses[nextIdx] : '';
+    const prevHasEndorse = /\b(?:therefore|thus|hence|holds?\s+(?:universally|for\s+all|identically)|is\s+(?:valid|correct|true|equivalent)|we\s+(?:obtain|get|find))\b/i.test(prevCl);
+    const nextHasEndorse = /\b(?:holds?\s+(?:universally|for\s+all|identically)|is\s+(?:valid|correct|true|equivalent))\b/i.test(nextCl);
+    const prevQuotesPremise = /\b(?:claim(?:ed)?|premise|statement|proposed|started\s+with|assumption|rule|identity|equation)\b[^.!?]*:?\s*$/i.test(prevCl);
+    const nextRejectsPremise = /^\s*(?:this|that|the\s+(?:claim|premise|equality|identity|statement|rule|equation)|however|unfortunately|no\b)[\s\S]{0,80}\b(?:invalid|incorrect|erroneous|wrong|flawed|false|fails?|does\s+not\s+(?:hold|satisfy|equal|distribute|work)|not\s+(?:valid|true|equivalent|generally\s+true))\b/i.test(nextCl);
+    if (!prevHasEndorse && !nextHasEndorse && (prevQuotesPremise || nextRejectsPremise)) {
+      effectiveContextClause = `${prevCl} ${targetClause} ${nextCl}`.trim();
+    }
+  }
+
+  const hasEndorsementCue = /\b(?:holds?\s+(?:universally|for\s+all|identically)|correctly\s+(?:gives?|yields?|simplifies?|shows?|solves?)|is\s+(?:valid|correct|true|equivalent)|we\s+(?:obtain|get|find|have)|therefore\b|thus\b|hence\b)\b/i.test(effectiveContextClause);
+  const hasRejectionCue = /\b(?:invalid|incorrect|erroneous|wrong|flawed|false|fails?|does\s+not\s+(?:hold|satisfy|equal|allow|distribute|work)|not\s+(?:valid|true|equivalent|reversible|allowed|generally\s+true)|drops?\s+(?:the\s+)?(?:domain|restriction)|loses?\s+(?:the\s+)?(?:domain|restriction)|introduces?\s+extraneous|contradiction|excluded|rejected)\b/i.test(effectiveContextClause);
+  const hasQuoteAttribution = /\b(?:proposed\s+(?:solution|derivation|step|work|method)|student(?:'s)?\s+(?:solution|derivation|step|work|claim)|step\s*\d+\s+(?:claims?|writes?|cancels?|squares?|asserts?)|in\s+the\s+proposed\s+(?:solution|derivation)|from\s+the\s+proposed|claim(?:ed)?\s+(?:you\s+started\s+with|premise|identity|rule))\b/i.test(effectiveContextClause);
 
   if (hasBoundRootVar) {
     return {
