@@ -540,6 +540,18 @@ $$\\boxed{\\text{No positive integer-sided right triangle can have perimeter } 2
     assert.strictEqual(res.verificationResults[0].status, 'NON_EQUIVALENT');
   });
 
+  await test('10.4 Questioned step in "Given a^2+b^2=c^2, is the step (a+b)^2 = a^2+b^2 valid?" NEVER enters activeAssumptions', async () => {
+    const qPrompt = 'Given a right triangle with positive side lengths $a, b, c$ ($a^2 + b^2 = c^2$), is the algebraic step $(a + b)^2 = a^2 + b^2$ valid? Explain why or why not.';
+    const prof = extractActiveAssumptionProfile(qPrompt);
+    assert.ok(prof.assumptions.some(a => a.equation.replace(/\s+/g, '') === 'a^2+b^2=c^2'));
+    assert.ok(!prof.assumptions.some(a => a.equation.replace(/\s+/g, '').includes('(a+b)^2')), `Questioned step leaked into activeAssumptions: ${JSON.stringify(prof.assumptions)}`);
+    // If an assistant wrongly endorses the questioned step, verifier MUST reject it!
+    const badEndorse = await verifyResponseClaims('Yes, this step is valid: $$(a + b)^2 = a^2 + b^2$$', qPrompt);
+    assert.strictEqual(badEndorse.invalidClaims.length, 1);
+    assert.strictEqual(badEndorse.verificationResults[0].verified, false);
+    assert.strictEqual(badEndorse.verificationResults[0].status, 'NON_EQUIVALENT');
+  });
+
   console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
   try { shutdownVerifierPool(); } catch (_) {}
   try { shutdownCasScratchpadWorker(); } catch (_) {}

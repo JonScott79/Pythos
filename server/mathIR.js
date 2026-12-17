@@ -1132,7 +1132,7 @@ function extractActiveAssumptionProfile(userPrompt = '', options = {}) {
     // when explicit premise/goal separation exists, OR take the full promptHead for system/constraint problems.
     let premiseRegion = promptHead;
     const hasPremiseKeyword = /\b(?:given|assuming|suppose|supposing|since|because|if|where|subject\s+to|such\s+that|provided(?:\s+that)?|satisfying|satisfies|satisfy|system|conditions?|constraints?)\b/i.test(promptHead);
-    const goalSplitM = promptHead.match(/(?:[,;.\n]\s*|\s+)(?:prove(?:\s+that)?|show(?:\s+that)?|verify(?:\s+that)?|determine\s+whether|check\s+whether|express|simplify|expand|factor|evaluate|find\s+(?:the\s+value\s+of|all)?|calculate|substitute)\b/i);
+    const goalSplitM = promptHead.match(/(?:[,;.\n]\s*|\s+)(?:prove(?:\s+that)?|show(?:\s+that)?|verify(?:\s+that)?|determine\s+whether|check\s+whether|is\s+(?:the\s+|this\s+|that\s+)?(?:algebraic\s+|following\s+)?(?:step|equation|identity|equality|claim|statement|transformation|formula)|is\s+it\s+(?:valid|true|correct)|does\s+|can\s+|express|simplify|expand|factor|evaluate|find\s+(?:the\s+value\s+of|all)?|calculate|substitute)\b/i);
     if (hasPremiseKeyword && goalSplitM && goalSplitM.index > 6) {
       premiseRegion = promptHead.slice(0, goalSplitM.index);
     }
