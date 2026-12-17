@@ -233,6 +233,20 @@ def verify_derivative(claim: dict) -> dict:
         prop_clean = _normalize_calculus_expr(proposed_str, strip_constant=False, var_name=var_str)
         if not expr_clean or not prop_clean:
             return {"verified": False, "status": "UNKNOWN", "reason": "Empty normalized derivative expression"}
+
+        # Detect implicit differential factors d<dep>/d<var> BEFORE sympifying expr_clean so
+        # juxtaposed implicit products like "xy" split into "x*y" instead of a single symbol "xy".
+        dep_pattern = re.compile(
+            rf'(?:\(\s*\(\s*d([a-zA-Z])\s*\)\s*/\s*\(\s*d{re.escape(var_str)}\s*\)\s*\)|\(\s*d([a-zA-Z])\s*/\s*d{re.escape(var_str)}\s*\)|\bd([a-zA-Z])\s*/\s*d{re.escape(var_str)}\b)'
+        )
+        raw_dep_candidates = sorted({
+            next(g for g in m.groups() if g)
+            for m in dep_pattern.finditer(prop_clean)
+        } - {var_str}) if order == 1 else []
+        for dep_cand in raw_dep_candidates:
+            expr_clean = re.sub(rf'\b{re.escape(var_str)}{re.escape(dep_cand)}\b', f'{var_str}*{dep_cand}', expr_clean)
+            expr_clean = re.sub(rf'\b{re.escape(dep_cand)}{re.escape(var_str)}\b', f'{dep_cand}*{var_str}', expr_clean)
+
         local_syms = make_base_locals()
         for ident in set(re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', expr_clean + ' ' + prop_clean)) - RESERVED_MATH_WORDS:
             local_syms[ident] = sp.Symbol(ident, real=True)
@@ -247,13 +261,9 @@ def verify_derivative(claim: dict) -> dict:
         # treat each <dep> as an implicit function dep(var) and differentiate via chain rule.
         actual_deriv = None
         diff = None
-        if order == 1:
-            dep_pattern = re.compile(
-                rf'(?:\(\s*\(\s*d([a-zA-Z])\s*\)\s*/\s*\(\s*d{re.escape(var_str)}\s*\)\s*\)|\(\s*d([a-zA-Z])\s*/\s*d{re.escape(var_str)}\s*\)|\bd([a-zA-Z])\s*/\s*d{re.escape(var_str)}\b)'
-            )
-            dep_matches = [next(g for g in m.groups() if g) for m in dep_pattern.finditer(prop_clean)]
+        if order == 1 and raw_dep_candidates:
             expr_sym_names = {str(sym) for sym in expr.free_symbols}
-            dep_vars = sorted({d for d in dep_matches if d != var_str and d in expr_sym_names})
+            dep_vars = sorted({d for d in raw_dep_candidates if d != var_str and d in expr_sym_names})
             if dep_vars:
                 try:
                     expr_implicit = expr
@@ -288,27 +298,37 @@ def verify_derivative(claim: dict) -> dict:
             diff = sp.Integer(0) if prove_trig_zero(actual_deriv - proposed) else sp.simplify(sp.trigsimp(actual_deriv - proposed))
         op_label = f"d^{order}/d{var_str}^{order}" if order > 1 else f"d/d{var_str}"
 
+        def _fmt_plain_deriv(sym_expr):
+            return re.sub(r'\bD_([a-zA-Z])_D_([a-zA-Z])\b', r'(d\1/d\2)', str(sym_expr))
+
+        def _fmt_latex_deriv(sym_expr):
+            return re.sub(r'D_\{([a-zA-Z])\s*D\s*([a-zA-Z])\}', r'\\frac{d\1}{d\2}', sp.latex(sym_expr))
+
         if diff == 0:
+            actual_str = _fmt_plain_deriv(actual_deriv)
             return {
                 "verified": True,
                 "status": "VERIFIED",
                 "order": order,
-                "actual_derivative": str(actual_deriv),
-                "details": f"{op_label}[{expr_str}] = {actual_deriv} matches proposed derivative."
+                "actual_derivative": actual_str,
+                "details": f"{op_label}[{expr_str}] = {actual_str} matches proposed derivative."
             }
         else:
             actual_expanded = sp.expand(actual_deriv)
+            actual_str = _fmt_plain_deriv(actual_deriv)
+            actual_exp_str = _fmt_plain_deriv(actual_expanded)
+            actual_ltx = _fmt_latex_deriv(actual_deriv)
             return {
                 "verified": False,
                 "status": "INCORRECT_DERIVATIVE",
                 "error_type": "INCORRECT_DERIVATIVE",
                 "order": order,
-                "actual_derivative": str(actual_deriv),
-                "actual_derivative_expanded": str(actual_expanded),
-                "actual_derivative_latex": sp.latex(actual_deriv),
+                "actual_derivative": actual_str,
+                "actual_derivative_expanded": actual_exp_str,
+                "actual_derivative_latex": actual_ltx,
                 "proposed_derivative": proposed_str,
-                "residual": str(diff),
-                "details": f"Actual derivative {op_label}[{expr_str}] is {actual_deriv} (expanded: {actual_expanded}), not {proposed_str} (residual discrepancy: {diff})."
+                "residual": _fmt_plain_deriv(diff),
+                "details": f"Actual derivative {op_label}[{expr_str}] is {actual_str} (expanded: {actual_exp_str}), not {proposed_str} (residual discrepancy: {_fmt_plain_deriv(diff)})."
             }
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
@@ -949,4 +969,158 @@ def verify_ode_solution(claim: dict) -> dict:
         }
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
+
+def verify_taylor_series(claim: dict) -> dict:
+    """
+    Verifies a Taylor / Maclaurin polynomial of degree N for f(x) centered at a.
+    Expects: function, variable (default 'x'), center (default 0), degree, proposed_polynomial.
+    """
+    fn_raw = claim.get("function") or claim.get("expression")
+    var_str = str(claim.get("variable") or "x").strip()
+    center_raw = claim.get("center", 0)
+    degree_raw = claim.get("degree")
+    prop_raw = claim.get("proposed_polynomial") or claim.get("proposed_series")
+
+    if not fn_raw or degree_raw is None or not prop_raw:
+        return {"verified": False, "status": "UNKNOWN", "reason": "Missing function, degree, or proposed_polynomial"}
+
+    try:
+        degree = int(degree_raw)
+        if degree < 0 or degree > 15:
+            return {"verified": False, "status": "UNKNOWN", "reason": "Taylor degree out of supported range [0, 15]"}
+        x = sp.Symbol(var_str, real=True)
+        loc = make_base_locals()
+        loc[var_str] = x
+
+        fn_clean = _normalize_calculus_expr(str(fn_raw), strip_constant=False, var_name=var_str)
+        center_clean = _normalize_calculus_expr(str(center_raw), strip_constant=False, var_name=var_str)
+        prop_clean = _normalize_calculus_expr(str(prop_raw), strip_constant=False, var_name=var_str)
+
+        fn_expr = safe_sympify(fn_clean, locals=loc)
+        center_expr = safe_sympify(center_clean, locals=loc)
+        prop_expr = safe_sympify(prop_clean, locals=loc)
+
+        actual_poly = sp.expand(sp.series(fn_expr, x, center_expr, degree + 1).removeO())
+        diff = sp.simplify(sp.expand(actual_poly - prop_expr))
+
+        if diff == 0 or prove_trig_zero(diff):
+            return {
+                "verified": True,
+                "status": "VERIFIED",
+                "actual_polynomial": str(actual_poly),
+                "actual_polynomial_latex": sp.latex(actual_poly),
+                "degree": degree,
+                "center": str(center_expr),
+                "details": f"Degree-{degree} Taylor polynomial of {fn_raw} at {var_str}={center_expr} verified: {actual_poly}."
+            }
+        return {
+            "verified": False,
+            "status": "INCORRECT_TAYLOR_POLYNOMIAL",
+            "error_type": "INCORRECT_TAYLOR_POLYNOMIAL",
+            "actual_polynomial": str(actual_poly),
+            "actual_polynomial_latex": sp.latex(actual_poly),
+            "proposed_polynomial": str(prop_expr),
+            "residual": str(diff),
+            "details": f"Expected degree-{degree} Taylor polynomial {actual_poly}, got {prop_expr} (difference: {diff})."
+        }
+    except Exception as e:
+        return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
+
+def verify_implicit_differentiation(claim: dict) -> dict:
+    """
+    Verifies implicit differentiation F(x, y) = 0 -> dy/dx = -F_x / F_y,
+    either symbolically or evaluated at a specific point (x0, y0).
+    """
+    eq_raw = claim.get("equation")
+    dep_var = str(claim.get("dependent_var") or "y").strip()
+    indep_var = str(claim.get("independent_var") or "x").strip()
+    prop_raw = claim.get("proposed_derivative") or claim.get("proposed_value")
+    point = claim.get("point")  # optional dict e.g. {"x": 1, "y": 2}
+
+    if not eq_raw or "=" not in str(eq_raw) or prop_raw is None:
+        return {"verified": False, "status": "UNKNOWN", "reason": "Missing equation or proposed_derivative"}
+
+    try:
+        x = sp.Symbol(indep_var, real=True)
+        y = sp.Symbol(dep_var, real=True)
+        loc = make_base_locals()
+        loc[indep_var] = x
+        loc[dep_var] = y
+
+        eq_norm = re.sub(rf"\b{re.escape(indep_var)}{re.escape(dep_var)}\b", f"{indep_var}*{dep_var}", str(eq_raw))
+        eq_norm = re.sub(rf"\b{re.escape(dep_var)}{re.escape(indep_var)}\b", f"{dep_var}*{indep_var}", eq_norm)
+        lhs_s, rhs_s = eq_norm.split("=", 1)
+        lhs_e = safe_sympify(_normalize_calculus_expr(lhs_s, strip_constant=False, var_name=indep_var), locals=loc)
+        rhs_e = safe_sympify(_normalize_calculus_expr(rhs_s, strip_constant=False, var_name=indep_var), locals=loc)
+        F = lhs_e - rhs_e
+
+        Fx = sp.diff(F, x)
+        Fy = sp.diff(F, y)
+        if Fy == 0:
+            return {"verified": False, "status": "UNDEFINED", "error_type": "UNDEFINED", "details": f"Partial derivative dF/d{dep_var} is identically 0."}
+        actual_dydx = sp.simplify(-Fx / Fy)
+
+        prop_str = str(prop_raw).strip()
+        prop_str = re.sub(rf"^(?:d{re.escape(dep_var)}/d{re.escape(indep_var)}|{re.escape(dep_var)}')\s*=\s*", "", prop_str)
+        prop_e = safe_sympify(_normalize_calculus_expr(prop_str, strip_constant=False, var_name=indep_var), locals=loc)
+
+        if isinstance(point, dict) and indep_var in point and dep_var in point:
+            px = safe_sympify(_normalize_calculus_expr(str(point[indep_var]), strip_constant=False, var_name=indep_var), locals=loc)
+            py = safe_sympify(_normalize_calculus_expr(str(point[dep_var]), strip_constant=False, var_name=indep_var), locals=loc)
+            # Confirm point actually lies on the curve F(x0, y0) = 0
+            curve_res = sp.simplify(F.subs({x: px, y: py}))
+            if curve_res != 0:
+                return {
+                    "verified": False,
+                    "status": "POINT_NOT_ON_CURVE",
+                    "error_type": "POINT_NOT_ON_CURVE",
+                    "details": f"Point ({px}, {py}) does not satisfy curve {eq_raw} (residual {curve_res})."
+                }
+            fy_pt = sp.simplify(Fy.subs({x: px, y: py}))
+            if fy_pt == 0:
+                return {"verified": False, "status": "UNDEFINED", "error_type": "UNDEFINED", "details": f"Vertical tangent (dF/d{dep_var} = 0) at ({px}, {py})."}
+            actual_val = sp.simplify(actual_dydx.subs({x: px, y: py}))
+            diff = sp.simplify(actual_val - prop_e)
+            if diff == 0:
+                return {
+                    "verified": True,
+                    "status": "VERIFIED",
+                    "actual_derivative": str(actual_val),
+                    "actual_derivative_latex": sp.latex(actual_val),
+                    "symbolic_derivative": str(actual_dydx),
+                    "details": f"Implicit derivative at ({px}, {py}) verified exactly: d{dep_var}/d{indep_var} = {actual_val}."
+                }
+            return {
+                "verified": False,
+                "status": "INCORRECT_DERIVATIVE",
+                "error_type": "INCORRECT_DERIVATIVE",
+                "actual_derivative": str(actual_val),
+                "actual_derivative_latex": sp.latex(actual_val),
+                "proposed_derivative": str(prop_e),
+                "details": f"At ({px}, {py}), d{dep_var}/d{indep_var} = {actual_val}, not {prop_e}."
+            }
+
+        diff_sym = sp.simplify(sp.cancel(sp.together(actual_dydx - prop_e)))
+        if diff_sym == 0 or prove_trig_zero(diff_sym):
+            return {
+                "verified": True,
+                "status": "VERIFIED",
+                "actual_derivative": str(actual_dydx),
+                "actual_derivative_latex": sp.latex(actual_dydx),
+                "details": f"Implicit derivative verified symbolically: d{dep_var}/d{indep_var} = {actual_dydx}."
+            }
+        return {
+            "verified": False,
+            "status": "INCORRECT_DERIVATIVE",
+            "error_type": "INCORRECT_DERIVATIVE",
+            "actual_derivative": str(actual_dydx),
+            "actual_derivative_latex": sp.latex(actual_dydx),
+            "proposed_derivative": str(prop_e),
+            "details": f"Implicit derivative is {actual_dydx}, not {prop_e}."
+        }
+    except Exception as e:
+        return {"verified": False, "status": "UNKNOWN", "reason": str(e)}
+
 

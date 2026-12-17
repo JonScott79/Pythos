@@ -33,6 +33,7 @@ function constructSafeVerifiedResponse({
   userPrompt = '',
   preflightToolResult = null,
   specialistEval = null,
+  adversarialGuardEval = null,
   preflightFacts = [],
   activeProblemState = null,
   taskClassification = null,
@@ -44,6 +45,17 @@ function constructSafeVerifiedResponse({
   tutorMode = false
 }) {
   if (!userPrompt || typeof userPrompt !== 'string') return null;
+
+  // ADVERSARIAL GUARD ISOLATION:
+  // Mechanical recovery (simplification, equation solving, deterministicRouter) must NEVER silently
+  // override an active false-premise refutation, proof-validity critique, or anti-sycophancy rebuttal.
+  if (
+    adversarialGuardEval?.falsePremise?.triggered ||
+    adversarialGuardEval?.proofValidity?.triggered ||
+    adversarialGuardEval?.sycophancy?.triggered
+  ) {
+    return null;
+  }
 
   // 0. AUTHORITATIVE DETERMINISTIC PROBLEM MODEL FALLBACK (e.g., SAS/SSS/ASA/AAS/SSA Triangles & Premise Conflicts)
   // If the LLM failed Stage-2 structural verification (e.g. endorsed Law of Sines on SAS or claimed A is not between b and c),
@@ -511,6 +523,7 @@ function constructSafeVerifiedResponse({
     : (Array.isArray(verificationResults) ? verificationResults.filter(x => x && x.claim && x.verification) : []);
   const synthesizedTruth = extractVerifiedGroundTruth({
     userPrompt,
+    adversarialGuardEval,
     preflightFacts,
     invalidClaims: normalizedInvalidClaims,
     claims,

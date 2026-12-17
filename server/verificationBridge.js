@@ -31,6 +31,14 @@ const {
   extractLinearAlgebraClaims,
   extractUnitConversionClaims
 } = require('./extractors/odeAndLinalgExtractors');
+const {
+  extractNumberTheoryClaims,
+  extractTaylorAndImplicitDiffClaims
+} = require('./extractors/numberTheoryAndMultivarExtractors');
+const {
+  extractRatioAndParametricClaims,
+  verifyRatioOrParametricClaim
+} = require('./extractors/ratioAndParametricExtractor');
 
 /**
  * Robust balanced-brace extractor for \boxed{...} containing nested braces (e.g. \text{...}, fractions, units)
@@ -1014,6 +1022,33 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       // (e.g. "= L^{2}\frac{d}{dr}\left[\frac{1}{r^2} - \frac{r_s}{r^3}\right] = L^{2}\left[...\right]")
       let segmentPreFactor = '';
       const beforeHeader = derivScanText.slice(Math.max(0, dhm.index - 80), dhm.index);
+      // Skip embedded derivative operators inside an additive/product RHS expression (e.g.
+      // "\frac{d}{dx}(xy) = \frac{d}{dx}(x)\cdot y + x\frac{d}{dx}(y) = 1\cdot y + x\frac{dy}{dx}")
+      // where the subsequent "=" belongs to the entire sum/product, NOT just the final sub-term \frac{d}{dx}(y)!
+      const lastSegmentBreak = Math.max(
+        beforeHeader.lastIndexOf('='),
+        beforeHeader.lastIndexOf('\n'),
+        beforeHeader.lastIndexOf('\\\\'),
+        beforeHeader.lastIndexOf('$'),
+        beforeHeader.lastIndexOf('\\['),
+        beforeHeader.lastIndexOf('\\('),
+        beforeHeader.lastIndexOf('&')
+      );
+      const immediateSegmentPrefix = lastSegmentBreak >= 0
+        ? beforeHeader.slice(lastSegmentBreak + 1)
+        : beforeHeader;
+      const cleanedSegPrefix = immediateSegmentPrefix
+        .replace(/\\(?:displaystyle|textstyle|scriptstyle|scriptscriptstyle|quad|qquad|big|Big|bigg|Bigg|cdot|times)\b/g, ' ')
+        .replace(/\\(?:!|,|;|:)\s*/g, ' ')
+        .trim();
+      // If an additive operator (+ or -) or a factor containing the differentiation variable itself
+      // precedes \frac{d}{dVar} on the same segment (e.g. "+ x\frac{d}{dx}(y)"), it is an embedded RHS term.
+      const isEmbeddedTermInSumOrProduct =
+        /[+]/.test(cleanedSegPrefix) ||
+        /\S\s*-/.test(cleanedSegPrefix) ||
+        new RegExp(`(?<![a-zA-Z0-9_])${dVar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-zA-Z0-9_])`).test(cleanedSegPrefix);
+      if (isEmbeddedTermInSumOrProduct) continue;
+
       const segStartMatch = beforeHeader.match(/(?:^|[=$\n]|\\\[)\s*([a-zA-Z0-9_^{}\\]+(?:\s*\\!|\s*\\,|\s)*)$/);
       if (segStartMatch && segStartMatch[1]) {
         const candPre = segStartMatch[1]
@@ -3306,8 +3341,15 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       continue;
     }
 
+    // Strip leading Markdown list markers (e.g. "* \(\sin 90^\circ = 1\)", "- \(\sin 30^\circ = \frac12\)")
+    // so list bullets are never swept up as unary arithmetic operators (like "* sin(90 deg)").
+    // Preserves genuine negative math lines such as "-5 + 7 = 2" or "-sin(30°) = -0.5".
+    const bulletStrippedLine = rawLine
+      .replace(/^\s*[*•]\s+/, '')
+      .replace(/^\s*[-+]\s+(?=(?:\\[\(\[]|\$|\*\*))/, '');
+
     // Strip LaTeX spacing macros (\, \: \; \!) and thousands separator commas within numbers
-    const cleanedLine = rawLine
+    const cleanedLine = bulletStrippedLine
       .replace(/\\(?:,|:|;|!)\s*/g, '')
       .replace(/(?<=\d),(?=\d{3}(?:\D|$))/g, '');
 
@@ -3370,8 +3412,18 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       });
     }
 
-    // Expand LaTeX fractions and numeric/parenthesized implicit multiplication for 6b compound arithmetic extraction
-    let lineFor6b = line;
+    // Expand LaTeX fractions (including valid single-token shorthand like \frac12 and \sqrt3)
+    // and numeric/parenthesized implicit multiplication for 6b compound arithmetic extraction
+    let lineFor6b = line
+      .replace(/\\(?:d|t)?frac\s*([0-9])\s*([0-9])/g, '\\frac{$1}{$2}')
+      .replace(/\\(?:d|t)?frac\s*([0-9])\s*\{/g, '\\frac{$1}{')
+      .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*([0-9])/g, '\\frac{$1}{$2}')
+      .replace(/\\sqrt\s*([0-9])(?![0-9])/g, 'sqrt($1)');
+    let sqrtExpandGuard = 0;
+    while (/\\sqrt\s*\{([^{}]+)\}/.test(lineFor6b) && sqrtExpandGuard < 12) {
+      lineFor6b = lineFor6b.replace(/\\sqrt\s*\{([^{}]+)\}/g, 'sqrt($1)');
+      sqrtExpandGuard++;
+    }
     let fracExpandGuard = 0;
     while (/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/.test(lineFor6b) && fracExpandGuard < 12) {
       lineFor6b = lineFor6b.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
@@ -3381,27 +3433,37 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       .replace(/\)\s*\(/g, ')*(')
       .replace(/(\d)\s*\(/g, '$1*(');
 
-    // 6b. General Infix Operations & Equations: A op B = C, (A op B) / C = D, = A / B = C, A(B/C) = D, A op B = \frac{C}{D}
+    // 6b. General Infix Operations & Equations: A op B = C, (A op B) / C = D, = A / B = C, A(B/C) = D, A op B = \frac{C}{D}, sin(60 deg) = \frac{\sqrt{3}}{2}
     // Backward scans from relation symbol to safely capture leading negative numbers and parenthesized operations without mid-expression truncation
-    const eqRegex = /(?:\\approx|\\thickapprox|≈|~|=)\s*([-+]?\(\(\s*[-+]?[\d.]+\s*\)\/\(\s*[\d.]+\s*\)\)|[-+]?[\d.]+(?:\s*\/\s*[\d.]+)?)\s*(%)?/g;
+    const eqRegex = /(?:\\approx|\\thickapprox|≈|~|=)\s*([-+]?\(\(\s*(?:[-+]?[\d.]+|[-+]?sqrt\([\d.]+\)|[-+]?[\d.]+\*?sqrt\([\d.]+\))\s*\)\/\(\s*(?:[\d.]+|sqrt\([\d.]+\))\s*\)\)|[-+]?sqrt\([\d.]+\)(?:\s*\/\s*[\d.]+)?|[-+]?[\d.]+(?:\s*\/\s*[\d.]+)?)\s*(%)?/g;
     let match;
     while ((match = eqRegex.exec(lineFor6b)) !== null) {
       const eqIndex = match.index;
 
-      // Guard against intermediate numbers in chained equality (e.g. "= 2 - 8 = -6" or "= 2(1)^2..."):
-      // If the characters following match[0] continue an arithmetic expression before the next '=' or end-of-line,
-      // this matched number was only a leading operand, NOT the RHS result.
+      // Guard against intermediate numbers in chained equality (e.g. "= 2 - 8 = -6" or "= 2(1)^2...")
+      // AND against colon-separated ratios (e.g. "a : b : c = sin 30 : sin 60 : sin 90 = 1 : 2 : 3")
+      // where the scalar "=" boundary is a proportionality ratio, NOT an isolated equation "sin(90 deg) = 1"!
       const afterMatch = lineFor6b.slice(eqIndex + match[0].length);
+      if (/^\s*:/.test(afterMatch)) {
+        continue;
+      }
       const nextEq = afterMatch.search(/(?:\\approx|\\thickapprox|%^|~|=)/);
       const segmentAfter = nextEq !== -1 ? afterMatch.slice(0, nextEq) : afterMatch;
       if (!/^\s*\.\s+/.test(segmentAfter) && !/^\s*\.?\s*\b/.test(segmentAfter) && /^\s*[-+*/^()\[\]]/.test(segmentAfter)) {
         continue;
       }
 
-      const rawVal = match[1].replace(/[()\s]+/g, '');
+      const rawValExpr = match[1].replace(/\s+/g, '');
+      const rawVal = rawValExpr.includes('sqrt(') ? rawValExpr : rawValExpr.replace(/[()]+/g, '');
       const isPct = match[2] === '%';
       let val;
-      if (rawVal.includes('/')) {
+      if (rawValExpr.includes('sqrt(')) {
+        try {
+          val = Number(math.evaluate(rawValExpr));
+        } catch (_) {
+          continue;
+        }
+      } else if (rawVal.includes('/')) {
         const parts = rawVal.split('/');
         const num = parseFloat(parts[0]);
         const den = parseFloat(parts[1]);
@@ -3410,10 +3472,21 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       } else {
         val = parseFloat(rawVal);
       }
-      if (isNaN(val)) continue;
+      if (!Number.isFinite(val)) continue;
       if (isPct) val = val / 100.0;
 
       const beforeEq = lineFor6b.slice(0, eqIndex);
+      // Do not slice the final term of a colon ratio (e.g. "... : sin(90 deg) = 1 : ...") as a standalone scalar equation
+      const lastEqInBefore = beforeEq.lastIndexOf('=');
+      const immediateBeforeEq = lastEqInBefore >= 0 ? beforeEq.slice(lastEqInBefore + 1) : beforeEq;
+      if (immediateBeforeEq.includes(':')) {
+        const beforeColonParts = immediateBeforeEq.split(':');
+        // Check if this looks like a math ratio (at least 2 math-like terms separated by ':') rather than prose "Answer: sin(30 deg)"
+        const priorTerm = beforeColonParts[beforeColonParts.length - 2] || '';
+        if (/(?:\d|\bsin\b|\bcos\b|\btan\b|\bsqrt\b|^[a-zA-Z]\s*$)/i.test(priorTerm.trim())) {
+          continue;
+        }
+      }
       let clauseBefore = beforeEq;
       const lastSentenceMatch = [...beforeEq.matchAll(/[.?!]\s+(?=[A-Za-z])/g)].pop();
       if (lastSentenceMatch && lastSentenceMatch.index !== undefined) {
@@ -4207,7 +4280,10 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       ...extractInequalitySolutionClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
       ...extractOdeSolutionClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
       ...extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
-      ...extractUnitConversionClaims({ text, promptStr, extractBoxedMatches })
+      ...extractUnitConversionClaims({ text, promptStr, extractBoxedMatches }),
+      ...extractNumberTheoryClaims({ text, promptStr, extractBoxedMatches }),
+      ...extractTaylorAndImplicitDiffClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
+      ...extractRatioAndParametricClaims({ text, promptStr, extractBoxedMatches })
     ];
     if (modularClaims.length > 0) {
       const hasEigenvalueClaim = modularClaims.some(c => c.claim_type === 'eigenvalues');
@@ -5449,6 +5525,10 @@ async function runDeterministicVerification(claim, userPrompt = '') {
     }
   }
 
+  if (claim.claim_type === 'ratio_proportion' || claim.claim_type === 'parametric_triangle_solution') {
+    return verifyRatioOrParametricClaim(claim);
+  }
+
   // First-Line: Math.js verifier (skip directly to SymPy when claim requires exact symbolic/periodic/series CAS)
   // Escalate non-polynomial equation_solution disproofs (no true_solutions) to SymPy so Truth-First
   // Answer Synthesis always receives exact true_solutions / no_solution ground truth.
@@ -5459,7 +5539,11 @@ async function runDeterministicVerification(claim, userPrompt = '') {
     claim.claim_type === 'counterexample_refutation' ||
     claim.claim_type === 'inequality_solution' ||
     claim.claim_type === 'ode_solution' ||
+    claim.claim_type === 'taylor_series' ||
+    claim.claim_type === 'implicit_differentiation' ||
     claim.claim_type === 'unit_conversion' ||
+    claim.domain === 'number_theory' ||
+    ['modular_arithmetic', 'primality', 'gcd_lcm', 'combinatorics', 'diophantine'].includes(claim.claim_type) ||
     claim.domain === 'linear_algebra' ||
     ['eigenvalues', 'determinant', 'dot_product', 'cross_product', 'matrix_inverse', 'matrix_multiply'].includes(claim.claim_type) ||
     (claim.claim_type === 'equation_solution' && Boolean(claim.data?.is_periodic)) ||
@@ -5952,6 +6036,11 @@ async function verifyResponseClaims(content, userQueryText, abortSignal, options
         };
         continue;
       }
+    }
+
+    if (claim.claim_type === 'ratio_proportion' || claim.claim_type === 'parametric_triangle_solution') {
+      resolvedByIndex[ci] = verifyRatioOrParametricClaim(claim);
+      continue;
     }
 
     const needsSympySymbolic =

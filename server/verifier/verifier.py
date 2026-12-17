@@ -34,8 +34,9 @@ from arithmetic_verifier import verify_arithmetic
 from algebra_verifier import verify_algebra, verify_symbolic_equivalence, verify_equation_equivalence, verify_counterexample_refutation, verify_inequality_solution
 from probability_verifier import verify_birthday_problem
 from physics_verifier import verify_conical_pendulum, verify_free_fall_kinematics, verify_unit_conversion
-from calculus_verifier import verify_derivative, verify_antiderivative, verify_change_of_variables, verify_limit, verify_summation, verify_ode_solution
+from calculus_verifier import verify_derivative, verify_antiderivative, verify_change_of_variables, verify_limit, verify_summation, verify_ode_solution, verify_taylor_series, verify_implicit_differentiation
 from linalg_verifier import verify_linear_algebra
+from number_theory_verifier import verify_number_theory
 from calculus_improper_verifier import verify_improper_integral
 from calculus_singularity_verifier import verify_singularity_classification
 from physics_universal_verifier import verify_dimensions, verify_conservation_law
@@ -87,6 +88,17 @@ def dispatch_verification(payload: dict) -> dict:
         elif claim_type in ("ode_solution", "ode", "differential_equation"):
             return verify_ode_solution(data)
 
+        elif claim_type in ("taylor_series", "taylor_polynomial", "maclaurin_series"):
+            return verify_taylor_series(data)
+
+        elif claim_type in ("implicit_differentiation", "implicit_derivative"):
+            return verify_implicit_differentiation(data)
+
+        elif domain in ("number_theory", "combinatorics") or claim_type in ("number_theory", "modular_arithmetic", "primality", "gcd_lcm", "combinatorics", "diophantine"):
+            if isinstance(data, dict) and "operation" not in data and claim_type and claim_type != "number_theory":
+                data["operation"] = claim_type
+            return verify_number_theory(data)
+
         elif domain in ("linear_algebra", "linalg") or claim_type in ("linear_algebra", "eigenvalues", "determinant", "dot_product", "orthogonal", "cross_product", "matrix_inverse", "matrix_multiply"):
             if isinstance(data, dict) and "operation" not in data and claim_type and claim_type != "linear_algebra":
                 data["operation"] = claim_type
@@ -118,6 +130,10 @@ def dispatch_verification(payload: dict) -> dict:
                 return verify_summation(data)
             elif claim_type in ("ode_solution", "ode", "differential_equation"):
                 return verify_ode_solution(data)
+            elif claim_type in ("taylor_series", "taylor_polynomial", "maclaurin_series"):
+                return verify_taylor_series(data)
+            elif claim_type in ("implicit_differentiation", "implicit_derivative"):
+                return verify_implicit_differentiation(data)
             else:
                 return {"verified": False, "status": "UNKNOWN", "reason": f"Unsupported calculus claim_type: {claim_type}"}
         

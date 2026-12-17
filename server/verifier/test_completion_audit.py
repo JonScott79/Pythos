@@ -1040,6 +1040,114 @@ class TestF25_V1916ExpandedVerifiers(unittest.TestCase):
         self.assertTrue(deg_ok["verified"])
 
 
+# ============================================================
+# F26: v1.9.17 Number Theory, Combinatorics, Taylor & Implicit Diff Verifiers
+# ============================================================
+
+class TestF26_V1917NumberTheoryAndMultivar(unittest.TestCase):
+    """Positive & adversarial tests for Phase B v1.9.17 CAS verifiers."""
+
+    def test_modular_arithmetic_and_primality(self):
+        mod_ok = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "modular_arithmetic",
+            "data": {"base": 7, "exponent": 2026, "modulus": 100, "proposed_remainder": 49}
+        })
+        self.assertTrue(mod_ok["verified"])
+
+        mod_bad = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "modular_arithmetic",
+            "data": {"base": 7, "exponent": 2026, "modulus": 100, "proposed_remainder": 43}
+        })
+        self.assertFalse(mod_bad["verified"])
+        self.assertEqual(mod_bad["status"], "INCORRECT_MODULAR_REMAINDER")
+
+        mersenne_ok = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "primality",
+            "data": {"number": "2^31 - 1", "proposed_is_prime": True}
+        })
+        self.assertTrue(mersenne_ok["verified"])
+
+        mersenne_bad = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "primality",
+            "data": {"number": "2^31 - 1", "proposed_is_prime": False}
+        })
+        self.assertFalse(mersenne_bad["verified"])
+        self.assertEqual(mersenne_bad["status"], "INCORRECT_PRIMALITY")
+
+    def test_gcd_lcm_combinatorics_and_pell(self):
+        gl_ok = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "gcd_lcm",
+            "data": {"numbers": [252, 198], "proposed_gcd": 18, "proposed_lcm": 2772}
+        })
+        self.assertTrue(gl_ok["verified"])
+
+        gl_bad = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "gcd_lcm",
+            "data": {"numbers": [252, 198], "proposed_gcd": 9, "proposed_lcm": 2772}
+        })
+        self.assertFalse(gl_bad["verified"])
+        self.assertEqual(gl_bad["status"], "INCORRECT_GCD_LCM")
+
+        miss_ok = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "combinatorics",
+            "data": {"word": "MISSISSIPPI", "proposed_count": 34650}
+        })
+        self.assertTrue(miss_ok["verified"])
+
+        miss_bad = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "combinatorics",
+            "data": {"word": "MISSISSIPPI", "proposed_count": 39916800}
+        })
+        self.assertFalse(miss_bad["verified"])
+        self.assertEqual(miss_bad["status"], "INCORRECT_COMBINATORICS")
+
+        pell_ok = dispatch_verification({
+            "domain": "number_theory",
+            "claim_type": "diophantine",
+            "data": {"equation": "x^2 - 2*y^2 = 1", "proposed_solution": {"x": 3, "y": 2}}
+        })
+        self.assertTrue(pell_ok["verified"])
+
+    def test_taylor_polynomial_and_implicit_differentiation(self):
+        tay_ok = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "taylor_series",
+            "data": {"function": "exp(x)", "variable": "x", "center": 0, "degree": 3, "proposed_polynomial": "1 + x + x^2/2 + x^3/6"}
+        })
+        self.assertTrue(tay_ok["verified"])
+
+        tay_bad = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "taylor_series",
+            "data": {"function": "exp(x)", "variable": "x", "center": 0, "degree": 3, "proposed_polynomial": "1 + x + x^2/2 + x^3/3"}
+        })
+        self.assertFalse(tay_bad["verified"])
+        self.assertEqual(tay_bad["status"], "INCORRECT_TAYLOR_POLYNOMIAL")
+
+        imp_ok = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "implicit_differentiation",
+            "data": {"equation": "x^2 + x*y + y^2 = 7", "dependent_var": "y", "independent_var": "x", "point": {"x": 1, "y": 2}, "proposed_derivative": "-4/5"}
+        })
+        self.assertTrue(imp_ok["verified"])
+
+        imp_bad = dispatch_verification({
+            "domain": "calculus",
+            "claim_type": "implicit_differentiation",
+            "data": {"equation": "x^2 + x*y + y^2 = 7", "dependent_var": "y", "independent_var": "x", "point": {"x": 1, "y": 2}, "proposed_derivative": "4/5"}
+        })
+        self.assertFalse(imp_bad["verified"])
+        self.assertEqual(imp_bad["status"], "INCORRECT_DERIVATIVE")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

@@ -34,6 +34,13 @@ _USER_MESSAGES = {
     "INCORRECT_MATRIX_PRODUCT": "❌ That matrix product doesn't match the row-by-column multiplication.",
     "INCOMPATIBLE_DIMENSIONS": "❌ Those units have incompatible physical dimensions and cannot be converted.",
     "INCORRECT_UNIT_CONVERSION": "❌ That unit conversion value doesn't match the exact SI conversion factor.",
+    "INCORRECT_MODULAR_REMAINDER": "❌ That remainder doesn't match exact modular arithmetic.",
+    "INCORRECT_PRIMALITY": "❌ That primality conclusion doesn't match exact primality testing.",
+    "INCORRECT_GCD_LCM": "❌ That GCD or LCM value doesn't match the exact prime factorization.",
+    "INCORRECT_COMBINATORICS": "❌ That combinatorial count doesn't match the exact factorial/binomial formula.",
+    "INCORRECT_DIOPHANTINE_SOLUTION": "❌ Those integer values don't satisfy the Diophantine equation.",
+    "INCORRECT_TAYLOR_POLYNOMIAL": "❌ That Taylor polynomial doesn't match the exact series expansion to that degree.",
+    "POINT_NOT_ON_CURVE": "❌ That point does not lie on the given implicit curve.",
     # Calculus errors
     "INCORRECT_DERIVATIVE": "❌ That derivative doesn't match what I get by differentiating the expression.",
     "INCORRECT_INTEGRAL": "❌ That antiderivative isn't correct — differentiating it doesn't give the integrand.",
