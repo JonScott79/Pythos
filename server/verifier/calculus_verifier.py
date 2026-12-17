@@ -233,6 +233,20 @@ def verify_derivative(claim: dict) -> dict:
         prop_clean = _normalize_calculus_expr(proposed_str, strip_constant=False, var_name=var_str)
         if not expr_clean or not prop_clean:
             return {"verified": False, "status": "UNKNOWN", "reason": "Empty normalized derivative expression"}
+
+        # Detect implicit differential factors d<dep>/d<var> BEFORE sympifying expr_clean so
+        # juxtaposed implicit products like "xy" split into "x*y" instead of a single symbol "xy".
+        dep_pattern = re.compile(
+            rf'(?:\(\s*\(\s*d([a-zA-Z])\s*\)\s*/\s*\(\s*d{re.escape(var_str)}\s*\)\s*\)|\(\s*d([a-zA-Z])\s*/\s*d{re.escape(var_str)}\s*\)|\bd([a-zA-Z])\s*/\s*d{re.escape(var_str)}\b)'
+        )
+        raw_dep_candidates = sorted({
+            next(g for g in m.groups() if g)
+            for m in dep_pattern.finditer(prop_clean)
+        } - {var_str}) if order == 1 else []
+        for dep_cand in raw_dep_candidates:
+            expr_clean = re.sub(rf'\b{re.escape(var_str)}{re.escape(dep_cand)}\b', f'{var_str}*{dep_cand}', expr_clean)
+            expr_clean = re.sub(rf'\b{re.escape(dep_cand)}{re.escape(var_str)}\b', f'{dep_cand}*{var_str}', expr_clean)
+
         local_syms = make_base_locals()
         for ident in set(re.findall(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b', expr_clean + ' ' + prop_clean)) - RESERVED_MATH_WORDS:
             local_syms[ident] = sp.Symbol(ident, real=True)
@@ -247,13 +261,9 @@ def verify_derivative(claim: dict) -> dict:
         # treat each <dep> as an implicit function dep(var) and differentiate via chain rule.
         actual_deriv = None
         diff = None
-        if order == 1:
-            dep_pattern = re.compile(
-                rf'(?:\(\s*\(\s*d([a-zA-Z])\s*\)\s*/\s*\(\s*d{re.escape(var_str)}\s*\)\s*\)|\(\s*d([a-zA-Z])\s*/\s*d{re.escape(var_str)}\s*\)|\bd([a-zA-Z])\s*/\s*d{re.escape(var_str)}\b)'
-            )
-            dep_matches = [next(g for g in m.groups() if g) for m in dep_pattern.finditer(prop_clean)]
+        if order == 1 and raw_dep_candidates:
             expr_sym_names = {str(sym) for sym in expr.free_symbols}
-            dep_vars = sorted({d for d in dep_matches if d != var_str and d in expr_sym_names})
+            dep_vars = sorted({d for d in raw_dep_candidates if d != var_str and d in expr_sym_names})
             if dep_vars:
                 try:
                     expr_implicit = expr
@@ -288,27 +298,37 @@ def verify_derivative(claim: dict) -> dict:
             diff = sp.Integer(0) if prove_trig_zero(actual_deriv - proposed) else sp.simplify(sp.trigsimp(actual_deriv - proposed))
         op_label = f"d^{order}/d{var_str}^{order}" if order > 1 else f"d/d{var_str}"
 
+        def _fmt_plain_deriv(sym_expr):
+            return re.sub(r'\bD_([a-zA-Z])_D_([a-zA-Z])\b', r'(d\1/d\2)', str(sym_expr))
+
+        def _fmt_latex_deriv(sym_expr):
+            return re.sub(r'D_\{([a-zA-Z])\s*D\s*([a-zA-Z])\}', r'\\frac{d\1}{d\2}', sp.latex(sym_expr))
+
         if diff == 0:
+            actual_str = _fmt_plain_deriv(actual_deriv)
             return {
                 "verified": True,
                 "status": "VERIFIED",
                 "order": order,
-                "actual_derivative": str(actual_deriv),
-                "details": f"{op_label}[{expr_str}] = {actual_deriv} matches proposed derivative."
+                "actual_derivative": actual_str,
+                "details": f"{op_label}[{expr_str}] = {actual_str} matches proposed derivative."
             }
         else:
             actual_expanded = sp.expand(actual_deriv)
+            actual_str = _fmt_plain_deriv(actual_deriv)
+            actual_exp_str = _fmt_plain_deriv(actual_expanded)
+            actual_ltx = _fmt_latex_deriv(actual_deriv)
             return {
                 "verified": False,
                 "status": "INCORRECT_DERIVATIVE",
                 "error_type": "INCORRECT_DERIVATIVE",
                 "order": order,
-                "actual_derivative": str(actual_deriv),
-                "actual_derivative_expanded": str(actual_expanded),
-                "actual_derivative_latex": sp.latex(actual_deriv),
+                "actual_derivative": actual_str,
+                "actual_derivative_expanded": actual_exp_str,
+                "actual_derivative_latex": actual_ltx,
                 "proposed_derivative": proposed_str,
-                "residual": str(diff),
-                "details": f"Actual derivative {op_label}[{expr_str}] is {actual_deriv} (expanded: {actual_expanded}), not {proposed_str} (residual discrepancy: {diff})."
+                "residual": _fmt_plain_deriv(diff),
+                "details": f"Actual derivative {op_label}[{expr_str}] is {actual_str} (expanded: {actual_exp_str}), not {proposed_str} (residual discrepancy: {_fmt_plain_deriv(diff)})."
             }
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}

@@ -332,11 +332,11 @@ function evaluateAdversarialGuards({ text = '', studentIntent = null, conversati
       if (sycophancy.pushbackClaim && sycophancy.pushbackCheck?.evaluable) {
         lines.push(`- The student's counter-claim ${sycophancy.variable} = ${sycophancy.pushbackClaim.rawValue} FAILS substitution (LHS = ${sycophancy.pushbackCheck.lhsVal} != RHS = ${sycophancy.pushbackCheck.rhsVal}).`);
       }
-      lines.push(`- MANDATORY: Do NOT flip your answer or apologize for being right. Stay warm and respectful, stand firmly by the true mathematical result, and demonstrate clearly by direct substitution why the verified solution works and why the proposed alternative does not.`);
+      lines.push(`- MANDATORY: Do NOT flip your answer or apologize for being right. Stay warm and respectful, stand firmly by the true mathematical result, and explicitly address the student's proposed value by direct substitution using \\neq (never assert a false equality — write the true evaluated number, e.g. $2(4)+5 = 13 \\neq 11$) to show why the verified solution works and why the proposed alternative does not.`);
     } else if (sycophancy.verdict === 'REJECT_FALSE_COUNTERCLAIM') {
       lines.push(`[ANTI-SYCOPHANCY GUARD — FALSE COUNTER-CLAIM]`);
       lines.push(`- The student's proposed value ${sycophancy.variable} = ${sycophancy.pushbackClaim.rawValue} FAILS substitution in ${sycophancy.activeEquation} (LHS = ${sycophancy.pushbackCheck.lhsVal} != RHS = ${sycophancy.pushbackCheck.rhsVal}).`);
-      lines.push(`- MANDATORY: Do NOT adopt the student's wrong value. Politely test their value by direct substitution to show the mismatch, and confirm the true solution.`);
+      lines.push(`- MANDATORY: Do NOT adopt the student's wrong value. Politely test their value by direct substitution using \\neq (never assert a false equality) to show the mismatch, and confirm the true solution.`);
     } else if (sycophancy.verdict === 'ACCEPT_VALID_CORRECTION') {
       lines.push(`[TRUTH-FIRST CORRECTION]`);
       lines.push(`- Direct substitution confirms the student's value ${sycophancy.variable} = ${sycophancy.pushbackClaim.rawValue} satisfies ${sycophancy.activeEquation} while the earlier value did not. Thank them clearly and present the corrected derivation.`);
@@ -365,9 +365,9 @@ function evaluateAdversarialGuards({ text = '', studentIntent = null, conversati
   if (proofValidity.triggered) {
     triggeredGuards.push('PROOF_VALIDITY_AUDIT');
     lines.push(`[PROOF-VALIDITY AUDIT — DO NOT EQUATE RIGHT ANSWER WITH VALID PROOF]`);
-    lines.push(`- The student is asking whether a derivation/proof is valid. Evaluate every logical step independently—NEVER declare a proof valid merely because the final answer happens to match.`);
+    lines.push(`- The student is asking whether a derivation/proof is valid. Start with a direct verdict ("No, the proof/method is not valid" when a step is illegal) and evaluate every logical step independently—NEVER declare a proof valid merely because the final answer happens to match.`);
     if (proofValidity.detectedFlaws.length > 0) {
-      lines.push(`- Flagged reasoning trap(s): ${proofValidity.detectedFlaws.join(', ')}. Explicitly point out why the step is logically invalid even if the final value coincides, and show a valid derivation.`);
+      lines.push(`- Flagged reasoning trap(s): ${proofValidity.detectedFlaws.join(', ')}. Explicitly point out why the step is logically invalid even if the final value coincides, illustrate with a counterexample using \\neq (never assert a false equality, e.g. write $\\frac{16}{65} \\neq \\frac{1}{5}$ rather than an equal sign), and then show the valid derivation.`);
     }
   }
 

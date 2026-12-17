@@ -13,7 +13,9 @@
 
 function cleanText(str) {
   let s = String(str || '')
-    .replace(/[\u202f\u00a0]/g, '')
+    // Strip LaTeX/Unicode thousands separators between digits (e.g. 34\,650 or 34\u202f650 -> 34650)
+    .replace(/(?<=\d)(?:\\[,;:\s]|[\u2009\u202f\u00a0])+(?=\d)/g, '')
+    .replace(/[\u2009\u202f\u00a0]/g, '')
     .replace(/\\\[|\\\]|\\\(|\\\)|\$\$|\$/g, ' ')
     .replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|displaystyle|textstyle|quad|qquad)\b/g, ' ')
     .replace(/\\[,;!: ]/g, ' ')

@@ -185,6 +185,7 @@ function extractVerifiedGroundTruth({
   activeProblemModel = null,
   activeProblemState = null,
   specialistEval = null,
+  adversarialGuardEval = null,
   taskClassification = null,
   originalDomainProfile = null,
   preflightToolResult = null,
@@ -566,8 +567,13 @@ function extractVerifiedGroundTruth({
       continue;
     }
 
-    // 4j. Algebraic simplification disproven with simplified_lhs (only when prompt asks to simplify)
-    if (verification.simplified_lhs && /\b(?:simplify|reduce|rewrite|factor|expand)\b/i.test(userPrompt)) {
+    // 4j. Algebraic simplification disproven with simplified_lhs (only when prompt asks to simplify
+    // AND is NOT a false-premise refutation or proof-validity critique where simplifying a quoted false clause would hijack the refutation)
+    const isAdversarialCritiqueTurn = Boolean(
+      adversarialGuardEval?.falsePremise?.triggered ||
+      adversarialGuardEval?.proofValidity?.triggered
+    );
+    if (!isAdversarialCritiqueTurn && verification.simplified_lhs && /\b(?:simplify|reduce|rewrite|factor|expand)\b/i.test(userPrompt)) {
       const rawSimp = String(verification.simplified_lhs).trim();
       const latexSimp = verification.simplified_lhs_latex || toCleanMathDisplay(rawSimp);
       truthItems.push({

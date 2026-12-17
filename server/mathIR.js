@@ -514,22 +514,15 @@ function classifyUserTask(promptText = '') {
  */
 function extractPromptProposedSteps(promptText = '') {
   const raw = String(promptText || '');
-  const propStart = raw.search(/\b(?:a\s+proposed\s+(?:solution|derivation|proof)|proposed\s+(?:solution|derivation)|student(?:'s)?\s+(?:solution|work|derivation))\s*(?:is|:)/i);
-  if (propStart === -1) return [];
-  let slice = raw.slice(propStart);
-  const endMatch = slice.match(/\r?\n\s*(?:Determine\s+whether|Identify\s+(?:every|all|any)|Evaluate\s+whether|Check\s+whether|Find\s+(?:all|the)\s+(?:errors?|mistakes?|correct)|Solve\s+independently)\b/i);
-  if (endMatch && endMatch.index > 0) {
-    slice = slice.slice(0, endMatch.index);
-  }
-
   const stepPairs = [];
-  const mathSegs = [
-    ...[...slice.matchAll(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\\\(([\s\S]*?)\\\)|\$([^$\n]+)\$/g)].map(m => m[1] || m[2] || m[3] || m[4] || ''),
-    ...slice.split(/\r?\n/).filter(l => l.includes('='))
-  ];
-  for (const seg of mathSegs) {
-    const cleanSeg = String(seg || '').replace(/\\boxed\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, '$1').replace(/\s+/g, ' ').trim();
-    if (!cleanSeg.includes('=') || /[<>≤≥]/.test(cleanSeg)) continue;
+
+  const pushPairFromSegment = (seg) => {
+    const cleanSeg = String(seg || '')
+      .replace(/\\boxed\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, '$1')
+      .replace(/^\s*(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|assuming\s+(?:that)?|if\s+we\s+assume|we\s+know\s+that)\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanSeg.includes('=') || /[<>≤≥]/.test(cleanSeg)) return;
     const eqParts = cleanSeg.split('=');
     if (eqParts.length === 2) {
       const pair = canonicalPairKey(eqParts[0], eqParts[1]);
@@ -537,7 +530,36 @@ function extractPromptProposedSteps(promptText = '') {
         stepPairs.push(pair);
       }
     }
+  };
+
+  // 1. User-proposed derivation/solution blocks
+  const propStart = raw.search(/\b(?:a\s+proposed\s+(?:solution|derivation|proof)|proposed\s+(?:solution|derivation)|student(?:'s)?\s+(?:solution|work|derivation))\s*(?:is|:)/i);
+  if (propStart !== -1) {
+    let slice = raw.slice(propStart);
+    const endMatch = slice.match(/\r?\n\s*(?:Determine\s+whether|Identify\s+(?:every|all|any)|Evaluate\s+whether|Check\s+whether|Find\s+(?:all|the)\s+(?:errors?|mistakes?|correct)|Solve\s+independently)\b/i);
+    if (endMatch && endMatch.index > 0) {
+      slice = slice.slice(0, endMatch.index);
+    }
+    const mathSegs = [
+      ...[...slice.matchAll(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\\\(([\s\S]*?)\\\)|\$([^$\n]+)\$/g)].map(m => m[1] || m[2] || m[3] || m[4] || ''),
+      ...slice.split(/\r?\n/).filter(l => l.includes('='))
+    ];
+    for (const seg of mathSegs) pushPairFromSegment(seg);
   }
+
+  // 2. User-stated premise clauses (e.g. "Since sqrt(a+b) = sqrt(a)+sqrt(b), simplify ...")
+  //    or proof-validity questions ("Is this proof valid? 16/64 = 1/4 by canceling the 6s.")
+  //    Allows structured USER_PROPOSED_QUOTE / REJECTED provenance when Pythos quotes the user's
+  //    false premise in order to refute it, while STILL strictly rejecting any assistant endorsement!
+  const premiseClauseRe = /\b(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|we\s+know\s+that|assuming\s+(?:that)?)\s+([^,.;?!\n]{3,100}?=[^,.;?!\n]{1,100})/gi;
+  for (const pm of raw.matchAll(premiseClauseRe)) {
+    if (pm[1]) pushPairFromSegment(pm[1]);
+  }
+  const proofValidityRe = /\b(?:is\s+(?:this|the)\s+(?:proof|solution|derivation|reasoning|argument|work)\s+(?:valid|correct|rigorous|sound)|valid\s+proof)\b[^=\n]{0,40}?([a-zA-Z0-9\\(){}\s^+\-*/]+=[a-zA-Z0-9\\(){}\s^+\-*/]+)/gi;
+  for (const pv of raw.matchAll(proofValidityRe)) {
+    if (pv[1]) pushPairFromSegment(pv[1]);
+  }
+
   return stepPairs;
 }
 

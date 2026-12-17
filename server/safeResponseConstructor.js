@@ -33,6 +33,7 @@ function constructSafeVerifiedResponse({
   userPrompt = '',
   preflightToolResult = null,
   specialistEval = null,
+  adversarialGuardEval = null,
   preflightFacts = [],
   activeProblemState = null,
   taskClassification = null,
@@ -511,6 +512,7 @@ function constructSafeVerifiedResponse({
     : (Array.isArray(verificationResults) ? verificationResults.filter(x => x && x.claim && x.verification) : []);
   const synthesizedTruth = extractVerifiedGroundTruth({
     userPrompt,
+    adversarialGuardEval,
     preflightFacts,
     invalidClaims: normalizedInvalidClaims,
     claims,

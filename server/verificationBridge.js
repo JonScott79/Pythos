@@ -1018,6 +1018,33 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       // (e.g. "= L^{2}\frac{d}{dr}\left[\frac{1}{r^2} - \frac{r_s}{r^3}\right] = L^{2}\left[...\right]")
       let segmentPreFactor = '';
       const beforeHeader = derivScanText.slice(Math.max(0, dhm.index - 80), dhm.index);
+      // Skip embedded derivative operators inside an additive/product RHS expression (e.g.
+      // "\frac{d}{dx}(xy) = \frac{d}{dx}(x)\cdot y + x\frac{d}{dx}(y) = 1\cdot y + x\frac{dy}{dx}")
+      // where the subsequent "=" belongs to the entire sum/product, NOT just the final sub-term \frac{d}{dx}(y)!
+      const lastSegmentBreak = Math.max(
+        beforeHeader.lastIndexOf('='),
+        beforeHeader.lastIndexOf('\n'),
+        beforeHeader.lastIndexOf('\\\\'),
+        beforeHeader.lastIndexOf('$'),
+        beforeHeader.lastIndexOf('\\['),
+        beforeHeader.lastIndexOf('\\('),
+        beforeHeader.lastIndexOf('&')
+      );
+      const immediateSegmentPrefix = lastSegmentBreak >= 0
+        ? beforeHeader.slice(lastSegmentBreak + 1)
+        : beforeHeader;
+      const cleanedSegPrefix = immediateSegmentPrefix
+        .replace(/\\(?:displaystyle|textstyle|scriptstyle|scriptscriptstyle|quad|qquad|big|Big|bigg|Bigg|cdot|times)\b/g, ' ')
+        .replace(/\\(?:!|,|;|:)\s*/g, ' ')
+        .trim();
+      // If an additive operator (+ or -) or a factor containing the differentiation variable itself
+      // precedes \frac{d}{dVar} on the same segment (e.g. "+ x\frac{d}{dx}(y)"), it is an embedded RHS term.
+      const isEmbeddedTermInSumOrProduct =
+        /[+]/.test(cleanedSegPrefix) ||
+        /\S\s*-/.test(cleanedSegPrefix) ||
+        new RegExp(`(?<![a-zA-Z0-9_])${dVar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-zA-Z0-9_])`).test(cleanedSegPrefix);
+      if (isEmbeddedTermInSumOrProduct) continue;
+
       const segStartMatch = beforeHeader.match(/(?:^|[=$\n]|\\\[)\s*([a-zA-Z0-9_^{}\\]+(?:\s*\\!|\s*\\,|\s)*)$/);
       if (segStartMatch && segStartMatch[1]) {
         const candPre = segStartMatch[1]

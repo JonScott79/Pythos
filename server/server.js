@@ -2981,6 +2981,29 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     console.log(`[PROJECT KNOWLEDGE] Injected ${projectKnowledgeContext.length} chars of authoritative source context into system prompt`);
   }
 
+  // Adversarial Torture-Test & Anti-Sycophancy Guards (Phase B — v1.9.17: T02, T04, T07, T09)
+  // Evaluated BEFORE toolController / specialistAssist / casScratchpad so false-premise traps,
+  // underdetermined problems, and proof-validity critiques are never hijacked by mechanical solvers.
+  const isConversationalMetaIntent = Boolean(
+    studentIntent && ['STEP_BACKPOINTER', 'PACING_OR_STYLE_ADJUSTMENT', 'EMOTIONAL_CHECKIN', 'CASUAL_CHAT'].includes(studentIntent.intent)
+  );
+  const adversarialGuardEval = lastUserMsg
+    ? evaluateAdversarialGuards({
+        text: lastUserMsg.content,
+        studentIntent,
+        conversationHistory: effectiveHistoryBefore,
+        activeProblemState
+      })
+    : { triggered: false, triggeredGuards: [], contextBlock: '' };
+  const adversarialGuardContext = adversarialGuardEval?.contextBlock || '';
+  if (adversarialGuardEval?.triggered) {
+    console.log(`[ADVERSARIAL GUARD] Triggered: ${adversarialGuardEval.triggeredGuards.join(', ')}`);
+  }
+  const skipMechanicalSolversForAdversarial = Boolean(
+    adversarialGuardEval?.falsePremise?.triggered ||
+    adversarialGuardEval?.proofValidity?.triggered
+  );
+
   // Tool Utilization Layer: Analyze intent and select/execute appropriate allowlisted tool
   // Always evaluate tool selection against the student's actual turn text (or notation-reinterpreted expression on a notation confirmation turn),
   // never against a stale Turn-1 equation when the student is asking a conversational follow-up.
@@ -2989,7 +3012,9 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   const toolInputText = (notationClarification.isCurrentTurnClarification && notationClarification.reinterpretedExpression)
     ? notationClarification.reinterpretedExpression
     : (isResolvedMethodOrProofFollowUp ? effectiveProblemText : (lastUserMsg?.content || effectiveProblemText));
-  const toolSelection = toolController.selectAppropriateTool(studentIntent, toolInputText, effectiveMessages, activeProblemState);
+  const toolSelection = (!skipMechanicalSolversForAdversarial && !adversarialGuardEval?.underdetermined?.triggered)
+    ? toolController.selectAppropriateTool(studentIntent, toolInputText, effectiveMessages, activeProblemState)
+    : null;
   if (toolSelection) {
     if (toolSelection.isCapabilityGap) {
       console.log(`[TOOL CONTROLLER] Capability gap detected: ${toolSelection.gapName}`);
@@ -3007,31 +3032,14 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     }
   }
 
-  // Adversarial Torture-Test & Anti-Sycophancy Guards (Phase B — v1.9.17: T02, T04, T07, T09)
-  const isConversationalMetaIntent = Boolean(
-    studentIntent && ['STEP_BACKPOINTER', 'PACING_OR_STYLE_ADJUSTMENT', 'EMOTIONAL_CHECKIN', 'CASUAL_CHAT'].includes(studentIntent.intent)
-  );
-  const adversarialGuardEval = lastUserMsg
-    ? evaluateAdversarialGuards({
-        text: lastUserMsg.content,
-        studentIntent,
-        conversationHistory: effectiveHistoryBefore,
-        activeProblemState
-      })
-    : { triggered: false, triggeredGuards: [], contextBlock: '' };
-  const adversarialGuardContext = adversarialGuardEval?.contextBlock || '';
-  if (adversarialGuardEval?.triggered) {
-    console.log(`[ADVERSARIAL GUARD] Triggered: ${adversarialGuardEval.triggeredGuards.join(', ')}`);
-  }
-
   // Specialist Assist Ground Truth Evaluation (Calculus, Algebra & Geometry)
-  // Skip mechanical specialist pre-solving on conversational meta-turns or explicit false-premise traps
-  // so false-premise refutations are never overwritten by simplifying an embedded false clause.
+  // Skip mechanical specialist pre-solving on conversational meta-turns or explicit false-premise/proof-critique traps
+  // so refutations/critiques are never overwritten by simplifying an embedded false clause.
   const turnTaskClassification = classifyUserTask(lastUserMsg?.content || effectiveProblemText || '');
   const turnOriginalDomainProfile =
     activeProblemState?.active?.originalDomainRestrictions ||
     extractOriginalDomainProfile(effectiveProblemText || lastUserMsg?.content || '');
-  const specialistEval = (lastUserMsg && !isConversationalMetaIntent && !adversarialGuardEval?.falsePremise?.triggered)
+  const specialistEval = (lastUserMsg && !isConversationalMetaIntent && !skipMechanicalSolversForAdversarial)
     ? await specialistAssist.evaluateSpecialistAssist(effectiveProblemText, effectiveMessages, {
         activeProblemState,
         originalDomainProfile: turnOriginalDomainProfile
@@ -3041,7 +3049,7 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
 
   // Live Multi-Step CAS Scratchpad Pre-Solve (Phase B — v1.9.17)
   // Computes exact symbolic ground truth across inequalities, ODEs, linalg, number theory, Taylor, and implicit diff
-  const casScratchpadEval = (lastUserMsg && !isConversationalMetaIntent && !adversarialGuardEval?.falsePremise?.triggered)
+  const casScratchpadEval = (lastUserMsg && !isConversationalMetaIntent && !skipMechanicalSolversForAdversarial)
     ? await runCasScratchpad(effectiveProblemText)
     : { matched: false, contextBlock: '', results: [] };
   const casScratchpadContext = casScratchpadEval?.contextBlock || '';
@@ -3833,6 +3841,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             activeProblemModel,
             activeProblemState,
             specialistEval,
+            adversarialGuardEval,
             taskClassification: turnTaskClassification,
             originalDomainProfile: turnOriginalDomainProfile,
             preflightToolResult,
@@ -3850,15 +3859,18 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           !candidateResult.provider.includes('vision') &&
           (candidateResult.provider.startsWith('groq-text') || candidateResult.provider.startsWith('gemini-text'))
         );
+        const revisionUserPromptText = (adversarialGuardEval?.sycophancy?.triggered && lastUserMsg?.content)
+          ? `${activeProblemState?.active?.originalEquation ? `Active problem: ${activeProblemState.active.originalEquation}\n` : ''}Student follow-up: ${lastUserMsg.content}`
+          : String(effectiveProblemText || lastUserMsg?.content || '');
         const revisionPrompt = isCloudTextRevision
           ? [
               {
                 role: 'system',
-                content: `You are Pythos, a rigorous mathematics and physics AI. Revise your previous solution to fix every contradiction listed in the feedback. Use clean LaTeX math delimiters ($...$ / $$...$$), preserve all original domain restrictions explicitly, show exact symbolic steps (using radians for trig unless degrees were requested), and box the final answer clearly.${tutorMode ? ' Maintain a helpful Socratic tutor tone while keeping every stated mathematical step strictly accurate.' : ''} Never mention verifiers, CAS, internal tools, or feedback prompts.`
+                content: `You are Pythos, a rigorous mathematics and physics AI. Revise your previous solution to fix every contradiction listed in the feedback while faithfully answering the student's actual question (including refuting false premises, critiquing invalid proof steps, or politely holding proven truth under pushback). Use clean LaTeX math delimiters ($...$ / $$...$$), preserve all original domain restrictions explicitly, show exact symbolic steps (using radians for trig unless degrees were requested), and box the final answer clearly.${tutorMode ? ' Maintain a helpful Socratic tutor tone while keeping every stated mathematical step strictly accurate.' : ''} Never mention verifiers, CAS, internal tools, or feedback prompts.${adversarialGuardContext}`
               },
               {
                 role: 'user',
-                content: String(effectiveProblemText || lastUserMsg?.content || '').slice(0, 2500)
+                content: revisionUserPromptText.slice(0, 2500)
               },
               {
                 role: 'assistant',
@@ -4116,6 +4128,7 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
             userPrompt: lastUserMsg?.content || '',
             preflightToolResult,
             specialistEval,
+            adversarialGuardEval,
             preflightFacts,
             activeProblemState,
             taskClassification: turnTaskClassification,

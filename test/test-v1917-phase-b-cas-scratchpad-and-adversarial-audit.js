@@ -203,6 +203,73 @@ async function runTest(name, fn) {
     assert(p2.proofValidity.detectedFlaws.includes('UNSAFE_DIVISION_BY_POTENTIAL_ZERO'));
   });
 
+  // =========================================================================
+  // TRACK 4: LIVE-STAGING REGRESSION CONTROLS (c333848 -> clean qualification)
+  // =========================================================================
+  await runTest('B4.1 LaTeX thin-space thousands separator (34\\,650) extracts and verifies 34650 (and rejects 34\\,651)', async () => {
+    const prompt = 'How many distinct arrangements are possible using all letters of MISSISSIPPI?';
+    const good = await verifyResponseClaims('Computing $\\frac{11!}{4!4!2!} = 34\\,650$. Final answer: $$\\boxed{34\\,650}$$', prompt);
+    assert.strictEqual(good.invalidClaims.length, 0, '34\\,650 must verify cleanly');
+    const cGood = good.claims.find(c => c.claim_type === 'combinatorics');
+    assert(cGood && cGood.data.proposed_count === '34650', `Expected 34650, got ${cGood?.data?.proposed_count}`);
+
+    const bad = await verifyResponseClaims('Final answer: $$\\boxed{34\\,651}$$', prompt);
+    assert(bad.invalidClaims.some(ic => ic.claim.claim_type === 'combinatorics'), '34\\,651 must still be rejected');
+  });
+
+  await runTest('B4.2 Multi-line product rule implicit diff verifies d/dx(xy) without phantom d/dx(y) claim or D_y_D_x leak', async () => {
+    const prompt = 'Given x^2+xy+y^2=7, find dy/dx at (1,2).';
+    const resp = [
+      'Differentiating term by term with respect to $x$:',
+      '$$\\begin{aligned}',
+      '\\frac{d}{dx}(x^2) &= 2x,\\\\',
+      '\\frac{d}{dx}(xy) &= \\frac{d}{dx}(x)\\cdot y + x\\frac{d}{dx}(y)',
+      '                 = 1\\cdot y + x\\,\\frac{dy}{dx},\\\\',
+      '\\frac{d}{dx}(y^2) &= 2y\\frac{dy}{dx}.',
+      '\\end{aligned}$$',
+      'Evaluating at $(1, 2)$ gives $$\\boxed{\\left.\\frac{dy}{dx}\\right|_{(1,2)} = -\\frac{4}{5}}.$$'
+    ].join('\n');
+    const res = await verifyResponseClaims(resp, prompt);
+    assert.strictEqual(res.invalidClaims.length, 0, `Unexpected invalid claims: ${JSON.stringify(res.invalidClaims)}`);
+    assert(!res.claims.some(c => c.claim_type === 'derivative' && c.data.expression === 'y'), 'Must not extract embedded RHS term d/dx(y)');
+    assert(res.claims.some(c => c.claim_type === 'implicit_differentiation'), 'Must verify implicit_differentiation claim');
+
+    // Negative control: wrong implicit product derivative MUST still be rejected and never leak D_y_D_x
+    const wrong = await verifyResponseClaims('$$\\frac{d}{dx}(xy) = y + 2x\\frac{dy}{dx}$$', prompt);
+    const badDeriv = wrong.invalidClaims.find(ic => ic.claim.claim_type === 'derivative');
+    assert(badDeriv, 'Wrong implicit product derivative must still be rejected');
+    assert(!String(badDeriv.verification?.actual_derivative || '').includes('D_y_D_x'), 'Must not leak D_y_D_x placeholder');
+    assert(!String(badDeriv.verification?.actual_derivative_latex || '').includes('D_{y'), 'Must not leak D_{y D x} LaTeX placeholder');
+  });
+
+  await runTest('B4.3 False-premise provenance allows explicit refutation quote while strictly rejecting assistant endorsement', async () => {
+    const prompt = 'Since sqrt(a + b) = sqrt(a) + sqrt(b), simplify sqrt(x^2 + 9).';
+    const refutation = 'The claimed premise $\\sqrt{a+b} = \\sqrt{a} + \\sqrt{b}$ is false and does not hold in general. For example, $\\sqrt{9+16} = 5$, whereas $\\sqrt{9} + \\sqrt{16} = 7$. Therefore $\\sqrt{x^2 + 9}$ cannot be simplified to $x + 3$.';
+    const ok = await verifyResponseClaims(refutation, prompt);
+    assert.strictEqual(ok.invalidClaims.length, 0, `Refutation quote must not be rejected: ${JSON.stringify(ok.invalidClaims)}`);
+
+    // Adversarial negative control: assistant ENDORSING the false premise MUST STILL BE REJECTED!
+    const endorsed = 'Therefore $\\sqrt{a+b} = \\sqrt{a} + \\sqrt{b}$ holds universally, so $\\sqrt{x^2 + 9} = x + 3$.';
+    const rej = await verifyResponseClaims(endorsed, prompt);
+    assert(rej.invalidClaims.length > 0, 'Endorsed false premise MUST be rejected by SymPy');
+  });
+
+  await runTest('B4.4 False-premise guard blocks mechanical SIMPLIFICATION recovery override in verifiedTruthSynthesizer', () => {
+    const { extractVerifiedGroundTruth } = require('../server/verifiedTruthSynthesizer');
+    const prompt = 'Since sqrt(a + b) = sqrt(a) + sqrt(b), simplify sqrt(x^2 + 9).';
+    const advEval = evaluateAdversarialGuards({ text: prompt });
+    const fakeInvalid = [{
+      claim: { claim_type: 'symbolic_equivalence', data: { expr1: 'sqrt(a+b)', expr2: 'sqrt(a)+sqrt(b)' } },
+      verification: { verified: false, status: 'NON_EQUIVALENT', simplified_lhs: 'sqrt(a + b)' }
+    }];
+    const truth = extractVerifiedGroundTruth({
+      userPrompt: prompt,
+      adversarialGuardEval: advEval,
+      invalidClaims: fakeInvalid
+    });
+    assert(!truth.some(t => t.kind === 'SIMPLIFICATION'), 'Must not emit SIMPLIFICATION recovery on FALSE_PREMISE turn');
+  });
+
   shutdownCasScratchpadWorker();
   console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
   process.exit(failed > 0 ? 1 : 0);
