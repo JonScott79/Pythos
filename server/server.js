@@ -41,6 +41,8 @@ const {
   buildConversationalProfile,
   sanitizeInternalToolLeakage
 } = require('./conversationalEngine');
+const { runCasScratchpad } = require('./casScratchpadEngine');
+const { evaluateAdversarialGuards } = require('./adversarialGuard');
 const PORT = process.env.PORT || 3006;
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 180000; // 180s timeout for vision models
 const REVISION_TIMEOUT_MS = parseInt(process.env.REVISION_TIMEOUT_MS, 10) || 25000; // 25s bounded timeout for revision calls
@@ -3021,6 +3023,30 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     : { contextString: '' };
   const specialistContext = specialistEval?.contextString || '';
 
+  // Live Multi-Step CAS Scratchpad Pre-Solve (Phase B — v1.9.17)
+  // Computes exact symbolic ground truth across inequalities, ODEs, linalg, number theory, Taylor, and implicit diff
+  const casScratchpadEval = (lastUserMsg && !isConversationalMetaIntent)
+    ? await runCasScratchpad(effectiveProblemText)
+    : { matched: false, contextBlock: '', results: [] };
+  const casScratchpadContext = casScratchpadEval?.contextBlock || '';
+  if (casScratchpadEval?.matched) {
+    console.log(`[CAS SCRATCHPAD] Executed ${(casScratchpadEval.results || []).filter(r => r?.ok).map(r => r.tool).join(', ')} (${casScratchpadEval.latencyMs}ms)`);
+  }
+
+  // Adversarial Torture-Test & Anti-Sycophancy Guards (Phase B — v1.9.17: T02, T04, T07, T09)
+  const adversarialGuardEval = lastUserMsg
+    ? evaluateAdversarialGuards({
+        text: lastUserMsg.content,
+        studentIntent,
+        conversationHistory: effectiveHistoryBefore,
+        activeProblemState
+      })
+    : { triggered: false, triggeredGuards: [], contextBlock: '' };
+  const adversarialGuardContext = adversarialGuardEval?.contextBlock || '';
+  if (adversarialGuardEval?.triggered) {
+    console.log(`[ADVERSARIAL GUARD] Triggered: ${adversarialGuardEval.triggeredGuards.join(', ')}`);
+  }
+
   // Persistent Deterministic ProblemModel & Anti-Anchoring Challenge Self-Audit (survives follow-up turns
   // on the SAME problem, NEVER leaking onto a newly reset unrelated problem!)
   const { buildProblemModel, formatProblemModelContext } = require('./problemModeler');
@@ -3091,7 +3117,7 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
   let preparedMessages = [...boundedContext.messagesForModel];
   preparedMessages.unshift({
     role: 'system',
-    content: PYTHOS_SYSTEM_PROMPT + identityContext + conversationalContext + notationClarificationContext + preflightContext + problemModelContext + challengeResolutionContext + studentWorkContext + learnerStateContext + adaptiveTeachingContext + tutorModeContext + activeProblemContext + learningContext + memoryContext + projectKnowledgeContext + toolResultContext + specialistContext + multiPartDerivationContext
+    content: PYTHOS_SYSTEM_PROMPT + identityContext + conversationalContext + adversarialGuardContext + notationClarificationContext + preflightContext + problemModelContext + challengeResolutionContext + studentWorkContext + learnerStateContext + adaptiveTeachingContext + tutorModeContext + activeProblemContext + learningContext + memoryContext + projectKnowledgeContext + toolResultContext + specialistContext + casScratchpadContext + multiPartDerivationContext
   });
 
   // Clean vision messages in conversation history
@@ -4425,6 +4451,13 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
       }
       if (conversationalProfile) {
         ollamaResponse.conversationalRegister = conversationalProfile.register;
+      }
+      if (casScratchpadEval?.matched) {
+        ollamaResponse.casScratchpadUsed = true;
+        ollamaResponse.casScratchpadTools = (casScratchpadEval.results || []).filter(r => r && r.ok).map(r => r.tool);
+      }
+      if (adversarialGuardEval?.triggered) {
+        ollamaResponse.adversarialGuards = adversarialGuardEval.triggeredGuards;
       }
 
       // Asynchronously trigger background personal memory extraction and concept mastery persistence (non-blocking, only for non-withheld responses)

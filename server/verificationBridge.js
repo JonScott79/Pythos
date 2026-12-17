@@ -31,6 +31,10 @@ const {
   extractLinearAlgebraClaims,
   extractUnitConversionClaims
 } = require('./extractors/odeAndLinalgExtractors');
+const {
+  extractNumberTheoryClaims,
+  extractTaylorAndImplicitDiffClaims
+} = require('./extractors/numberTheoryAndMultivarExtractors');
 
 /**
  * Robust balanced-brace extractor for \boxed{...} containing nested braces (e.g. \text{...}, fractions, units)
@@ -4207,7 +4211,9 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       ...extractInequalitySolutionClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
       ...extractOdeSolutionClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
       ...extractLinearAlgebraClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches }),
-      ...extractUnitConversionClaims({ text, promptStr, extractBoxedMatches })
+      ...extractUnitConversionClaims({ text, promptStr, extractBoxedMatches }),
+      ...extractNumberTheoryClaims({ text, promptStr, extractBoxedMatches }),
+      ...extractTaylorAndImplicitDiffClaims({ text, promptStr, normalizeSymbolicSide, extractBoxedMatches })
     ];
     if (modularClaims.length > 0) {
       const hasEigenvalueClaim = modularClaims.some(c => c.claim_type === 'eigenvalues');
@@ -5459,7 +5465,11 @@ async function runDeterministicVerification(claim, userPrompt = '') {
     claim.claim_type === 'counterexample_refutation' ||
     claim.claim_type === 'inequality_solution' ||
     claim.claim_type === 'ode_solution' ||
+    claim.claim_type === 'taylor_series' ||
+    claim.claim_type === 'implicit_differentiation' ||
     claim.claim_type === 'unit_conversion' ||
+    claim.domain === 'number_theory' ||
+    ['modular_arithmetic', 'primality', 'gcd_lcm', 'combinatorics', 'diophantine'].includes(claim.claim_type) ||
     claim.domain === 'linear_algebra' ||
     ['eigenvalues', 'determinant', 'dot_product', 'cross_product', 'matrix_inverse', 'matrix_multiply'].includes(claim.claim_type) ||
     (claim.claim_type === 'equation_solution' && Boolean(claim.data?.is_periodic)) ||

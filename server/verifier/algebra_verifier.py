@@ -2667,9 +2667,9 @@ def _parse_real_solution_set(spec, var, local_syms):
     s = re.sub(r"\\left|\\right|\\bigl|\\bigr|\\Bigl|\\Bigr", "", s)
     s = s.replace("\\infty", "oo").replace("∞", "oo").replace("infinity", "oo").replace("inf", "oo")
     s = s.replace("\\cup", " U ").replace("∪", " U ").replace(" union ", " U ").replace(" or ", " U ")
-    s = s.replace("\\ge", ">=").replace("\\geq", ">=").replace("≥", ">=")
-    s = s.replace("\\le", "<=").replace("\\leq", "<=").replace("≤", "<=")
-    s = s.replace("\\ne", "!=").replace("\\neq", "!=").replace("≠", "!=")
+    s = s.replace("\\geq", ">=").replace("\\ge", ">=").replace("≥", ">=")
+    s = s.replace("\\leq", "<=").replace("\\le", "<=").replace("≤", "<=")
+    s = s.replace("\\neq", "!=").replace("\\ne", "!=").replace("≠", "!=")
     s = s.replace("\u2212", "-")
     s = re.sub(r"^\s*[a-zA-Z]\s*(?:\\in|∈|in)\s*", "", s).strip()
 
@@ -2752,8 +2752,8 @@ def verify_inequality_solution(claim: dict) -> dict:
         local_syms["oo"] = sp.oo
 
         s_ineq = str(ineq_raw).strip()
-        s_ineq = s_ineq.replace("\\ge", ">=").replace("\\geq", ">=").replace("≥", ">=")
-        s_ineq = s_ineq.replace("\\le", "<=").replace("\\leq", "<=").replace("≤", "<=")
+        s_ineq = s_ineq.replace("\\geq", ">=").replace("\\ge", ">=").replace("≥", ">=")
+        s_ineq = s_ineq.replace("\\leq", "<=").replace("\\le", "<=").replace("≤", "<=")
         s_ineq = s_ineq.replace("\u2212", "-")
         # Convert |expr| -> Abs(expr)
         s_ineq = re.sub(r"\\left\|([^|]+)\\right\|", r"Abs(\1)", s_ineq)
