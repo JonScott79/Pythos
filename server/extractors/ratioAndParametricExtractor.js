@@ -169,11 +169,31 @@ function extractRatioAndParametricClaims({ text, promptStr, extractBoxedMatches 
   ].filter(Boolean);
 
   // Also scan bare (undelimited) lines containing colon ratios and '=' without duplicating delimited mathBlocks
+  // Exclude visualization tags ([GEOMETRY:...], [GRAPH:...], [SIM:...]) and Markdown prose label lines (**Label:** ...)
   const rawLines = stripped
     .split(/\r?\n/)
     .map(l => l.trim())
-    .filter(l => l.includes(':') && l.includes('=') && !/\\\[|\\\]|\\\(|\\\)|\$/.test(l));
+    .filter(l =>
+      l.includes(':') &&
+      l.includes('=') &&
+      !/\\\[|\\\]|\\\(|\\\)|\$/.test(l) &&
+      !/^\[(?:GEOMETRY|GRAPH|SIM|PLOT|DIAGRAM|TABLE)\s*:/i.test(l) &&
+      !/\*\*[^*]+:\*\*/.test(l)
+    );
   const candidateChunks = [...new Set([...mathBlocks.filter(b => b.includes(':') && b.includes('=')), ...rawLines])];
+
+  const isMathRatioTerm = (term) => {
+    const t = String(term || '').trim();
+    if (!t || t.length > 48) return false;
+    // Reject Markdown formatting, UI tags, em-dashes, or prose sentences
+    if (/[[\]*`—–!?]/.test(t)) return false;
+    // Strip known math functions, LaTeX commands, Greek letters, and units; reject if multi-letter English prose words remain
+    const strippedMath = t
+      .replace(/\\(?:d|t)?frac\b|\\sqrt\b|\\(?:sin|cos|tan|sec|csc|cot|circ|pi|alpha|beta|gamma|delta|theta|phi|psi|omega|lambda|mu|sigma|tau|cdot|times|div|pm|mp|left|right|text|mathrm|operatorname)\b/gi, ' ')
+      .replace(/\b(?:sin|cos|tan|sec|csc|cot|sqrt|cbrt|abs|pi|deg|rad)\b/gi, ' ');
+    if (/\b[a-zA-Z]{2,}\b/.test(strippedMath)) return false;
+    return true;
+  };
 
   const seenRatioKeys = new Set();
 
@@ -186,8 +206,10 @@ function extractRatioAndParametricClaims({ text, promptStr, extractBoxedMatches 
 
     for (const subline of cleaned.split('\n')) {
       if (!subline.includes(':') || !subline.includes('=')) continue;
-      // Exclude LaTeX set-builder / function signature / piecewise prose colons (e.g. "Step 1: x = 2", "f: R -> R")
-      if (/\b(?:step|note|example|answer|solution|case|bottom\s+line|result|where|for)\b[^=]*:/i.test(subline)) continue;
+      // Exclude UI component tags, Markdown bold labels, and prose colons
+      if (/\[(?:GEOMETRY|GRAPH|SIM|PLOT|DIAGRAM|TABLE)\s*:/i.test(subline)) continue;
+      if (/\*\*[^*]+:\*\*/.test(subline)) continue;
+      if (/\b(?:step|note|example|answer|solution|case|bottom\s+line|result|where|for|configuration|theorem|given)\b[^=]*:/i.test(subline)) continue;
       if (/->|\\to|\\mapsto|\\in\b/.test(subline)) continue;
 
       const eqSegs = subline.split(/(?<![<>!:])=(?![=>])/).map(s => s.replace(/^[.,;\s]+|[.,;\s]+$/g, '').trim()).filter(Boolean);
@@ -206,9 +228,8 @@ function extractRatioAndParametricClaims({ text, promptStr, extractBoxedMatches 
 
         // Must have at least 2 terms on at least one side to be a genuine ratio equality
         if (leftTerms.length < 2 && rightTerms.length < 2) continue;
-        // Skip prose labels like "opposite 30° : 1"
-        if (leftTerms.some(t => /\b(?:opposite|angle|side|hypotenuse|ratio)\b/i.test(t))) continue;
-        if (rightTerms.some(t => /\b(?:opposite|angle|side|hypotenuse|ratio)\b/i.test(t))) continue;
+        // Every term on both sides must be a clean mathematical term (never Markdown/prose labels like "**Configuration:**")
+        if (!leftTerms.every(isMathRatioTerm) || !rightTerms.every(isMathRatioTerm)) continue;
 
         const key = `${leftTerms.join(':')}==${rightTerms.join(':')}`;
         if (seenRatioKeys.has(key)) continue;

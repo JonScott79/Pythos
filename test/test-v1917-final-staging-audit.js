@@ -95,6 +95,11 @@ const AAA_PROMPT = 'A triangle has angles 30°, 60°, and 90°. Find the exact s
     const incompleteRatio = 'The triangle side ratio is \\[a : b : c = 1 : \\sqrt{3}.\\]';
     const rInc = await verifyResponseClaims(incompleteRatio, AAA_PROMPT);
     assert(rInc.invalidClaims.some(ic => ic.verification?.status === 'INCOMPLETE_RATIO'), `Incomplete ratio 1:sqrt(3) must be rejected with INCOMPLETE_RATIO, got: ${JSON.stringify(rInc.verificationResults)}`);
+
+    // Non-ratio prose colons & visualization tags MUST NEVER be misparsed as ratios
+    const nonRatio = '[GEOMETRY: triangle, a=12, b=16, c=20, right_angle=C]\n- **Configuration:** SAS — sides b = 7 and c = 10';
+    const rNon = await verifyResponseClaims(nonRatio, 'Triangle: A = 40°, b = 7, c = 10.');
+    assert(!rNon.claims.some(c => c.claim_type === 'ratio_proportion'), 'UI tags and Markdown prose labels must never extract as ratio_proportion');
   });
 
   await runTest('A1.4 Parametric scale-factor solutions verify valid (k, k\\sqrt{3}, 2k) and reject wrong/nonlinear scaling', async () => {
