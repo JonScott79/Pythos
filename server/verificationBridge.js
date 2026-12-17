@@ -4512,7 +4512,30 @@ function checkPromptClaimFidelity(claim, userPrompt) {
           .replace(/[()]/g, '');
         const normP = canonDerivExpr(promptExpr);
         const normC = canonDerivExpr(claimExpr);
-        if (normP !== normC) {
+        // Allow genuine term-by-term sum/difference rule intermediate steps (e.g. d/dx(x^3), d/dx(4*x^2), d/dx(-7*x)
+        // while differentiating x^3 + 4*x^2 - 7*x + 2 step by step) — each sub-term is still strictly verified by SymPy.
+        // Unrelated expressions (e.g. d/dx(x^5) or d/dx(sin(x))) are still rejected as FIDELITY_MISMATCH.
+        const splitTopLevelAdditiveTerms = (rawExpr) => {
+          const canon = toCanonicalMath(String(rawExpr)).replace(/\*\*/g, '^').replace(/\bln\b/g, 'log').replace(/\s+/g, '');
+          const terms = [];
+          let depth = 0;
+          let start = 0;
+          for (let i = 0; i < canon.length; i++) {
+            const ch = canon[i];
+            if (ch === '(' || ch === '[' || ch === '{') depth++;
+            else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+            else if (depth === 0 && (ch === '+' || ch === '-') && i > start && canon[i - 1] !== '^' && canon[i - 1] !== '*' && canon[i - 1] !== '/') {
+              terms.push(canon.slice(start, i));
+              start = i;
+            }
+          }
+          if (start < canon.length) terms.push(canon.slice(start));
+          return terms.map(t => t.replace(/^\+/, '').replace(/[()]/g, '')).filter(Boolean);
+        };
+        const additiveTerms = splitTopLevelAdditiveTerms(promptExpr);
+        const normCUnsigned = normC.replace(/^[+-]/, '');
+        const isExactAdditiveSubterm = additiveTerms.length > 1 && additiveTerms.some(t => t === normC || t.replace(/^[+-]/, '') === normCUnsigned);
+        if (normP !== normC && !isExactAdditiveSubterm) {
           return {
             ok: false,
             reason: `Prompt-to-claim fidelity mismatch: Prompt requested derivative of '${promptExpr}', but candidate differentiated '${claimExpr}'`

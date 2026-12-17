@@ -210,8 +210,8 @@ async function runTest(name, fn) {
   // =========================================================================
   // TRACK 3: MONOLITH MODULARIZATION & CONTRACT INTEGRITY
   // =========================================================================
-  await runTest('D3.1 Extracted backend modules (derivativeExtractor, proofAuditBuilder, textProviders) work cleanly standalone', () => {
-    // 1. derivativeExtractor standalone check (including implicit y=y(x) and prefactor guard)
+  await runTest('D3.1 Extracted backend modules (derivativeExtractor, proofAuditBuilder, textProviders) work cleanly standalone', async () => {
+    // 1. derivativeExtractor standalone check + term-by-term sum-rule fidelity check (with negative control)
     const claims = [];
     extractDerivativeClaims({
       text: 'Given $y = x^3$, we find $$\\frac{dy}{dx} = 3*x^2.$$',
@@ -224,6 +224,22 @@ async function runTest(name, fn) {
     });
     assert(claims.some(c => c.claim_type === 'derivative' && c.data?.expression === 'x^3' && c.data?.proposed_derivative === '3*x^2'),
       `Expected extracted derivative claim, got ${JSON.stringify(claims)}`);
+
+    const polyPrompt = 'Differentiate f(x) = x^3 + 4x^2 - 7x + 2 step by step.';
+    const stepByStepGood = [
+      'Differentiate term by term:',
+      '$$\\frac{d}{dx}(x^3) = 3x^2$$',
+      '$$\\frac{d}{dx}(4x^2) = 8x$$',
+      '$$\\frac{d}{dx}(-7x) = -7$$',
+      'Therefore $f\'(x) = 3x^2 + 8x - 7$.'
+    ].join('\n');
+    const polyOk = await verifyResponseClaims(stepByStepGood, polyPrompt);
+    assert.strictEqual(polyOk.invalidClaims.length, 0, `Sum-rule step-by-step derivative must pass: ${JSON.stringify(polyOk.invalidClaims)}`);
+    assert(polyOk.verificationResults.filter(v => v.verified).length >= 3, 'Expected >=3 verified derivative claims');
+
+    const wrongFnResp = '$$\\frac{d}{dx}(x^5) = 5x^4$$';
+    const wrongFn = await verifyResponseClaims(wrongFnResp, polyPrompt);
+    assert(wrongFn.invalidClaims.length >= 1, 'Unrelated function d/dx(x^5) MUST still be rejected as FIDELITY_MISMATCH');
 
     // 2. proofAuditBuilder check
     const cert = buildProofAuditCertificate({
