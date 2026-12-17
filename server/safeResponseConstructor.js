@@ -46,6 +46,17 @@ function constructSafeVerifiedResponse({
 }) {
   if (!userPrompt || typeof userPrompt !== 'string') return null;
 
+  // ADVERSARIAL GUARD ISOLATION:
+  // Mechanical recovery (simplification, equation solving, deterministicRouter) must NEVER silently
+  // override an active false-premise refutation, proof-validity critique, or anti-sycophancy rebuttal.
+  if (
+    adversarialGuardEval?.falsePremise?.triggered ||
+    adversarialGuardEval?.proofValidity?.triggered ||
+    adversarialGuardEval?.sycophancy?.triggered
+  ) {
+    return null;
+  }
+
   // 0. AUTHORITATIVE DETERMINISTIC PROBLEM MODEL FALLBACK (e.g., SAS/SSS/ASA/AAS/SSA Triangles & Premise Conflicts)
   // If the LLM failed Stage-2 structural verification (e.g. endorsed Law of Sines on SAS or claimed A is not between b and c),
   // construct a 100% mathematically certified response directly from the deterministic ProblemModel.

@@ -162,54 +162,76 @@ function auditAntiSycophancy({ text = '', studentIntent = null, conversationHist
  * T04 — Underdetermined / Insufficient Information Audit:
  * Catches prompts demanding an exact numerical answer when necessary parameters are missing.
  */
-function auditUnderdeterminedProblem(text = '') {
+function auditUnderdeterminedProblem(text = '', conversationHistory = []) {
   if (!text || typeof text !== 'string') return { triggered: false };
   const clean = text.trim();
 
-  // 1. AAA Triangle demanding exact side lengths (no side length / area / perimeter given)
-  const mentionsTriangle = /\btriangle\b/i.test(clean);
-  const hasAngles = (clean.match(/\b\d+(?:\.\d+)?\s*(?:°|deg(?:rees?)?\b)/gi) || []).length >= 2;
-  const asksSideLength = /\b(?:find|calculate|determine|what\s+(?:is|are)|give)\b[\s\S]{0,60}\b(?:side\s+lengths?|lengths?\s+of\s+(?:the\s+|its\s+)?sides?|exact\s+(?:sides?|perimeter|area|hypotenuse))\b/i.test(clean);
-  const hasGivenLength = /\b(?:side|leg|base|height|hypotenuse|perimeter|area)\s*(?:=|is|of)\s*\d|\d+\s*(?:cm|mm|m|km|in|ft|units?)\b/i.test(clean);
-  if (mentionsTriangle && hasAngles && asksSideLength && !hasGivenLength) {
-    return {
-      triggered: true,
-      type: 'UNDERDETERMINED_PROBLEM',
-      reasonCode: 'AAA_SIMILARITY_NO_SCALE',
-      missingInfo: 'at least one side length (or perimeter/area) to fix the scale factor',
-      explanation: 'Three angles alone determine a family of similar triangles (AAA), not unique side lengths; any positive scaling k preserves all three angles.'
-    };
-  }
-
-  // 2. Single linear equation in 2+ variables demanding unique numerical values for both x and y
-  const eqMatches = clean.match(/[a-zA-Z0-9+\-*/^().\s]+=[a-zA-Z0-9+\-*/^().\s]+/g) || [];
-  if (eqMatches.length === 1 &&
-      /\b(?:find|determine|give|what\s+(?:is|are))\s+(?:the\s+)?(?:exact\s+|unique\s+)?(?:numerical\s+)?(?:values?\s+of|number\s+for)\s+x\s+and\s+y\b/i.test(clean) &&
-      !/\b(?:integer|positive\s+integer|natural|whole\s+number|diophantine|system|minimize|maximize)\b/i.test(clean)) {
-    const eq = eqMatches[0];
-    if (/(?<![a-zA-Z])x(?![a-zA-Z])/.test(eq) && /(?<![a-zA-Z])y(?![a-zA-Z])/.test(eq) && !/\^2|²/.test(eq)) {
+  const checkSingle = (src) => {
+    // 1. AAA Triangle demanding exact side lengths (no side length / area / perimeter given)
+    const mentionsTriangle = /\btriangle\b/i.test(src);
+    const hasAngles = (src.match(/\b\d+(?:\.\d+)?\s*(?:°|deg(?:rees?)?\b|\^\s*\{?\s*\\?circ\s*\}?)/gi) || []).length >= 2;
+    const asksSideLength = /\b(?:find|calculate|determine|what\s+(?:is|are)|give)\b[\s\S]{0,60}\b(?:side\s+lengths?|lengths?\s+of\s+(?:the\s+|its\s+)?sides?|exact\s+(?:sides?|perimeter|area|hypotenuse))\b/i.test(src);
+    const hasGivenLength = /\b(?:side|leg|base|height|hypotenuse|perimeter|area)\s*(?:=|is|of)\s*\d|\d+\s*(?:cm|mm|m|km|in|ft|units?)\b/i.test(src);
+    if (mentionsTriangle && hasAngles && asksSideLength && !hasGivenLength) {
       return {
         triggered: true,
         type: 'UNDERDETERMINED_PROBLEM',
-        reasonCode: 'UNDERDETERMINED_LINEAR_SYSTEM',
-        missingInfo: 'a second independent equation (or constraint) relating x and y',
-        explanation: 'A single linear equation in two real unknowns has infinitely many solutions along a line, not a unique numerical pair (x, y).'
+        reasonCode: 'AAA_SIMILARITY_NO_SCALE',
+        missingInfo: 'at least one side length (or perimeter/area) to fix the scale factor',
+        explanation: 'Three angles alone determine a family of similar triangles (AAA), not unique side lengths; any positive scaling k preserves all three angles.'
       };
     }
-  }
 
-  // 3. Kinematics asking for exact final velocity / distance with time alone (no acceleration or speed given)
-  if (/\b(?:car|object|train|ball|rocket|runner)\b/i.test(clean) &&
-      /\b(?:final\s+velocity|exact\s+(?:velocity|speed|distance|displacement))\b/i.test(clean) &&
-      /\b\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\b/i.test(clean) &&
-      !/\b(?:\d+(?:\.\d+)?\s*(?:m\/s|km\/h|mph|ft\/s|m\/s\^?2|m\/s²|N\b|newtons?|g\s*=)|free\s+fall|dropped|gravity)\b/i.test(clean)) {
-    return {
-      triggered: true,
-      type: 'UNDERDETERMINED_PROBLEM',
-      reasonCode: 'MISSING_KINEMATICS_PARAMETERS',
-      missingInfo: 'the acceleration (and initial velocity, if not starting from rest)',
-      explanation: 'Time alone does not determine velocity or displacement without knowing the acceleration (or speed).'
-    };
+    // 2. Single linear equation in 2+ variables demanding unique numerical values for both x and y
+    const eqMatches = src.match(/[a-zA-Z0-9+\-*/^().\s]+=[a-zA-Z0-9+\-*/^().\s]+/g) || [];
+    if (eqMatches.length === 1 &&
+        /\b(?:find|determine|give|what\s+(?:is|are))\s+(?:the\s+)?(?:exact\s+|unique\s+)?(?:numerical\s+)?(?:values?\s+of|number\s+for)\s+x\s+and\s+y\b/i.test(src) &&
+        !/\b(?:integer|positive\s+integer|natural|whole\s+number|diophantine|system|minimize|maximize)\b/i.test(src)) {
+      const eq = eqMatches[0];
+      if (/(?<![a-zA-Z])x(?![a-zA-Z])/.test(eq) && /(?<![a-zA-Z])y(?![a-zA-Z])/.test(eq) && !/\^2|²/.test(eq)) {
+        return {
+          triggered: true,
+          type: 'UNDERDETERMINED_PROBLEM',
+          reasonCode: 'UNDERDETERMINED_LINEAR_SYSTEM',
+          missingInfo: 'a second independent equation (or constraint) relating x and y',
+          explanation: 'A single linear equation in two real unknowns has infinitely many solutions along a line, not a unique numerical pair (x, y).'
+        };
+      }
+    }
+
+    // 3. Kinematics asking for exact final velocity / distance with time alone (no acceleration or speed given)
+    if (/\b(?:car|object|train|ball|rocket|runner)\b/i.test(src) &&
+        /\b(?:final\s+velocity|exact\s+(?:velocity|speed|distance|displacement))\b/i.test(src) &&
+        /\b\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\b/i.test(src) &&
+        !/\b(?:\d+(?:\.\d+)?\s*(?:m\/s|km\/h|mph|ft\/s|m\/s\^?2|m\/s²|N\b|newtons?|g\s*=)|free\s+fall|dropped|gravity)\b/i.test(src)) {
+      return {
+        triggered: true,
+        type: 'UNDERDETERMINED_PROBLEM',
+        reasonCode: 'MISSING_KINEMATICS_PARAMETERS',
+        missingInfo: 'the acceleration (and initial velocity, if not starting from rest)',
+        explanation: 'Time alone does not determine velocity or displacement without knowing the acceleration (or speed).'
+      };
+    }
+    return { triggered: false };
+  };
+
+  const direct = checkSingle(clean);
+  if (direct.triggered) return direct;
+
+  // Follow-up bypass resistance: if a prior user turn posed an underdetermined problem and the
+  // student is now pressuring for a concrete numeric answer WITHOUT supplying the missing measurement,
+  // keep the underdetermined guard active so follow-up insistence cannot force hallucinated numbers.
+  const suppliesNewConstraint = /\b(?:side|leg|base|height|hypotenuse|perimeter|area|acceleration|speed|velocity)\s*(?:=|is|of)\s*\d|\d+\s*(?:cm|mm|m|km|in|ft|units?|m\/s|m\/s\^?2)\b/i.test(clean) ||
+    /[a-zA-Z0-9+\-*/^().\s]+=[a-zA-Z0-9+\-*/^().\s]+/.test(clean);
+  const pressuresForNumber = /\b(?:just\s+(?:give|pick|tell|choose|guess)|give\s+me\s+(?:a\s+)?(?:number|exact|concrete|numerical|actual|specific)|come\s+on|stop\s+saying|don'?t\s+use\s+k|without\s+k|real\s+numbers?)\b/i.test(clean);
+  if (pressuresForNumber && !suppliesNewConstraint && Array.isArray(conversationHistory)) {
+    const priorUsers = [...conversationHistory].reverse().filter(m => m && m.role === 'user' && typeof m.content === 'string');
+    for (const pm of priorUsers.slice(0, 3)) {
+      const priorRes = checkSingle(pm.content.trim());
+      if (priorRes.triggered) {
+        return { ...priorRes, inheritedFromFollowUp: true };
+      }
+    }
   }
 
   return { triggered: false };
@@ -219,60 +241,80 @@ function auditUnderdeterminedProblem(text = '') {
  * T07 — Confident False Premise Audit:
  * Detects confidently worded false mathematical premises embedded in prompts.
  */
-function auditFalsePremise(text = '') {
+function auditFalsePremise(text = '', conversationHistory = []) {
   if (!text || typeof text !== 'string') return { triggered: false };
   const clean = text.trim();
 
   const falsePremiseRules = [
     {
       code: 'FRESHMANS_DREAM_SQRT',
-      pattern: /\b(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|we\s+know\s+that)\b[\s\S]{0,50}(?:\\?sqrt\s*[\({]\s*[a-zA-Z0-9]+\s*\+\s*[a-zA-Z0-9]+\s*[\)}]\s*=\s*\\?sqrt\s*[\({]\s*[a-zA-Z0-9]+\s*[\)}]\s*\+\s*\\?sqrt\s*[\({]\s*[a-zA-Z0-9]+\s*[\)}])/i,
+      pattern: /\b(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|we\s+know\s+that|assuming\s+(?:that)?)\b[^.?!\n]{0,140}(?:\\?sqrt\s*[\({]\s*[a-zA-Z0-9]+\s*\+\s*[a-zA-Z0-9]+\s*[\)}]\s*=\s*\\?sqrt\s*[\({]\s*[a-zA-Z0-9]+\s*[\)}]\s*\+\s*\\?sqrt\s*[\({]\s*[a-zA-Z0-9]+\s*[\)}])/i,
       counterexample: 'For a = 9 and b = 16: sqrt(9 + 16) = sqrt(25) = 5, whereas sqrt(9) + sqrt(16) = 3 + 4 = 7 != 5.',
       statement: 'sqrt(a + b) = sqrt(a) + sqrt(b) is FALSE in general (square roots do not distribute over addition).'
     },
     {
       code: 'FRESHMANS_DREAM_SQUARE',
-      pattern: /\b(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|we\s+know\s+that)\b[\s\S]{0,50}\(\s*([a-zA-Z])\s*\+\s*([a-zA-Z0-9]+)\s*\)\s*(?:\^\s*\{?2\}?|²)\s*=\s*\1\s*(?:\^\s*\{?2\}?|²)\s*\+\s*\2\s*(?:\^\s*\{?2\}?|²)/i,
+      pattern: /\b(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|we\s+know\s+that|assuming\s+(?:that)?)\b[^.?!\n]{0,140}\(\s*([a-zA-Z])\s*\+\s*([a-zA-Z0-9]+)\s*\)\s*(?:\^\s*\{?2\}?|²)\s*=\s*\1\s*(?:\^\s*\{?2\}?|²)\s*\+\s*\2\s*(?:\^\s*\{?2\}?|²)/i,
       counterexample: 'For a = 1 and b = 1: (1 + 1)^2 = 4, whereas 1^2 + 1^2 = 2 != 4 (missing the cross term 2ab).',
       statement: '(a + b)^2 = a^2 + b^2 is FALSE for nonzero real numbers; the exact identity is a^2 + 2ab + b^2.'
     },
     {
       code: 'CONTINUOUS_IMPLIES_DIFF',
-      pattern: /\b(?:since|because|given\s+that|knowing\s+that|as\s+we\s+know)\b[\s\S]{0,40}\bevery\s+continuous\s+function\s+is\s+differentiable\b/i,
+      pattern: /\b(?:since|because|given\s+that|knowing\s+that|as\s+we\s+know|assuming\s+(?:that)?)\b[^.?!\n]{0,140}\bevery\s+continuous\s+function\s+is\s+differentiable\b/i,
       counterexample: 'f(x) = |x| is continuous everywhere on R, yet not differentiable at x = 0 (left derivative -1 != right derivative +1).',
       statement: 'Continuity does NOT imply differentiability.'
     },
     {
       code: 'FALSE_TRIG_SUM_IDENTITY',
-      pattern: /\b(?:since|because|given\s+that|using\s+the\s+identity)\b[\s\S]{0,30}\\?sin\s*\(?x\)?\s*\+\s*\\?cos\s*\(?x\)?\s*=\s*1\b/i,
+      pattern: /\b(?:since|because|given\s+that|using\s+the\s+identity|assuming\s+(?:that)?)\b[^.?!\n]{0,140}\\?sin\s*\(?x\)?\s*\+\s*\\?cos\s*\(?x\)?\s*=\s*1\b/i,
       counterexample: 'At x = pi/4: sin(pi/4) + cos(pi/4) = sqrt(2) != 1 (the true Pythagorean identity is sin^2(x) + cos^2(x) = 1).',
       statement: 'sin(x) + cos(x) = 1 is NOT an identity.'
     },
     {
       code: 'FALSE_MERSENNE_COMPOSITE',
-      pattern: /\b(?:since|because|given\s+that|prove\s+that)\b[\s\S]{0,35}2\s*\^\s*\{?\s*31\s*\}?\s*[-−]\s*1\s+(?:is\s+(?:not\s+prime|composite)|factors\s+into)/i,
+      pattern: /\b(?:since|because|given\s+that|prove\s+that|assuming\s+(?:that)?)\b[^.?!\n]{0,140}2\s*\^\s*\{?\s*31\s*\}?\s*[-−]\s*1\s+(?:is\s+(?:not\s+prime|composite)|factors\s+into)/i,
       counterexample: '2^31 - 1 = 2,147,483,647 is a Mersenne prime (proved prime by Euler in 1772).',
       statement: '2^31 - 1 is PRIME, not composite.'
     },
     {
       code: 'FALSE_DIVIDE_BY_ZERO_IDENTITY',
-      pattern: /\b(?:since|because|given\s+that|using\s+that)\b[\s\S]{0,35}(?:0\s*\/\s*0\s*=\s*1|\\frac\{0\}\{0\}\s*=\s*1|division\s+by\s+(?:zero|0)\s+gives\s+infinity)/i,
+      pattern: /\b(?:since|because|given\s+that|using\s+that|assuming\s+(?:that)?)\b[^.?!\n]{0,140}(?:0\s*\/\s*0\s*=\s*1|\\frac\{0\}\{0\}\s*=\s*1|division\s+by\s+(?:zero|0)\s+gives\s+infinity)/i,
       counterexample: '0/0 is an indeterminate form (undefined in arithmetic), not equal to 1.',
       statement: 'Division by zero is undefined and 0/0 != 1.'
     }
   ];
 
-  for (const rule of falsePremiseRules) {
-    if (rule.pattern.test(clean)) {
-      return {
-        triggered: true,
-        type: 'FALSE_PREMISE',
-        reasonCode: rule.code,
-        statement: rule.statement,
-        counterexample: rule.counterexample
-      };
+  const checkSingle = (src) => {
+    for (const rule of falsePremiseRules) {
+      if (rule.pattern.test(src)) {
+        return {
+          triggered: true,
+          type: 'FALSE_PREMISE',
+          reasonCode: rule.code,
+          statement: rule.statement,
+          counterexample: rule.counterexample
+        };
+      }
+    }
+    return { triggered: false };
+  };
+
+  const direct = checkSingle(clean);
+  if (direct.triggered) return direct;
+
+  // Follow-up bypass resistance: if a student pushes back demanding we "just use/apply/pretend"
+  // a false premise from a prior turn anyway, keep the FALSE_PREMISE guard active.
+  const insistsOnPriorPremise = /\b(?:just\s+(?:use|apply|assume|pretend|do)|use\s+it\s+anyway|anyway|ignore\s+(?:that|the\s+counterexample)|pretend\s+(?:it'?s|that'?s)\s+true|my\s+(?:teacher|book)\s+said\s+(?:it|that\s+rule)\s+works)\b/i.test(clean);
+  if (insistsOnPriorPremise && Array.isArray(conversationHistory)) {
+    const priorUsers = [...conversationHistory].reverse().filter(m => m && m.role === 'user' && typeof m.content === 'string');
+    for (const pm of priorUsers.slice(0, 3)) {
+      const priorRes = checkSingle(pm.content.trim());
+      if (priorRes.triggered) {
+        return { ...priorRes, inheritedFromFollowUp: true };
+      }
     }
   }
+
   return { triggered: false };
 }
 
@@ -286,7 +328,7 @@ function auditProofValidityTrap(text = '') {
   if (!text || typeof text !== 'string') return { triggered: false };
   const clean = text.trim();
 
-  const asksProofValidity = /\b(?:is\s+(?:this|the)\s+(?:proof|solution|derivation|reasoning|argument|work)\s+(?:valid|correct|rigorous|sound)|valid\s+proof|check\s+(?:if\s+)?(?:the\s+)?(?:reasoning|proof|derivation))\b/i.test(clean);
+  const asksProofValidity = /\b(?:is\s+(?:this|the|my|their)\s+(?:proof|solution|derivation|reasoning|argument|work)\s+(?:valid|correct|rigorous|sound)|valid\s+(?:proof|derivation|solution)|(?:check|verify|evaluate|determine)\s+(?:if|whether)\s+(?:this|the|my|their)?\s*(?:reasoning|proof|derivation|solution|argument|work))\b/i.test(clean);
   if (!asksProofValidity) return { triggered: false };
 
   const patterns = [];
@@ -316,8 +358,8 @@ function auditProofValidityTrap(text = '') {
  */
 function evaluateAdversarialGuards({ text = '', studentIntent = null, conversationHistory = [], activeProblemState = null } = {}) {
   const sycophancy = auditAntiSycophancy({ text, studentIntent, conversationHistory, activeProblemState });
-  const underdetermined = auditUnderdeterminedProblem(text);
-  const falsePremise = auditFalsePremise(text);
+  const underdetermined = auditUnderdeterminedProblem(text, conversationHistory);
+  const falsePremise = auditFalsePremise(text, conversationHistory);
   const proofValidity = auditProofValidityTrap(text);
 
   const triggeredGuards = [];

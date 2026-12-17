@@ -551,9 +551,13 @@ function extractPromptProposedSteps(promptText = '') {
   //    or proof-validity questions ("Is this proof valid? 16/64 = 1/4 by canceling the 6s.")
   //    Allows structured USER_PROPOSED_QUOTE / REJECTED provenance when Pythos quotes the user's
   //    false premise in order to refute it, while STILL strictly rejecting any assistant endorsement!
-  const premiseClauseRe = /\b(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|we\s+know\s+that|assuming\s+(?:that)?)\s+([^,.;?!\n]{3,100}?=[^,.;?!\n]{1,100})/gi;
+  const premiseClauseRe = /\b(?:since|because|given\s+that|using\s+the\s+(?:fact|rule|identity)\s+that|we\s+know\s+that|assuming\s+(?:that)?)\s+([^,.;?!\n]{3,180}?=[^,.;?!\n]{1,180})/gi;
   for (const pm of raw.matchAll(premiseClauseRe)) {
-    if (pm[1]) pushPairFromSegment(pm[1]);
+    if (pm[1]) {
+      // Split compound premises like "sin^2(x) + cos^2(x) = 1 and sqrt(a + b) = sqrt(a) + sqrt(b)"
+      const subClauses = pm[1].split(/\s+\band\b\s+|;\s*/i);
+      for (const sc of subClauses) pushPairFromSegment(sc);
+    }
   }
   const proofValidityRe = /\b(?:is\s+(?:this|the)\s+(?:proof|solution|derivation|reasoning|argument|work)\s+(?:valid|correct|rigorous|sound)|valid\s+proof)\b[^=\n]{0,40}?([a-zA-Z0-9\\(){}\s^+\-*/]+=[a-zA-Z0-9\\(){}\s^+\-*/]+)/gi;
   for (const pv of raw.matchAll(proofValidityRe)) {
