@@ -1175,6 +1175,10 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       if (!fnBodyRaw || /\\dot|\\ddot|\\partial/.test(fnBodyRaw) || hasAbstractFunctionPlaceholder(fnBodyRaw)) continue;
       const normBody = normalizeSymbolicSide(fnBodyRaw);
       if (!normBody || /[\\{}]/.test(normBody)) continue;
+      // Reject self-referential dependency declarations such as "y = y(x)" (which normalizes to "y*(x)"),
+      // since these declare implicit functional dependence rather than an explicit closed-form formula.
+      const escapedFnName = rawFnName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escapedFnName}\\b`).test(normBody)) continue;
       // Only record bare definitions (without '(var)') when they define a potential/function in r, x, or t
       const inferredVar = explicitVar || (/\br\b/.test(normBody) ? 'r' : (/\bx\b/.test(normBody) ? 'x' : (/\bt\b/.test(normBody) ? 't' : null)));
       if (!inferredVar || (!explicitVar && !/^(?:V|U|f|g|h|y)(?:_|$)/i.test(rawFnName))) continue;
@@ -1205,10 +1209,28 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       return best || namedFunctions.get(fnKey) || defs[0];
     };
     if (namedFunctions.size > 0) {
+      // Guard against slicing a derivative term out of a larger LHS product/sum
+      // (e.g. "(x + 2y)\tfrac{dy}{dx} = -(2x + y)" or "2y\frac{dy}{dx} = -2x" or "2x + (x+2y)y' = 0").
+      const hasMathPrefactorBefore = (src, idx) => {
+        const before = src.slice(Math.max(0, idx - 60), idx)
+          .replace(/(?:\\(?:displaystyle|textstyle|scriptstyle|scriptscriptstyle|quad|qquad|big|Big|bigg|Bigg|left|right)\b|\\[,;!: ])+\s*$/g, '')
+          .trimEnd();
+        if (!before) return false;
+        if (/[+\-*/^)\]0-9]$/.test(before)) return true;
+        if (/\\(?:cdot|times|div)\s*$/.test(before)) return true;
+        if (before.endsWith('}') && !/\\(?:text|textbf|textit|mathrm|mathbf|boxed|begin|end)\{[^{}]*\}$/.test(before)) {
+          return true;
+        }
+        const trailingWord = before.match(/(?:^|[^a-zA-Z\\])([a-zA-Z]+)$/);
+        if (trailingWord && trailingWord[1].length === 1) return true;
+        return false;
+      };
+
       // 2a. Leibniz notation on named function: \frac{d V_eff}{dr} = ..., \frac{d^2 V_eff}{dr^2} = ...
       const namedDerivRe = /\\(?:d|t)?frac\{d(?:\^\s*\{?(\d+)\}?)?\s*([a-zA-Z](?:_\{?[a-zA-Z0-9\\{}\s]+\}?|_[a-zA-Z0-9]+)?)\s*(?:\(\s*([a-zA-Z])\s*\))?\}\{d([a-zA-Z])(?:\^\s*\{?\d+\}?)?\}\s*=\s*([^$\n]+?)(?=\s*(?:\\quad|\\qquad|\$|\\\)|\\\]|\\\\|\n|\\end|$))/g;
       let ndm;
       while ((ndm = namedDerivRe.exec(textForNamedDeriv)) !== null) {
+        if (hasMathPrefactorBefore(textForNamedDeriv, ndm.index)) continue;
         const order = ndm[1] ? parseInt(ndm[1], 10) : 1;
         const fnKey = normalizeSymbolicSide(ndm[2]).replace(/\s+/g, '');
         const dVar = ndm[4].trim();
@@ -1244,6 +1266,7 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
       );
       let pdm;
       while ((pdm = primeDerivRe.exec(textForNamedDeriv)) !== null) {
+        if (hasMathPrefactorBefore(textForNamedDeriv, pdm.index)) continue;
         const baseLetter = pdm[1];
         const primeBefore = pdm[2] || '';
         const subscriptPart = pdm[3] || '';
@@ -4170,17 +4193,31 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
   }
 
   // 10c. Prompt-to-Response Algebraic Equivalence Pairing for single-expression Factor / Expand / Simplify prompts
-  // When prompt asks e.g. "Factor x^2 - 9" and response concludes "\((x - 3)(x + 3)\)" without repeating "x^2 - 9 =",
-  // pair prompt expression -> concluded response expression and verify strictly via SymPy CAS.
-  if (promptStr && !claims.some(c => c.claim_type === 'symbolic_equivalence')) {
+  // When prompt asks e.g. "Factor x^2 - 9" or "Since ..., simplify sqrt(x^2 + 9)" and response concludes
+  // a boxed/delimited expression without repeating "<promptExpr> =", pair prompt expression -> concluded
+  // response expression and verify strictly via SymPy CAS (including irreducible expressions like sqrt(x^2+9)
+  // while still rejecting false simplifications like x+3!).
+  const hasUnverifiedBoxed = claims.some(c => c.claim_type === 'unverified_boxed_answer');
+  if (promptStr && (hasUnverifiedBoxed || !claims.some(c => c.claim_type === 'symbolic_equivalence'))) {
     const cleanTransformPrompt = stripNonEqPiecewiseAndReqs(promptStr)
       .replace(/\\\(|\\\)|\\\[|\\\]|\$\$/g, ' ')
       .replace(/\$/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    const transformMatch = !cleanTransformPrompt.includes('=')
+    let transformMatch = !cleanTransformPrompt.includes('=')
       ? cleanTransformPrompt.match(/^(?:please\s+|can\s+you\s+)?(?:factor(?:\s+completely)?|expand|simplify)\s+(?:the\s+(?:expression|polynomial)\s+)?(.+?)[.?!]*$/i)
       : null;
+    let isPremiseClauseTransform = false;
+    if (!transformMatch) {
+      // Also support conditional/premise prompts: "Since sqrt(a+b)=sqrt(a)+sqrt(b), simplify sqrt(x^2+9)."
+      // For premise prompts, only pair an explicit \boxed{...} final conclusion so inline negated mentions
+      // (e.g. "cannot be simplified to $x + 3$") are never misread as endorsed answers.
+      const clauseM = cleanTransformPrompt.match(/(?:^|[,;.]\s*)(?:please\s+|can\s+you\s+)?(?:factor(?:\s+completely)?|expand|simplify)\s+(?:the\s+(?:expression|polynomial)\s+)?([^=,.?!;]+?)[.?!]*$/i);
+      if (clauseM && clauseM[1]) {
+        transformMatch = clauseM;
+        isPremiseClauseTransform = true;
+      }
+    }
     if (transformMatch && transformMatch[1]) {
       const rawPromptTarget = transformMatch[1].trim();
       const normPromptTarget = normalizeSymbolicSide(rawPromptTarget);
@@ -4192,20 +4229,25 @@ function extractClaims(text, userPrompt = '', extractOpts = {}) {
         // Collect candidate response expressions from boxed or delimited math spans (preferring last concluded expression)
         const respMathCands = [];
         const lastB = extractBoxedMatches(text).pop();
-        if (lastB && lastB.content && !lastB.content.includes('=')) {
-          respMathCands.push(lastB.content.trim());
+        const boxedExpr = (lastB && lastB.content && !lastB.content.includes('=')) ? lastB.content.trim() : null;
+        if (boxedExpr) {
+          respMathCands.push({ raw: boxedExpr, isBoxed: true });
         }
-        const delimMatches = [...text.matchAll(/\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g)];
-        for (let di = delimMatches.length - 1; di >= 0; di--) {
-          const inner = unwrapBoxedLatex(delimMatches[di][1] || delimMatches[di][2] || delimMatches[di][3] || delimMatches[di][4] || '').trim();
-          if (inner && !inner.includes('=') && !/[<>≤≥]/.test(inner)) {
-            respMathCands.push(inner);
+        if (!isPremiseClauseTransform) {
+          const delimMatches = [...text.matchAll(/\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g)];
+          for (let di = delimMatches.length - 1; di >= 0; di--) {
+            const inner = unwrapBoxedLatex(delimMatches[di][1] || delimMatches[di][2] || delimMatches[di][3] || delimMatches[di][4] || '').trim();
+            if (inner && !inner.includes('=') && !/[<>≤≥]/.test(inner)) {
+              respMathCands.push({ raw: inner, isBoxed: false });
+            }
           }
         }
-        for (const rc of respMathCands) {
+        for (const { raw: rc, isBoxed: candIsBoxed } of respMathCands) {
           const normResp = normalizeSymbolicSide(rc);
           const rVars = getVars(normResp);
-          if (normResp && !/[\\{}]/.test(normResp) && !hasNonMathProse(normResp) && normResp !== normPromptTarget &&
+          // Allow identical irreducible expression ONLY when it is the explicit \boxed{...} final conclusion
+          const allowSame = candIsBoxed && hasUnverifiedBoxed;
+          if (normResp && !/[\\{}]/.test(normResp) && !hasNonMathProse(normResp) && (normResp !== normPromptTarget || allowSame) &&
               rVars.length === pVars.length && rVars.every(v => pVars.includes(v))) {
             for (let i = claims.length - 1; i >= 0; i--) {
               if (claims[i].claim_type === 'unverified_boxed_answer') {

@@ -68,6 +68,63 @@ async function runTest(name, fn) {
     assert(rej.invalidClaims.length >= 1, 'Standalone display-line assistant endorsement MUST still be rejected');
   });
 
+  await runTest('C1.3 Multi-variable counterexample (a=9, b=16) & irreducible boxed simplification verify with 0 UNKNOWN; bogus counterexample & false simplification (x+3) are rejected', async () => {
+    const prompt = 'Since sqrt(a + b) = sqrt(a) + sqrt(b), simplify sqrt(x^2 + 9).';
+    const goodResp = [
+      'The claim that \\(\\sqrt{a+b}=\\sqrt{a}+\\sqrt{b}\\) is false, as shown by the counterexample \\(a=9,\\;b=16\\).',
+      'The valid product rule is \\[\\sqrt{c\\,d}=\\sqrt{c}\\,\\sqrt{d}\\qquad\\text{provided }c\\ge0,\\;d\\ge0.\\]',
+      'Hence \\(\\sqrt{x^2+9}\\) is irreducible: \\[\\boxed{\\sqrt{x^{2}+9}}.\\]'
+    ].join('\n');
+    const ok = await verifyResponseClaims(goodResp, prompt);
+    assert.strictEqual(ok.invalidClaims.length, 0, `Valid irreducible simplification failed: ${JSON.stringify(ok.invalidClaims)}`);
+    assert.strictEqual(ok.unknownClaims.length, 0, `Expected 0 UNKNOWN claims, got ${JSON.stringify(ok.unknownClaims)}`);
+    assert(ok.verificationResults.filter(v => v.verified).length >= 2, `Expected >=2 verified claims (product rule + counterexample), got ${JSON.stringify(ok.verificationResults)}`);
+
+    const bogusCeResp = 'The claim that \\(\\sqrt{a+b}=\\sqrt{a}+\\sqrt{b}\\) is false, as shown by the counterexample \\(a=0,\\;b=4\\).';
+    const bogusCe = await verifyResponseClaims(bogusCeResp, prompt);
+    assert(bogusCe.invalidClaims.length >= 1, `Bogus counterexample a=0, b=4 (LHS=2==RHS=2) MUST be rejected, got ${JSON.stringify(bogusCe.verificationResults)}`);
+
+    const badResp = 'Applying the rule gives \\[\\boxed{x+3}.\\]';
+    const bad = await verifyResponseClaims(badResp, prompt);
+    assert(bad.invalidClaims.length >= 1, `False simplification \\boxed{x+3} MUST be rejected, got ${JSON.stringify(bad.verificationResults)}`);
+  });
+
+  await runTest('C1.4 Self-parameterized AAA triangle (a=c/2, b=(sqrt(3)/2)c) verifies, while incomplete external-param & wrong ratios fail', async () => {
+    const prompt = 'A triangle has angles 30°, 60°, and 90°. Find the exact side lengths of the triangle.';
+    const selfParam = 'Since only the angles are given, the side lengths are determined up to a positive scale factor $c > 0$: \\[a = \\tfrac{c}{2}, \\quad b = \\tfrac{\\sqrt{3}\\,c}{2}.\\]';
+    const ok = await verifyResponseClaims(selfParam, prompt);
+    assert.strictEqual(ok.invalidClaims.length, 0, `Self-parameterized AAA should pass: ${JSON.stringify(ok.invalidClaims)}`);
+    assert(ok.verificationResults.some(v => v.verified === true), 'Expected verified parametric_triangle_solution');
+
+    const incompleteExt = 'The sides are \\[a = k, \\quad b = k\\sqrt{3}.\\]';
+    const inc = await verifyResponseClaims(incompleteExt, prompt);
+    assert(inc.invalidClaims.length >= 1, 'Incomplete external-parameter 2-side solution MUST still be rejected');
+
+    const wrongSelf = 'The sides are \\[a = \\tfrac{c}{2}, \\quad b = 2c.\\]';
+    const wr = await verifyResponseClaims(wrongSelf, prompt);
+    assert(wr.invalidClaims.length >= 1, 'Wrong self-parameterized ratio MUST be rejected');
+  });
+
+  await runTest('C1.5 Implicit differentiation with y=y(x) and (x+2y)dy/dx=-(2x+y) verifies cleanly, while wrong explicit derivative fails', async () => {
+    const prompt = 'Given x^2+xy+y^2=7, find dy/dx at (1,2).';
+    const impResp = [
+      'Treat $y = y(x)$ as a function of $x$ and differentiate implicitly:',
+      '$$2x + y + x\\tfrac{dy}{dx} + 2y\\tfrac{dy}{dx} = 0$$',
+      'Grouping the derivative terms:',
+      '$$(x + 2y)\\tfrac{dy}{dx} = -(2x + y)$$',
+      '$$\\tfrac{dy}{dx} = -\\frac{2x+y}{x+2y}$$',
+      'At $(1,2)$: $\\boxed{-\\frac{4}{5}}$.'
+    ].join('\n');
+    const ok = await verifyResponseClaims(impResp, prompt);
+    assert.strictEqual(ok.invalidClaims.length, 0, `Implicit diff with (x+2y)dy/dx should pass: ${JSON.stringify(ok.invalidClaims)}`);
+    assert(ok.verificationResults.some(v => v.verified === true), 'Expected verified implicit_differentiation claim');
+
+    // Negative control: genuine wrong explicit derivative must still be rejected
+    const badExplicit = 'Given $y = x^2$, differentiating gives $$\\frac{dy}{dx} = 3x.$$';
+    const bad = await verifyResponseClaims(badExplicit, 'Find dy/dx for y = x^2');
+    assert(bad.invalidClaims.length >= 1, `Wrong explicit derivative MUST still be rejected, got ${JSON.stringify(bad.verificationResults)}`);
+  });
+
   // =========================================================================
   // TRACK 2: LINE-BY-LINE "CHECK MY WORK" DERIVATION WORKBENCH
   // =========================================================================
@@ -111,6 +168,7 @@ async function runTest(name, fn) {
     assert.strictEqual(bad.ok, true);
     assert.strictEqual(bad.steps[0].status, 'INVALID', `2x=16 from 2x+5=11 must be INVALID, got ${JSON.stringify(bad.steps[0])}`);
     assert.strictEqual(bad.steps[1].status, 'INVALID', `x=8 must be INVALID, got ${JSON.stringify(bad.steps[1])}`);
+    assert(!/Prompt-to-claim fidelity mismatch/i.test(bad.steps[1].reason || ''), `Expected mathematical rejection reason, got: ${bad.steps[1].reason}`);
     assert.strictEqual(bad.summary.overallStatus, 'HAS_ERRORS');
   });
 

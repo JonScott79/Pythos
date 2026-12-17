@@ -2533,6 +2533,7 @@ def verify_counterexample_refutation(claim: dict) -> dict:
     eq_raw = claim.get("equation")
     var_str = str(claim.get("variable") or "x").strip()
     pt_raw = claim.get("point")
+    points_raw = claim.get("points")
     is_domain_ce = bool(claim.get("is_domain_counterexample", False))
 
     if (not lhs_raw or not rhs_raw) and eq_raw and "=" in str(eq_raw):
@@ -2540,64 +2541,74 @@ def verify_counterexample_refutation(claim: dict) -> dict:
         lhs_raw = lhs_raw or parts[0].strip()
         rhs_raw = rhs_raw or parts[1].strip()
 
-    if not lhs_raw or not rhs_raw or pt_raw is None or str(pt_raw).strip() == "":
+    has_points_dict = isinstance(points_raw, dict) and len(points_raw) > 0
+    if not lhs_raw or not rhs_raw or (not has_points_dict and (pt_raw is None or str(pt_raw).strip() == "")):
         return {"verified": False, "status": "UNKNOWN", "reason": "Missing lhs, rhs, or counterexample point"}
 
     try:
-        var = sp.Symbol(var_str, real=True)
         local_syms = {
-            var_str: var, "pi": sp.pi, "e": sp.E, "E": sp.E, "oo": sp.oo,
+            "pi": sp.pi, "e": sp.E, "E": sp.E, "oo": sp.oo,
             "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "sec": sp.sec, "csc": sp.csc, "cot": sp.cot,
             "asin": sp.asin, "acos": sp.acos, "atan": sp.atan,
             "sqrt": sp.sqrt, "log": sp.log, "ln": sp.log, "exp": sp.exp, "Abs": sp.Abs
         }
+        bindings_raw = points_raw if has_points_dict else {var_str: pt_raw}
+        subs_map = {}
+        binding_labels = []
+        for k, v in bindings_raw.items():
+            k_str = str(k).strip()
+            sym = sp.Symbol(k_str, real=True)
+            local_syms[k_str] = sym
+            v_norm = _normalize_math_expr(str(v), use_real_domain=True)
+            v_expr = safe_sympify(v_norm, locals=local_syms)
+            v_num = complex(sp.N(v_expr, 25))
+            if not (math.isfinite(v_num.real) and math.isfinite(v_num.imag)) or abs(v_num.imag) > 1e-9:
+                return {
+                    "verified": False,
+                    "status": "INVALID_COUNTEREXAMPLE_DOMAIN",
+                    "error_type": "INVALID_COUNTEREXAMPLE_DOMAIN",
+                    "details": f"Counterexample point {k_str} = {v} is not a finite real number."
+                }
+            subs_map[sym] = v_expr
+            binding_labels.append(f"{k_str} = {v}")
+
+        pt_label = ", ".join(binding_labels)
+        pt_display = pt_label if len(binding_labels) > 1 else str(next(iter(subs_map.values())))
 
         lhs_norm = _normalize_math_expr(str(lhs_raw), use_real_domain=True)
         rhs_norm = _normalize_math_expr(str(rhs_raw), use_real_domain=True)
-        pt_norm = _normalize_math_expr(str(pt_raw), use_real_domain=True)
 
         lhs_expr = safe_sympify(lhs_norm, locals=local_syms)
         rhs_expr = safe_sympify(rhs_norm, locals=local_syms)
-        pt_expr = safe_sympify(pt_norm, locals=local_syms)
-
-        # Ensure point is a concrete real value
-        pt_num = complex(sp.N(pt_expr, 25))
-        if not (math.isfinite(pt_num.real) and math.isfinite(pt_num.imag)) or abs(pt_num.imag) > 1e-9:
-            return {
-                "verified": False,
-                "status": "INVALID_COUNTEREXAMPLE_DOMAIN",
-                "error_type": "INVALID_COUNTEREXAMPLE_DOMAIN",
-                "details": f"Counterexample point {var_str} = {pt_raw} is not a finite real number."
-            }
 
         # Check raw domain poles (denominators, trig poles, log/sqrt domain violations)
         def _eval_and_check_domain(expr):
             for sub in sp.preorder_traversal(expr):
                 if isinstance(sub, sp.Pow) and sub.exp.is_Number and sub.exp < 0:
-                    b_val = sub.base.subs(var, pt_expr)
+                    b_val = sub.base.subs(subs_map)
                     if b_val in (sp.zoo, sp.nan, sp.oo, -sp.oo) or abs(complex(sp.N(b_val, 25))) < 1e-12:
                         return None, "division by zero"
                 elif isinstance(sub, sp.tan):
-                    c_val = sp.cos(sub.args[0]).subs(var, pt_expr)
+                    c_val = sp.cos(sub.args[0]).subs(subs_map)
                     if abs(complex(sp.N(c_val, 25))) < 1e-12:
                         return None, "tan pole (cos = 0)"
                 elif isinstance(sub, sp.sec):
-                    c_val = sp.cos(sub.args[0]).subs(var, pt_expr)
+                    c_val = sp.cos(sub.args[0]).subs(subs_map)
                     if abs(complex(sp.N(c_val, 25))) < 1e-12:
                         return None, "sec pole (cos = 0)"
                 elif isinstance(sub, (sp.cot, sp.csc)):
-                    s_val = sp.sin(sub.args[0]).subs(var, pt_expr)
+                    s_val = sp.sin(sub.args[0]).subs(subs_map)
                     if abs(complex(sp.N(s_val, 25))) < 1e-12:
                         return None, "cot/csc pole (sin = 0)"
                 elif isinstance(sub, sp.log):
-                    a_val = complex(sp.N(sub.args[0].subs(var, pt_expr), 25))
+                    a_val = complex(sp.N(sub.args[0].subs(subs_map), 25))
                     if abs(a_val.imag) > 1e-9 or a_val.real <= 1e-12:
                         return None, "logarithm argument <= 0"
                 elif isinstance(sub, sp.Pow) and sub.exp == sp.Rational(1, 2):
-                    r_val = complex(sp.N(sub.base.subs(var, pt_expr), 25))
+                    r_val = complex(sp.N(sub.base.subs(subs_map), 25))
                     if abs(r_val.imag) > 1e-9 or r_val.real < -1e-12:
                         return None, "negative radicand under real square root"
-            val = expr.subs(var, pt_expr)
+            val = expr.subs(subs_map)
             if val in (sp.zoo, sp.nan, sp.oo, -sp.oo) or val.has(sp.zoo, sp.nan, sp.oo):
                 return None, "undefined expression value"
             c_val = complex(sp.N(val, 25))
@@ -2613,15 +2624,15 @@ def verify_counterexample_refutation(claim: dict) -> dict:
                 return {
                     "verified": True,
                     "status": "VERIFIED",
-                    "point": str(pt_expr),
-                    "details": f"Domain counterexample verified at {var_str} = {pt_raw} ({lhs_err or rhs_err})."
+                    "point": pt_display,
+                    "details": f"Domain counterexample verified at {pt_label} ({lhs_err or rhs_err})."
                 }
             return {
                 "verified": False,
                 "status": "INVALID_COUNTEREXAMPLE_DOMAIN",
                 "error_type": "INVALID_COUNTEREXAMPLE_DOMAIN",
-                "point": str(pt_expr),
-                "details": f"Counterexample {var_str} = {pt_raw} lies outside the natural real domain ({lhs_err or rhs_err}) and cannot refute an identity on its domain."
+                "point": pt_display,
+                "details": f"Counterexample {pt_label} lies outside the natural real domain ({lhs_err or rhs_err}) and cannot refute an identity on its domain."
             }
 
         diff_expr = sp.simplify(lhs_val - rhs_val)
@@ -2631,19 +2642,19 @@ def verify_counterexample_refutation(claim: dict) -> dict:
                 "verified": False,
                 "status": "INVALID_COUNTEREXAMPLE",
                 "error_type": "INVALID_COUNTEREXAMPLE",
-                "point": str(pt_expr),
+                "point": pt_display,
                 "lhs_at_point": str(sp.simplify(lhs_val)),
                 "rhs_at_point": str(sp.simplify(rhs_val)),
-                "details": f"Point {var_str} = {pt_raw} is NOT a valid counterexample because LHS = {sp.simplify(lhs_val)} equals RHS = {sp.simplify(rhs_val)}."
+                "details": f"Point {pt_label} is NOT a valid counterexample because LHS = {sp.simplify(lhs_val)} equals RHS = {sp.simplify(rhs_val)}."
             }
 
         return {
             "verified": True,
             "status": "VERIFIED",
-            "point": str(pt_expr),
+            "point": pt_display,
             "lhs_at_point": str(sp.simplify(lhs_val)),
             "rhs_at_point": str(sp.simplify(rhs_val)),
-            "details": f"Counterexample verified at {var_str} = {pt_raw}: LHS = {sp.simplify(lhs_val)} != RHS = {sp.simplify(rhs_val)}."
+            "details": f"Counterexample verified at {pt_label}: LHS = {sp.simplify(lhs_val)} != RHS = {sp.simplify(rhs_val)}."
         }
     except Exception as e:
         return {"verified": False, "status": "UNKNOWN", "reason": str(e)}

@@ -45,14 +45,11 @@ function normalizeRatioTokenToMathjs(rawToken, defaultDegrees = false) {
     .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*([0-9])/g, '\\frac{$1}{$2}')
     .replace(/\\sqrt\s*([0-9])(?![0-9])/g, 'sqrt($1)');
 
-  // Expand braced \frac{...}{...} and \sqrt{...}
+  // Expand braced \sqrt{...} and \frac{...}{...} iteratively (innermost first so \tfrac{\sqrt{3}c}{2} works!)
   let guard = 0;
-  while (/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/.test(s) && guard++ < 12) {
-    s = s.replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '(($1)/($2))');
-  }
-  guard = 0;
-  while (/\\sqrt\s*\{([^{}]+)\}/.test(s) && guard++ < 12) {
+  while ((/\\sqrt\s*\{([^{}]+)\}/.test(s) || /\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/.test(s)) && guard++ < 16) {
     s = s.replace(/\\sqrt\s*\{([^{}]+)\}/g, 'sqrt($1)');
+    s = s.replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '(($1)/($2))');
   }
   s = s.replace(/√\s*\(([^)]+)\)/g, 'sqrt($1)').replace(/√\s*([0-9]+(?:\.[0-9]+)?)/g, 'sqrt($1)');
 
@@ -338,6 +335,13 @@ function extractRatioAndParametricClaims({ text, promptStr, extractBoxedMatches 
 
       if (freeSyms.size === 1) {
         const paramName = [...freeSyms][0];
+        // If two sides are expressed directly in terms of the third side (e.g. a = c/2, b = (sqrt(3)/2)*c),
+        // the third side itself IS the scale parameter (c = c), completing the 3-side parametric family.
+        // Genuinely incomplete 2-side solutions using an external parameter (e.g. a = k, b = sqrt(3)*k without c)
+        // remain 2-sided and are still rejected as INCOMPLETE_PARAMETRIC_SOLUTION.
+        if (sidesFound.length === 2 && ['a', 'b', 'c'].includes(paramName) && !normExprs[paramName]) {
+          normExprs[paramName] = paramName;
+        }
         out.push({
           domain: 'geometry',
           claim_type: 'parametric_triangle_solution',

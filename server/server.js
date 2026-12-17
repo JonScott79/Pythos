@@ -2608,6 +2608,33 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
         if (gatePassed && delivery && delivery.delivered) {
           console.log(`[DETERMINISTIC GATE] Verified candidate delivered: '${candidateAnswer}' (${delivery.reason})`);
           const fastPathBuild = getRuntimeBuildMetadata();
+          const fastPathVerifiedCount = (verificationResults || []).filter(v => v && v.verified === true).length;
+          const fastPathTotalCount = (verificationResults || []).length;
+          const fastPathProofAudit = {
+            version: '1.0',
+            requestId,
+            state: 'VERIFIED',
+            verifiedCount: fastPathVerifiedCount,
+            unknownCount: 0,
+            rejectedCount: 0,
+            totalCount: fastPathTotalCount,
+            engines: [...new Set([
+              'deterministic',
+              ...(verificationAudit || []).map(a => a.engine).filter(Boolean)
+            ])],
+            casScratchpadTools: deterministicIntent?.type ? [deterministicIntent.type.toLowerCase()] : [],
+            adversarialGuards: [],
+            domainRestrictions: [],
+            steps: (verificationAudit || []).map((a, idx) => ({
+              step: idx + 1,
+              claimType: a.claimType || 'claim',
+              engine: a.engine || 'deterministic',
+              status: a.verified ? 'VERIFIED' : (a.status || 'UNKNOWN'),
+              expression: (a.rawMatch || '').slice(0, 140),
+              details: (a.details || '').slice(0, 220)
+            })),
+            verifiedAt: new Date().toISOString()
+          };
           if (isStreaming) {
             res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
             res.setHeader('Transfer-Encoding', 'chunked');
@@ -2622,13 +2649,14 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
               verificationState: 'VERIFIED',
               verificationSummary: {
                 state: 'VERIFIED',
-                verifiedCount: (verificationResults || []).filter(v => v && v.verified === true).length,
+                verifiedCount: fastPathVerifiedCount,
                 unknownCount: 0,
                 rejectedCount: 0,
-                totalCount: (verificationResults || []).length,
+                totalCount: fastPathTotalCount,
                 primaryClaimVerified: true,
                 disclosure: null
               },
+              proofAudit: fastPathProofAudit,
               claims,
               verification: verificationResults,
               verificationAudit,
@@ -2641,8 +2669,6 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
             return res.end();
           }
 
-          const fastPathVerifiedCount = (verificationResults || []).filter(v => v && v.verified === true).length;
-          const fastPathTotalCount = (verificationResults || []).length;
           return res.status(200).json({
             requestId,
             latencyMs: Date.now() - startTime,
@@ -2663,6 +2689,7 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
               primaryClaimVerified: true,
               disclosure: null
             },
+            proofAudit: fastPathProofAudit,
             claims,
             verification: verificationResults,
             verificationAudit,

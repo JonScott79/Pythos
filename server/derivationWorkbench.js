@@ -225,9 +225,9 @@ async function auditDerivationSteps({ problem = '', steps = [], variable = '' } 
             proposed_solutions: proposedRoots,
             originalDomainRestrictions: origRestrictions,
             forceSympy: true,
-            userPrompt: `Solve ${cleanProblemRaw}`
+            userPrompt: `Solve ${normalizedProblem}`
           }
-        }, `Solve ${cleanProblemRaw}`);
+        }, `Solve ${normalizedProblem}`);
 
         if (solRes?.verified === true) {
           auditedSteps.push({
@@ -260,12 +260,16 @@ async function auditDerivationSteps({ problem = '', steps = [], variable = '' } 
             domainRestrictions: origRestrictions
           });
         } else {
+          const rawReason = solRes?.details || '';
+          const friendlyReason = /Prompt-to-claim fidelity mismatch/i.test(rawReason) || !rawReason
+            ? `${rawStep} does not satisfy the original equation (${cleanProblemRaw}).`
+            : rawReason;
           auditedSteps.push({
             index: i + 1,
             raw: rawStep,
             status: 'INVALID',
             badge: 'Incorrect Solution',
-            reason: solRes?.details || `${rawStep} does not satisfy the original equation.`,
+            reason: friendlyReason,
             hint: `Substitute ${rawStep} directly into ${cleanProblemRaw} to check both sides (or look for an extraneous root introduced by squaring).`,
             domainRestrictions: origRestrictions
           });
@@ -297,9 +301,9 @@ async function auditDerivationSteps({ problem = '', steps = [], variable = '' } 
           variable: varName,
           originalDomainRestrictions: origRestrictions,
           forceSympy: true,
-          userPrompt: `Solve ${cleanProblemRaw}`
+          userPrompt: `Solve ${normalizedProblem}`
         }
-      }, `Solve ${cleanProblemRaw}`);
+      }, `Solve ${normalizedProblem}`);
 
       // Check whether a restricted denominator factor was cancelled without recording the domain restriction
       const allStatedCond = preservedConditions.join(' and ');
@@ -383,9 +387,9 @@ async function auditDerivationSteps({ problem = '', steps = [], variable = '' } 
         ...(preservedConditions.length > 0 ? { condition: preservedConditions.join(' and ') } : {}),
         originalDomainRestrictions: origRestrictions,
         forceSympy: true,
-        userPrompt: `Simplify ${cleanProblemRaw}`
+        userPrompt: `Simplify ${normalizedProblem}`
       }
-    }, `Simplify ${cleanProblemRaw}`);
+    }, `Simplify ${normalizedProblem}`);
 
     if (symRes?.verified === true) {
       prevValidMath = targetExpr;
