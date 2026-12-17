@@ -99,18 +99,40 @@ function extractNumberTheoryClaims({ text, promptStr, extractBoxedMatches }) {
   if (gcdLcmPromptM) {
     const a = gcdLcmPromptM[1].replace(/,/g, '');
     const b = gcdLcmPromptM[2].replace(/,/g, '');
-    const src = `${lastBoxStr} ${rClean}`;
-    const gcdM = src.match(/\bgcd(?:\s*\([^)]*\))?\s*(?:=|is|equals?)\s*(\d[\d,]*)/i);
-    const lcmM = src.match(/\blcm(?:\s*\([^)]*\))?\s*(?:=|is|equals?)\s*(\d[\d,]*)/i);
-    if (gcdM || lcmM) {
+    const extractFinalIntForLabel = (labelReStr) => {
+      // 1. Prefer explicit value in \boxed{...}
+      if (lastBoxStr) {
+        const bm = lastBoxStr.match(new RegExp(`\\b${labelReStr}(?:\\s*\\([^)]*\\))?\\s*(?:=|is|equals?)\\s*(\\d[\\d,]*)(?!\\s*(?:\\^|\\\\cdot|\\\\times|\\*|\\/))`, 'i'));
+        if (bm) return bm[1].replace(/,/g, '');
+      }
+      // 2. Scan all matches in response (handling equality chains like "GCD(252,198) = 2^1 * 3^2 = 18",
+      // stopping at sentence boundaries or the sibling label so GCD never bleeds into LCM!)
+      const reChain = new RegExp(`\\b${labelReStr}(?:\\s*\\([^)]*\\))?\\s*(?:=|is|equals?)\\s*([\\s\\S]+?)(?=\\.(?:\\s|$)|\\b(?:and|gcd|lcm|greatest\\s+common|least\\s+common)\\b|[?!;\\n]|$)`, 'gi');
+      let best = null;
+      let m;
+      while ((m = reChain.exec(rClean)) !== null) {
+        const segs = m[1].split('=').map(s => s.replace(/\*\*|\*/g, '').replace(/[.,;:]+$/, '').trim()).filter(Boolean);
+        for (let i = segs.length - 1; i >= 0; i--) {
+          const solo = segs[i].match(/^(\d[\d,]*)(?:\s*(?:\.|,|$))/);
+          if (solo && !/[\^*/\\]/.test(segs[i])) {
+            best = solo[1].replace(/,/g, '');
+            break;
+          }
+        }
+      }
+      return best;
+    };
+    const propGcd = extractFinalIntForLabel('(?:gcd|greatest\\s+common\\s+divisor)');
+    const propLcm = extractFinalIntForLabel('(?:lcm|least\\s+common\\s+multiple)');
+    if (propGcd || propLcm) {
       const payload = {
         operation: 'gcd_lcm',
         numbers: [a, b],
         forceSympy: true,
         userPrompt: promptStr
       };
-      if (gcdM) payload.proposed_gcd = gcdM[1].replace(/,/g, '');
-      if (lcmM) payload.proposed_lcm = lcmM[1].replace(/,/g, '');
+      if (propGcd) payload.proposed_gcd = propGcd;
+      if (propLcm) payload.proposed_lcm = propLcm;
       out.push({
         domain: 'number_theory',
         claim_type: 'gcd_lcm',

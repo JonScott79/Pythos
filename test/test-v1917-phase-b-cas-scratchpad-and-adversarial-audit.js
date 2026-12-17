@@ -61,6 +61,11 @@ async function runTest(name, fn) {
     assert(ok.claims.some(c => c.claim_type === 'gcd_lcm'));
     assert.strictEqual(ok.invalidClaims.length, 0);
 
+    // Chained prime-factorization equality must take final integer 18 / 2772, NOT leading exponent base 2!
+    const okChain = await verifyResponseClaims('\\[\\text{GCD}(252, 198) = 2^{1} \\cdot 3^{2} = 2 \\cdot 9 = 18.\\]\n\\[\\text{LCM}(252, 198) = 2^{2} \\cdot 3^{2} \\cdot 7 \\cdot 11 = 2772.\\]', p);
+    assert(okChain.claims.some(c => c.claim_type === 'gcd_lcm'), 'Chained GCD/LCM must extract gcd_lcm');
+    assert.strictEqual(okChain.invalidClaims.length, 0, `Chained GCD/LCM failed: ${JSON.stringify(okChain.invalidClaims)}`);
+
     const bad = await verifyResponseClaims('We find $\\text{GCD} = 9$ and $\\text{LCM} = 2772$.', p);
     assert(bad.invalidClaims.some(ic => ic.verification?.status === 'INCORRECT_GCD_LCM'));
   });
