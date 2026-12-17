@@ -68,7 +68,7 @@
         "url": "https://pythos.lanzar.me/",
         "applicationCategory": "EducationalApplication",
         "operatingSystem": "All modern web browsers",
-        "softwareVersion": "1.9.19",
+        "softwareVersion": "2.0.0",
         "dateModified": "2026-12-14",
         "description": "Free AI mathematics and physics tutor providing Socratic step-by-step guidance, deterministic computer algebra verification, 2D function plotting, and study tools.",
         "inLanguage": "en",
@@ -181,7 +181,7 @@
   <!-- Pythos Classical Visualization Engine (Consolidated Bundle) -->
   <script defer src="vizEngine/vizEngine.bundle.js"></script>
   <!-- Pythos Smart Math Input Engine (Auto-formatting & Live KaTeX preview) -->
-  <script defer src="js/mathInputEngine.js?v=1.9.19"></script>
+  <script defer src="js/mathInputEngine.js?v=2.0.0"></script>
 
   <!-- =====================================
      Styles
@@ -1368,6 +1368,50 @@
     }
 
     /* Check My Work 2-Tab Derivation Workbench */
+    /* Phase E (v2.0.0) — Study Hub Modal (Worksheet Mode, CAS Drills, Mastery Map) */
+    .v2-hub-overlay {
+      position: fixed; inset: 0; z-index: 10050;
+      background: rgba(15, 23, 42, 0.58); backdrop-filter: blur(4px);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .v2-hub-modal {
+      width: min(760px, 96vw); max-height: 88vh; overflow-y: auto;
+      background: var(--surface-color); color: var(--text-color);
+      border: 1px solid var(--border-color); border-radius: 14px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.32); padding: 18px 20px;
+    }
+    .v2-hub-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .v2-hub-tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px; flex-wrap: wrap; }
+    .v2-hub-tab { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: transparent; color: var(--text-muted); font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+    .v2-hub-tab.active { background: var(--primary-color); color: #fff; border-color: var(--primary-color); }
+    .v2-ws-textarea { width: 100%; min-height: 92px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-color); color: var(--text-color); padding: 9px 10px; font-family: monospace; font-size: 0.84rem; }
+    .v2-btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+    .v2-primary-btn { background: var(--primary-color); color: #fff; border: none; border-radius: 8px; padding: 7px 13px; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+    .v2-mini-btn { background: transparent; color: var(--text-color); border: 1px solid var(--border-color); border-radius: 7px; padding: 5px 10px; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+    .v2-ws-item, .v2-drill-box, .v2-skill-row, .v2-mistakes-box { border: 1px solid var(--border-color); border-radius: 10px; padding: 10px 12px; margin-bottom: 9px; background: var(--bg-color); }
+    .v2-ws-head, .v2-drill-meta, .v2-skill-top, .v2-skill-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.82rem; }
+    .v2-ws-controls { display: flex; gap: 8px; margin-top: 8px; }
+    .v2-ws-ans-input { flex: 1; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--surface-color); color: var(--text-color); font-size: 0.83rem; }
+    .v2-ws-feedback { margin-top: 6px; font-size: 0.8rem; padding: 5px 8px; border-radius: 6px; }
+    .v2-ws-feedback.is-ok { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+    .v2-ws-feedback.is-err { background: rgba(220, 38, 38, 0.12); color: #dc2626; }
+    .v2-ws-feedback.is-muted { color: var(--text-muted); }
+    .v2-domain-chip, .v2-cas-badge { font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(217, 119, 6, 0.14); color: #b45309; }
+    .v2-cas-badge { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+    .v2-mastery-overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+    .v2-kpi-pill { border: 1px solid var(--border-color); border-radius: 10px; padding: 10px; text-align: center; background: var(--bg-color); }
+    .v2-kpi-pill strong { display: block; font-size: 1.15rem; color: var(--primary-color); }
+    .v2-kpi-pill span { font-size: 0.72rem; color: var(--text-muted); }
+    .v2-skill-bar { height: 7px; border-radius: 999px; background: var(--border-color); overflow: hidden; margin: 6px 0; }
+    .v2-skill-fill { height: 100%; border-radius: 999px; background: var(--primary-color); transition: width 0.25s ease; }
+    .v2-skill-fill.is-mastery { background: #16a34a; }
+    .v2-skill-fill.is-competent { background: #0284c7; }
+    .v2-skill-fill.is-developing { background: #d97706; }
+    .v2-skill-fill.is-novice { background: #94a3b8; }
+    .v2-link-btn { background: none; border: none; color: var(--primary-color); font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+    .v2-hint-pill, .v2-solution-box, .v2-summary-banner { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 0.8rem; background: rgba(42, 114, 143, 0.1); border: 1px solid rgba(42, 114, 143, 0.25); }
+    .v2-drill-prompt { font-size: 0.94rem; font-weight: 600; margin: 10px 0 4px; }
+    .v2-drill-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
     .check-tabs {
       display: flex;
       gap: 4px;
@@ -5516,7 +5560,7 @@
           <a href="accessibility.html">Accessibility</a>
           <a href="license.html">License</a>
           <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" title="Official Facebook Page" aria-label="Facebook — Official Facebook Page">Facebook</a>
-          <a href="changelog.html#pythos-1-9-7" title="View Changelog" aria-label="v1.9.19 — Version 1.9.19 Release Notes">v1.9.19</a>
+          <a href="changelog.html#pythos-1-9-7" title="View Changelog" aria-label="v2.0.0 — Version 2.0.0 Release Notes">v2.0.0</a>
         </nav>
       </div>
     </aside>
@@ -5536,7 +5580,7 @@
           <div class="header-info">
             <div class="header-title-row">
               <h1>PYTHOS</h1>
-              <a href="changelog.html#pythos-1-9-7" style="font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; border: 1px solid var(--border-color); text-decoration: none; color: var(--text-muted); font-family: 'Inter', sans-serif; font-weight: 500;" title="Release Notes (v1.9.19)" aria-label="v1.9.19 — Version 1.9.19 Release Notes">v1.9.19</a>
+              <a href="changelog.html#pythos-1-9-7" style="font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; border: 1px solid var(--border-color); text-decoration: none; color: var(--text-muted); font-family: 'Inter', sans-serif; font-weight: 500;" title="Release Notes (v2.0.0)" aria-label="v2.0.0 — Version 2.0.0 Release Notes">v2.0.0</a>
             </div>
             <p>Mathematics &amp; Physics Oracle</p>
           </div>
@@ -5619,6 +5663,9 @@
                 <circle cx="12" cy="12" r="2" fill="currentColor"></circle>
               </svg>
               <span>Sim Lab</span>
+            </button>
+            <button id="studyHubBtn" type="button" class="tool-btn" title="Worksheet Mode, SymPy-Verified Drills &amp; Concept Mastery Map (v2.0)" aria-label="Study Hub — Open Worksheet Mode, CAS-Verified Drills, and Mastery Map" aria-haspopup="dialog" aria-controls="studyHubModal">
+              <span>📚 Study Hub</span>
             </button>
 
             <div class="toolbox-popover-wrap">
@@ -6483,10 +6530,64 @@
     </div>
   </div>
 
+  <!-- PYTHOS v2.0.0 STUDY HUB MODAL (Worksheet Mode, CAS-Verified Drills & Concept Mastery Map) -->
+  <div id="studyHubModal" class="v2-hub-overlay" role="dialog" aria-modal="true" aria-labelledby="studyHubTitle">
+    <div class="v2-hub-modal">
+      <div class="v2-hub-header">
+        <div>
+          <h2 id="studyHubTitle" style="margin:0; font-size:1.08rem;">📚 Pythos v2.0 Study Hub</h2>
+          <div style="font-size:0.76rem; color:var(--text-muted);">Multi-Problem Worksheet Mode · SymPy-Verified Drills · Adaptive Mastery Map</div>
+        </div>
+        <button id="closeStudyHubBtn" type="button" class="v2-mini-btn" aria-label="Close Study Hub">✕ Close</button>
+      </div>
+      <div class="v2-hub-tabs" role="tablist">
+        <button type="button" class="v2-hub-tab active" data-hub-tab="worksheet" role="tab">📝 Worksheet Mode</button>
+        <button type="button" class="v2-hub-tab" data-hub-tab="drills" role="tab">🎯 CAS-Verified Drills</button>
+        <button type="button" class="v2-hub-tab" data-hub-tab="mastery" role="tab">📊 Mastery Map</button>
+      </div>
+      <div id="hubPaneWorksheet">
+        <textarea id="wsRawInput" class="v2-ws-textarea" placeholder="Paste a homework sheet (numbered 1., 2., 3. or one problem per line)..."></textarea>
+        <div class="v2-btn-row">
+          <button type="button" id="wsParseBtn" class="v2-primary-btn">Parse Worksheet</button>
+          <button type="button" id="wsSampleBtn" class="v2-mini-btn">Load Sample Homework</button>
+          <button type="button" id="wsAuditBtn" class="v2-primary-btn" style="display:none;">✓ Audit All Answers (SymPy CAS)</button>
+          <button type="button" id="wsExportBtn" class="v2-mini-btn" style="display:none;">📋 Copy Verified Summary (Markdown)</button>
+        </div>
+        <div id="wsSummaryBox"></div>
+        <div id="wsChecklist"></div>
+      </div>
+      <div id="hubPaneDrills" style="display:none;">
+        <div class="v2-btn-row" style="align-items:center;">
+          <select id="drillTopicSelect" class="v2-ws-ans-input" style="max-width:260px;">
+            <option value="auto">Auto-Target Weakest Skill</option>
+            <option value="rational_domain_traps">Rational Equations &amp; Domain Traps</option>
+            <option value="radical_extraneous_roots">Radical Equations &amp; Extraneous Roots</option>
+            <option value="quadratic_factoring">Quadratic Factoring &amp; Roots</option>
+            <option value="linear_sign_discipline">Linear Isolation &amp; Sign Discipline</option>
+            <option value="calculus_derivatives">Calculus Derivatives</option>
+            <option value="definite_integrals">Definite Integrals</option>
+            <option value="rational_inequalities">Rational Inequalities</option>
+            <option value="trig_exact_equations">Trig Exact Equations [0, 2π)</option>
+          </select>
+          <select id="drillDiffSelect" class="v2-ws-ans-input" style="max-width:130px;">
+            <option value="easier">Easier</option>
+            <option value="medium" selected>Medium</option>
+            <option value="harder">Harder</option>
+          </select>
+          <button type="button" id="drillGenerateBtn" class="v2-primary-btn">Generate CAS-Verified Drill</button>
+        </div>
+        <div id="drillCardArea"></div>
+      </div>
+      <div id="hubPaneMastery" style="display:none;">
+        <div id="masteryMapArea"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- =====================================
      Scripts
 ===================================== -->
-<script type="module" src="app.js?v=1.9.19"></script>
+<script type="module" src="app.js?v=2.0.0"></script>
 
   <!-- CLASSICAL SIMULATION LAB MODAL (PhET-style Interactive Lab Shelf) -->
   <div id="simLabOverlay" class="sim-lab-overlay" role="dialog" aria-modal="true" aria-labelledby="simLabHeading" tabindex="-1">

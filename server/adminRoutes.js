@@ -431,5 +431,67 @@ router.post('/reporting/toggle', (req, res) => {
   });
 });
 
+// GET /admin/blind-spots: Group system blind-spot & auto-flag reports by failure signature with regression test templates (v2.0.0)
+router.get('/blind-spots', async (req, res) => {
+  try {
+    const all = await reportService.listReports({ limit: 500 });
+    const reports = Array.isArray(all?.reports) ? all.reports : (Array.isArray(all) ? all : []);
+    const blindSpots = reports.filter(r =>
+      r && (
+        r.category === 'system_unverified_blind_spot' ||
+        r.category === 'system_auto_flag' ||
+        r.verificationState === 'WITHHELD' ||
+        r.verificationState === 'UNVERIFIED'
+      )
+    );
+
+    const groupsMap = new Map();
+    for (const r of blindSpots) {
+      const reason = r.withholdingReason || r.verificationState || r.category || 'UNCLASSIFIED';
+      const domain = r.domain || 'general';
+      const sig = `${domain}::${reason}`;
+      if (!groupsMap.has(sig)) {
+        groupsMap.set(sig, {
+          signature: sig,
+          domain,
+          reason,
+          count: 0,
+          samplePrompt: r.userPrompt || r.prompt || '',
+          sampleReportId: r.reportId || r.id || null,
+          latestAt: r.timestamp || r.createdAt || null
+        });
+      }
+      const g = groupsMap.get(sig);
+      g.count += 1;
+    }
+
+    const groups = [...groupsMap.values()]
+      .sort((a, b) => b.count - a.count)
+      .map(g => {
+        const escapedPrompt = JSON.stringify(String(g.samplePrompt || 'Solve x^2 - 5x + 6 = 0'));
+        return {
+          ...g,
+          regressionTestTemplate: [
+            `await runTest(${JSON.stringify(`Blind-spot regression [${g.signature}] (${g.sampleReportId || 'prod'})`)}, async () => {`,
+            `  const prompt = ${escapedPrompt};`,
+            `  const audit = await verifyResponseClaims(candidateResponse, prompt);`,
+            `  assert.strictEqual(audit.invalidClaims.length, 0);`,
+            `  assert.strictEqual(audit.unknownClaims.length, 0);`,
+            `});`
+          ].join('\n')
+        };
+      });
+
+    res.status(200).json({
+      status: 'ok',
+      totalBlindSpots: blindSpots.length,
+      groupCount: groups.length,
+      groups
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'blind_spot_grouping_failed', message: err.message });
+  }
+});
+
 module.exports = router;
 

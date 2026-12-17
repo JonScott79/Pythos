@@ -47,7 +47,11 @@ function extractOdeSolutionClaims({ text, promptStr, normalizeSymbolicSide, extr
   }
   if (!odeRaw) {
     const m = pClean.match(/((?:\\(?:d|t)?frac\s*\{\s*d(?:\^2)?\s*[a-zA-Z]\s*\}\s*\{\s*d\s*[a-zA-Z](?:\^2)?\s*\}|d\^?2?[a-zA-Z]\s*\/\s*d[a-zA-Z]\^?2?|[a-zA-Z]'{1,2}(?:\([a-zA-Z]\))?)[^,.;\n]*=[^,.;\n]+)/i);
-    if (m && m[1]) odeRaw = m[1].trim();
+    if (m && m[1]) {
+      odeRaw = m[1]
+        .replace(/\s+\b(?:given|with|where|subject\s+to|if|for|when|and)\b[\s\S]*$/i, '')
+        .trim();
+    }
   }
   if (!odeRaw) return out;
 

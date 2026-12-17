@@ -286,11 +286,11 @@ async function runTest(name, fn) {
     const drawerMod = fs.readFileSync(path.join(root, 'modules', 'proofAuditDrawer.js'), 'utf8');
     const wbMod = fs.readFileSync(path.join(root, 'modules', 'derivationWorkbenchUI.js'), 'utf8');
 
-    assert.strictEqual(pkg.version, '1.9.19');
-    assert(html.includes('"softwareVersion": "1.9.19"'));
-    assert(html.includes('src="app.js?v=1.9.19"'));
-    assert(appJs.includes('./modules/proofAuditDrawer.js?v=1.9.19'));
-    assert(appJs.includes('./modules/derivationWorkbenchUI.js?v=1.9.19'));
+    assert(/^(?:1\.9\.(?:19|[2-9]\d)|[2-9]\.\d+\.\d+)/.test(pkg.version), `Expected server version >= 1.9.19, got ${pkg.version}`);
+    assert(/"softwareVersion":\s*"(?:1\.9\.(?:19|[2-9]\d)|[2-9]\.\d+\.\d+)"/.test(html));
+    assert(/src="app\.js\?v=(?:1\.9\.(?:19|[2-9]\d)|[2-9]\.\d+\.\d+)"/.test(html));
+    assert(appJs.includes('./modules/proofAuditDrawer.js'));
+    assert(appJs.includes('./modules/derivationWorkbenchUI.js'));
     assert(appJs.includes('ev.type === "verified_block"'), 'app.js must handle progressive verified_block stream events');
     assert(appJs.includes('ev.progressiveSync'), 'app.js must handle seamless progressiveSync revision events');
     assert(drawerMod.includes('export function formatProofCertificateText'));
