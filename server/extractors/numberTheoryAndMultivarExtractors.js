@@ -47,9 +47,13 @@ function extractNumberTheoryClaims({ text, promptStr, extractBoxedMatches }) {
       if (bm) propRem = bm[1];
     }
     if (!propRem) {
-      const rm = rClean.match(/\bremainder\s+(?:is|equals?|=)\s*(-?\d+)\b/i) ||
-                 rClean.match(/\\equiv\s*(-?\d+)\s*(?:\\?pmod|\(\s*mod)/i);
-      if (rm) propRem = rm[1];
+      const remMatches = [...rClean.matchAll(/\bremainder\s+(?:is|equals?|=)\s*\*?\*?(-?\d+)\*?\*?\b/gi)];
+      if (remMatches.length > 0) {
+        propRem = remMatches[remMatches.length - 1][1];
+      } else {
+        const congMatches = [...rClean.matchAll(/\\equiv\s*(-?\d+)\s*(?:\\?pmod|\(\s*mod)/gi)];
+        if (congMatches.length > 0) propRem = congMatches[congMatches.length - 1][1];
+      }
     }
     if (propRem !== null) {
       out.push({
@@ -153,9 +157,15 @@ function extractNumberTheoryClaims({ text, promptStr, extractBoxedMatches }) {
       if (bm) propCount = bm[1].replace(/,/g, '');
     }
     if (!propCount) {
-      const cm = rClean.match(/(?:=|are|is)\s*\*?\*?(\d[\d,]*)\*?\*?\s*(?:(?:distinct|different)\s+)?(?:arrangements?|permutations?|ways?)/i) ||
-                 rClean.match(/=\s*(\d[\d,]*)\s*(?:$|\.|\\|\n)/m);
-      if (cm) propCount = cm[1].replace(/,/g, '');
+      const wayMatches = [...rClean.matchAll(/(?:=|are|is)\s*\*?\*?(\d[\d,]*)\*?\*?\s*(?:(?:distinct|different)\s+)?(?:arrangements?|permutations?|ways?)/gi)];
+      if (wayMatches.length > 0) {
+        propCount = wayMatches[wayMatches.length - 1][1].replace(/,/g, '');
+      } else {
+        const eqMatches = [...rClean.matchAll(/=\s*(\d[\d,]*)(?=\s*(?:$|\.|,|\\|\n))/gm)];
+        if (eqMatches.length > 0) {
+          propCount = eqMatches[eqMatches.length - 1][1].replace(/,/g, '');
+        }
+      }
     }
     if (propCount) {
       out.push({

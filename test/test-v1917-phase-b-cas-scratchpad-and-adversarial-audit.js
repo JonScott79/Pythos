@@ -41,6 +41,11 @@ async function runTest(name, fn) {
     assert(ok.claims.some(c => c.claim_type === 'modular_arithmetic'));
     assert.strictEqual(ok.invalidClaims.length, 0, `Unexpected invalid: ${JSON.stringify(ok.invalidClaims)}`);
 
+    // Unboxed chained congruences: must take FINAL congruence (49), not intermediate 7^4 ≡ 1 (mod 100)!
+    const okUnboxed = await verifyResponseClaims('First $7^4 \\equiv 1 \\pmod{100}$. Therefore $7^{2026} \\equiv 49 \\pmod{100}$.', p);
+    assert(okUnboxed.claims.some(c => c.claim_type === 'modular_arithmetic'));
+    assert.strictEqual(okUnboxed.invalidClaims.length, 0, `Unboxed chained congruence failed: ${JSON.stringify(okUnboxed.invalidClaims)}`);
+
     const bad = await verifyResponseClaims('Computing powers mod 100 gives $$\\boxed{43}$$', p);
     assert(bad.invalidClaims.some(ic => ic.verification?.status === 'INCORRECT_MODULAR_REMAINDER'));
   });
@@ -76,8 +81,8 @@ async function runTest(name, fn) {
     assert(ok.claims.some(c => c.claim_type === 'combinatorics'));
     assert.strictEqual(ok.invalidClaims.length, 0);
 
-    // Live staging narrow no-break space formatting: "So there are **34\u202f650** different ways..."
-    const okNarrow = await verifyResponseClaims('So there are **34\u202f650** different ways to arrange all the letters of MISSISSIPPI.', p);
+    // Live staging narrow no-break space formatting + intermediate factorials: must take FINAL total 34650, NOT intermediate 2! = 2!
+    const okNarrow = await verifyResponseClaims('Compute factorials: $11! = 39916800$, $4! = 24$, $2! = 2$. Dividing gives $\\frac{39916800}{1152} = 34650$. So there are **34\u202f650** different ways to arrange all the letters of MISSISSIPPI.', p);
     assert(okNarrow.claims.some(c => c.claim_type === 'combinatorics'), 'Must extract combinatorics with Unicode narrow no-break space');
     assert.strictEqual(okNarrow.invalidClaims.length, 0);
 
