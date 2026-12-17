@@ -11,6 +11,7 @@
 
 const DEFAULT_BUDGET_MODE = 'free_only';
 const VALID_BUDGET_MODES = new Set(['free_only', 'paid_enabled']);
+const quotaTracker = require('./providers/providerQuotaTracker');
 
 // In-memory tracking of rate limits / cooldowns per provider
 // Map<providerName, { rateLimitedUntil: number, retryAfter: number }>
@@ -270,7 +271,9 @@ function selectProvider(options = {}, registryOverride = null) {
     capability = 'text',
     budgetMode = getBudgetMode(),
     aiEnabled = getAiEnabled(),
-    exclude = []
+    exclude = [],
+    estimatedTokens = 0,
+    preferFastTier = false
   } = options;
 
   // 1. Emergency Kill Switch check
@@ -337,27 +340,53 @@ function selectProvider(options = {}, registryOverride = null) {
     };
   }
 
-  // 5. Check Rate Limit / Availability State
+  // 5. Tiered Ordering (Fast-Path Narration / High Primary Pressure) + Proactive Quota & Rate Limit Check
+  // When preferFastTier is requested (e.g. deterministic CAS narration) AND a fast-tier candidate
+  // exists within the same budget-eligible pool, prioritize it first to lower latency & preserve primary RPD.
+  let orderedCandidates = [...budgetEligible];
+  if (preferFastTier && orderedCandidates.length > 1) {
+    orderedCandidates.sort((a, b) => {
+      const aFast = a.fastTier === true || quotaTracker.getDefaultLimitsForProvider(a.name).fastTier === true;
+      const bFast = b.fastTier === true || quotaTracker.getDefaultLimitsForProvider(b.name).fastTier === true;
+      if (aFast === bFast) return 0;
+      return aFast ? -1 : 1;
+    });
+  }
+
   let maxRetryAfter = 0;
-  for (const candidate of budgetEligible) {
+  let firstProactiveSkip = null;
+  for (const candidate of orderedCandidates) {
     const rl = getRateLimitInfo(candidate.name);
     if (rl.rateLimited) {
       if (rl.retryAfter > maxRetryAfter) maxRetryAfter = rl.retryAfter;
       continue;
     }
+
+    // Proactive rolling RPM/TPM/RPD headroom check (only skips if we have an alternative OR genuinely exhausted)
+    const quotaCheck = quotaTracker.canAcceptRequest(candidate.name, estimatedTokens);
+    if (!quotaCheck.allowed) {
+      if (quotaCheck.retryAfter > maxRetryAfter) maxRetryAfter = quotaCheck.retryAfter;
+      if (!firstProactiveSkip) firstProactiveSkip = { candidate, quotaCheck };
+      continue;
+    }
+
     // Provider is ready!
     return {
       provider: candidate,
       reason: 'SELECTED',
-      retryAfter: 0
+      retryAfter: 0,
+      quotaUtilizationPct: quotaCheck.utilizationPct,
+      fastTierSelected: Boolean(candidate.fastTier === true || quotaTracker.getDefaultLimitsForProvider(candidate.name).fastTier === true)
     };
   }
 
-  // All eligible providers are currently rate-limited
+  // All eligible providers are currently rate-limited or proactively quota-exhausted
   return {
     provider: null,
     reason: 'ALL_RATE_LIMITED',
-    message: `All eligible providers for '${capability}' are temporarily rate-limited.`,
+    message: firstProactiveSkip
+      ? `All eligible providers for '${capability}' are at rolling quota capacity (${firstProactiveSkip.quotaCheck.reason}).`
+      : `All eligible providers for '${capability}' are temporarily rate-limited.`,
     retryAfter: maxRetryAfter || 60
   };
 }
@@ -384,7 +413,8 @@ function getPolicyTelemetry(registryOverride = null) {
       enabled: Boolean(isEn),
       configured: Boolean(isCfg),
       rateLimited: rl.rateLimited,
-      retryAfter: rl.retryAfter
+      retryAfter: rl.retryAfter,
+      quota: quotaTracker.getProviderQuotaSnapshot(p.name)
     };
   });
 
@@ -407,5 +437,6 @@ module.exports = {
   clearRateLimits,
   getRateLimitInfo,
   selectProvider,
-  getPolicyTelemetry
+  getPolicyTelemetry,
+  quotaTracker
 };
