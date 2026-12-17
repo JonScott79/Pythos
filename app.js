@@ -9127,9 +9127,10 @@ if (typeof document !== "undefined") {
   try {
     const urlParams = new URLSearchParams(window.location.search || "");
     const incomingPrompt = urlParams.get("prompt");
-    if (incomingPrompt && incomingPrompt.trim() && typeof userInput !== "undefined" && userInput) {
-      userInput.value = incomingPrompt.trim();
-      userInput.focus();
+    const promptInputEl = document.getElementById("userInput");
+    if (incomingPrompt && incomingPrompt.trim() && promptInputEl) {
+      promptInputEl.value = incomingPrompt.trim();
+      promptInputEl.focus();
       if (urlParams.get("autorun") === "1") {
         setTimeout(() => {
           if (typeof askPythos === "function") askPythos(incomingPrompt.trim());

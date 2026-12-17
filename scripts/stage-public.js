@@ -13,7 +13,7 @@ const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
 const PERMITTED_PUBLIC_DIRS = [
-  'assets', 'css', 'js', 'vizEngine', 'about', 'algebra',
+  'assets', 'css', 'js', 'modules', 'vizEngine', 'about', 'algebra',
   'calculus', 'physics', 'subjects', 'tools', 'validation', 'admin'
 ];
 
@@ -233,6 +233,21 @@ if (process.env.PYTHOS_ENV === 'staging') {
   verifyNoProductionArtifacts(DIST);
 
   console.log(`[stage-public] STAGING ISOLATION ACTIVE & VERIFIED: API=${stagingApiUrl}, Firebase=${stagingConfig.projectId}`);
+}
+
+// Verify every relative ES module import in dist/app.js exists in dist/
+const stagedAppJs = path.join(DIST, 'app.js');
+if (fs.existsSync(stagedAppJs)) {
+  const appSrc = fs.readFileSync(stagedAppJs, 'utf8');
+  const importRe = /from\s+["'](\.[^"']+?)["']/g;
+  let im;
+  while ((im = importRe.exec(appSrc)) !== null) {
+    const cleanRel = im[1].split('?')[0].split('#')[0];
+    const resolved = path.resolve(DIST, cleanRel);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`[stage-public] MISSING ES MODULE IN DIST: '${im[1]}' (expected ${resolved}). Add its directory to PERMITTED_PUBLIC_DIRS.`);
+    }
+  }
 }
 
 console.log(`[stage-public] Staged clean public build in ${DIST}`);
