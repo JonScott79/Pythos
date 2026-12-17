@@ -895,11 +895,14 @@ const { buildToolHandoffContract } = require('./toolHandoffBuilder');
 const { createTextProviders } = require('./providers/textProviders');
 const { createProgressiveBlockStreamer } = require('./streaming/progressiveBlockVerifier');
 const { buildProofAuditCertificate, buildFastPathProofAudit } = require('./orchestration/proofAuditBuilder');
+const { createV200Router } = require('./routes/v200Routes');
 
 // Mount Admin Routes
 app.use('/admin', adminRoutes);
 // Mount Report Routes (Priority 1 & 6)
 app.use('/api/report', reportRoutes);
+// Mount Pythos v2.0.0 Study Hub, Worksheet Mode, CAS-Verified Drills, Mastery Map & Validation Metrics
+app.use('/api', createV200Router());
 
 // =====================================
 // Per-IP Sliding-Window Rate Limiters & Auth Verification Helpers (HIGH-03 & HIGH-04)

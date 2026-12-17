@@ -185,7 +185,7 @@ function auditUnderdeterminedProblem(text = '', conversationHistory = []) {
     // 2. Single linear equation in 2+ variables demanding unique numerical values for both x and y
     const eqMatches = src.match(/[a-zA-Z0-9+\-*/^().\s]+=[a-zA-Z0-9+\-*/^().\s]+/g) || [];
     if (eqMatches.length === 1 &&
-        /\b(?:find|determine|give|what\s+(?:is|are))\s+(?:the\s+)?(?:exact\s+|unique\s+)?(?:numerical\s+)?(?:values?\s+of|number\s+for)\s+x\s+and\s+y\b/i.test(src) &&
+        /\b(?:find|determine|give|what\s+(?:is|are))\s+(?:the\s+)?(?:(?:exact|unique|specific|single)\s+)*(?:numerical\s+)?(?:values?\s+of|number\s+for)\s+x\s+and\s+y\b/i.test(src) &&
         !/\b(?:integer|positive\s+integer|natural|whole\s+number|diophantine|system|minimize|maximize)\b/i.test(src)) {
       const eq = eqMatches[0];
       if (/(?<![a-zA-Z])x(?![a-zA-Z])/.test(eq) && /(?<![a-zA-Z])y(?![a-zA-Z])/.test(eq) && !/\^2|²/.test(eq)) {

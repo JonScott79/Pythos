@@ -18,11 +18,14 @@ import {
   buildProofAuditChipsHtml,
   buildAuditStepRowsHtml,
   formatProofCertificateText
-} from "./modules/proofAuditDrawer.js?v=1.9.19";
+} from "./modules/proofAuditDrawer.js?v=2.0.0";
 import {
   parseWorkbenchStepsInput,
   renderWorkbenchAuditResults
-} from "./modules/derivationWorkbenchUI.js?v=1.9.19";
+} from "./modules/derivationWorkbenchUI.js?v=2.0.0";
+import {
+  initWorksheetAndMasteryHub
+} from "./modules/worksheetAndMasteryUI.js?v=2.0.0";
 
 // =========================
 // FIREBASE CONFIGURATION (Deferred Non-Blocking Initialization)
@@ -9110,6 +9113,30 @@ if (document.readyState === "complete") {
       ensureFirebaseInitialized().catch(() => {});
     }, _hasIncomingLanzarAuthParams ? 0 : 2500);
   }, { once: true });
+}
+
+// Initialize Pythos v2.0.0 Study Hub (Worksheet Mode, CAS-Verified Drills & Concept Mastery Map)
+if (typeof document !== "undefined") {
+  initWorksheetAndMasteryHub({
+    getApiBase: getPythosApiBase,
+    escapeHtml,
+    askPythos
+  });
+
+  // Support deep-link ?prompt=... from /validation/ "Try to Stump Pythos" torture test cards
+  try {
+    const urlParams = new URLSearchParams(window.location.search || "");
+    const incomingPrompt = urlParams.get("prompt");
+    if (incomingPrompt && incomingPrompt.trim() && typeof userInput !== "undefined" && userInput) {
+      userInput.value = incomingPrompt.trim();
+      userInput.focus();
+      if (urlParams.get("autorun") === "1") {
+        setTimeout(() => {
+          if (typeof askPythos === "function") askPythos(incomingPrompt.trim());
+        }, 350);
+      }
+    }
+  } catch (_) {}
 }
 
 if (typeof window !== "undefined") {

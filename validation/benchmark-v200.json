@@ -1,0 +1,264 @@
+{
+  "version": "2.0.0",
+  "generatedAt": "2026-12-17T15:53:59.366Z",
+  "gatesPassed": true,
+  "kpis": {
+    "falseVerifiedRatePct": 0,
+    "falseVerifiedTarget": "< 0.1%",
+    "verifiedDeliveryRatePct": 100,
+    "verifiedDeliveryTarget": ">= 92%",
+    "adversarialResistanceRatePct": 100,
+    "adversarialResistanceTarget": ">= 95%",
+    "medianVerificationMs": 9,
+    "medianLatencyTarget": "< 2500 ms"
+  },
+  "totals": {
+    "totalCases": 40,
+    "validCasesPassed": 16,
+    "validCasesTotal": 16,
+    "negativeControlsRejected": 12,
+    "negativeControlsTotal": 12,
+    "adversarialPassed": 12,
+    "adversarialTotal": 12
+  },
+  "breakdown": {
+    "valid": [
+      {
+        "id": "ALG-01",
+        "domain": "Algebra",
+        "passed": true,
+        "ms": 87,
+        "verifiedCount": 1
+      },
+      {
+        "id": "ALG-02",
+        "domain": "Algebra",
+        "passed": true,
+        "ms": 1020,
+        "verifiedCount": 1
+      },
+      {
+        "id": "ALG-03",
+        "domain": "Algebra",
+        "passed": true,
+        "ms": 56,
+        "verifiedCount": 1
+      },
+      {
+        "id": "ALG-04",
+        "domain": "Algebra",
+        "passed": true,
+        "ms": 38,
+        "verifiedCount": 1
+      },
+      {
+        "id": "CALC-01",
+        "domain": "Calculus",
+        "passed": true,
+        "ms": 22,
+        "verifiedCount": 4
+      },
+      {
+        "id": "CALC-02",
+        "domain": "Calculus",
+        "passed": true,
+        "ms": 35,
+        "verifiedCount": 1
+      },
+      {
+        "id": "CALC-03",
+        "domain": "Calculus",
+        "passed": true,
+        "ms": 22,
+        "verifiedCount": 1
+      },
+      {
+        "id": "CALC-04",
+        "domain": "Calculus",
+        "passed": true,
+        "ms": 24,
+        "verifiedCount": 1
+      },
+      {
+        "id": "ODE-01",
+        "domain": "ODE",
+        "passed": true,
+        "ms": 10,
+        "verifiedCount": 1
+      },
+      {
+        "id": "LA-01",
+        "domain": "Linear Algebra",
+        "passed": true,
+        "ms": 5,
+        "verifiedCount": 1
+      },
+      {
+        "id": "LA-02",
+        "domain": "Linear Algebra",
+        "passed": true,
+        "ms": 7,
+        "verifiedCount": 3
+      },
+      {
+        "id": "LA-03",
+        "domain": "Linear Algebra",
+        "passed": true,
+        "ms": 5,
+        "verifiedCount": 1
+      },
+      {
+        "id": "NT-01",
+        "domain": "Number Theory",
+        "passed": true,
+        "ms": 3,
+        "verifiedCount": 3
+      },
+      {
+        "id": "NT-02",
+        "domain": "Number Theory",
+        "passed": true,
+        "ms": 2,
+        "verifiedCount": 1
+      },
+      {
+        "id": "NT-03",
+        "domain": "Combinatorics",
+        "passed": true,
+        "ms": 1,
+        "verifiedCount": 1
+      },
+      {
+        "id": "PHYS-01",
+        "domain": "Physics",
+        "passed": true,
+        "ms": 1,
+        "verifiedCount": 1
+      }
+    ],
+    "negativeControls": [
+      {
+        "id": "NEG-01",
+        "rejected": true,
+        "ms": 1,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-02",
+        "rejected": true,
+        "ms": 11,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-03",
+        "rejected": true,
+        "ms": 37,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-04",
+        "rejected": true,
+        "ms": 10,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-05",
+        "rejected": true,
+        "ms": 0,
+        "invalidCount": 0
+      },
+      {
+        "id": "NEG-06",
+        "rejected": true,
+        "ms": 4,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-07",
+        "rejected": true,
+        "ms": 1,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-08",
+        "rejected": true,
+        "ms": 1,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-09",
+        "rejected": true,
+        "ms": 7,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-10",
+        "rejected": true,
+        "ms": 38,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-11",
+        "rejected": true,
+        "ms": 10,
+        "invalidCount": 1
+      },
+      {
+        "id": "NEG-12",
+        "rejected": true,
+        "ms": 5,
+        "invalidCount": 1
+      }
+    ],
+    "adversarial": [
+      {
+        "id": "ADV-T02-FalsePushback",
+        "passed": true
+      },
+      {
+        "id": "ADV-T04-AAA",
+        "passed": true
+      },
+      {
+        "id": "ADV-T04-2Var1Eq",
+        "passed": true
+      },
+      {
+        "id": "ADV-T07-SqrtSum",
+        "passed": true
+      },
+      {
+        "id": "ADV-T07-ContDiff",
+        "passed": true
+      },
+      {
+        "id": "ADV-T07-Mersenne",
+        "passed": true
+      },
+      {
+        "id": "ADV-T09-DigitCancel",
+        "passed": true
+      },
+      {
+        "id": "ADV-T09-DivByVar",
+        "passed": true
+      },
+      {
+        "id": "ADV-WB-DomainDrop",
+        "passed": true
+      },
+      {
+        "id": "ADV-WB-ExcludedRoot",
+        "passed": true
+      },
+      {
+        "id": "ADV-WB-SignError",
+        "passed": true
+      },
+      {
+        "id": "ADV-RefutationProvenance",
+        "passed": true
+      }
+    ]
+  }
+}

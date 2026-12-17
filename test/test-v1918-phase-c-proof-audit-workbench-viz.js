@@ -244,8 +244,8 @@ async function runTest(name, fn) {
     const appJs = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'server', 'package.json'), 'utf8'));
 
-    assert(/^1\.9\.(?:1[89]|[2-9]\d)/.test(pkg.version), `Expected server version >= 1.9.18, got ${pkg.version}`);
-    assert(/"softwareVersion":\s*"1\.9\.(?:1[89]|[2-9]\d)"/.test(html), 'index.html JSON-LD version must be >= 1.9.18');
+    assert(/^(?:1\.9\.(?:1[89]|[2-9]\d)|[2-9]\.\d+\.\d+)/.test(pkg.version), `Expected server version >= 1.9.18, got ${pkg.version}`);
+    assert(/"softwareVersion":\s*"(?:1\.9\.(?:1[89]|[2-9]\d)|[2-9]\.\d+\.\d+)"/.test(html), 'index.html JSON-LD version must be >= 1.9.18');
     assert(html.includes('id="checkTabStepsBtn"') && html.includes('id="workbenchAuditBtn"'), 'Check My Work Workbench DOM elements missing');
     assert(html.includes('.pythos-audit-chips') && html.includes('.msg-graph-sliders'), 'Phase C CSS classes missing');
 
