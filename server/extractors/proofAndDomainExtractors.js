@@ -47,7 +47,9 @@ function extractCounterexampleRefutationClaims({ text, promptStr, normalizeSymbo
 
   const eqSides = eqCandidate.split('=');
   if (eqSides.length !== 2) return out;
-  const lhsRaw = eqSides[0].trim();
+  const lhsRaw = eqSides[0]
+    .replace(/^(?:(?:please|can\s+you)\s+)?(?:since|because|given(?:\s+that)?|if|suppose(?:\s+that)?|assuming(?:\s+that)?|assume(?:\s+that)?|let|whether|that|the\s+(?:claim|statement|equation|identity)\s+that|prove\s+or\s+disprove|verify\s+(?:whether|if)|is)\s*:?\s*/i, '')
+    .trim();
   const rhsRaw = eqSides[1].trim();
   if (!lhsRaw || !rhsRaw) return out;
 
@@ -55,58 +57,88 @@ function extractCounterexampleRefutationClaims({ text, promptStr, normalizeSymbo
   const normRhs = normalizeSymbolicSide(rhsRaw);
   if (!normLhs || !normRhs) return out;
 
-  // Identify primary variable (default x or theta)
+  // Identify all free variables (default x or theta)
   const reserved = new Set(['sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'arcsin', 'arccos', 'arctan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'ln', 'exp', 'sqrt', 'abs', 'pi', 'e']);
   const varsFound = [...new Set(
     (`${normLhs} ${normRhs}`.match(/\b(?:theta|alpha|beta|gamma|phi|[a-zA-Z])\b/g) || [])
       .filter(v => !reserved.has(v.toLowerCase()))
   )];
-  const varName = varsFound[0] || 'x';
+  const varList = varsFound.length > 0 ? varsFound : ['x'];
+  const varName = varList[0];
 
-  // Extract concrete counterexample point(s) for varName from the response
-  const varEsc = varName === 'theta' ? '(?:\\\\theta|θ|theta)' : varName;
-  const ptPatterns = [
-    new RegExp(`(?:counterexample|take|let|try|choose|test|pick|for|at|when|substitut(?:e|ing)|plug(?:ging)?\\s+in|evaluating\\s+at)[^\\n=]{0,45}\\b${varEsc}\\s*=\\s*([-+]?(?:\\\\(?:d|t)?frac\\{[^{}]+\\}\\{[^{}]+\\}|\\\\pi\\s*(?:\\/\\s*\\d+)?|[-+]?\\d+(?:\\.\\d+)?(?:\\s*\\*?\\s*(?:\\\\pi|pi|π))?(?:\\s*\\/\\s*\\d+)?|\\\\sqrt\\{[^{}]+\\}|sqrt\\([^)]+\\)))`, 'gi'),
-    new RegExp(`\\b${varEsc}\\s*=\\s*([-+]?(?:\\\\(?:d|t)?frac\\{[^{}]+\\}\\{[^{}]+\\}|\\\\pi\\s*(?:\\/\\s*\\d+)?|[-+]?\\d+(?:\\.\\d+)?(?:\\s*\\*?\\s*(?:\\\\pi|pi|π))?(?:\\s*\\/\\s*\\d+)?))`, 'gi')
-  ];
+  const extractBestPointForVar = (vName) => {
+    const vEsc = vName === 'theta' ? '(?:\\\\theta|θ|theta)' : vName;
+    const ptPatterns = [
+      new RegExp(`(?:counterexample|take|let|try|choose|test|pick|for|at|when|substitut(?:e|ing)|plug(?:ging)?\\s+in|evaluating\\s+at|shown\\s+by)[^\\n]{0,65}\\b${vEsc}\\s*=\\s*([-+]?(?:\\\\(?:d|t)?frac\\{[^{}]+\\}\\{[^{}]+\\}|\\\\pi\\s*(?:\\/\\s*\\d+)?|[-+]?\\d+(?:\\.\\d+)?(?:\\s*\\*?\\s*(?:\\\\pi|pi|π))?(?:\\s*\\/\\s*\\d+)?|\\\\sqrt\\{[^{}]+\\}|sqrt\\([^)]+\\)))`, 'gi'),
+      new RegExp(`\\b${vEsc}\\s*=\\s*([-+]?(?:\\\\(?:d|t)?frac\\{[^{}]+\\}\\{[^{}]+\\}|\\\\pi\\s*(?:\\/\\s*\\d+)?|[-+]?\\d+(?:\\.\\d+)?(?:\\s*\\*?\\s*(?:\\\\pi|pi|π))?(?:\\s*\\/\\s*\\d+)?))`, 'gi')
+    ];
 
-  const candidatePoints = [];
-  const seenPts = new Set();
-  for (const pat of ptPatterns) {
-    let m;
-    while ((m = pat.exec(text)) !== null) {
-      const rawPt = (m[1] || '').trim().replace(/[.,;:]+$/, '');
-      if (!rawPt) continue;
-      // Avoid picking up a solution point when sentence explicitly says "holds at x = 0" or "happens to hold at x = 0"
-      const ctxBefore = text.slice(Math.max(0, m.index - 60), m.index).toLowerCase();
-      const ctxAfter = text.slice(m.index + m[0].length, Math.min(text.length, m.index + m[0].length + 60)).toLowerCase();
-      if (/\b(?:holds?|works?|agrees?|equals?|true|satisf(?:y|ies))\s+(?:at|for|when)\s*$/i.test(ctxBefore) &&
-          !/\b(?:counterexample|fails?|false|does\s+not|doesn'?t|disprov)/i.test(ctxAfter)) {
-        continue;
+    const candidatePoints = [];
+    const seenPts = new Set();
+    for (const pat of ptPatterns) {
+      let m;
+      while ((m = pat.exec(text)) !== null) {
+        const rawPt = (m[1] || '').trim().replace(/[.,;:]+$/, '');
+        if (!rawPt) continue;
+        // Avoid picking up a solution point when sentence explicitly says "holds at x = 0" or "happens to hold at x = 0"
+        const ctxBefore = text.slice(Math.max(0, m.index - 60), m.index).toLowerCase();
+        const ctxAfter = text.slice(m.index + m[0].length, Math.min(text.length, m.index + m[0].length + 60)).toLowerCase();
+        if (/\b(?:holds?|works?|agrees?|equals?|true|satisf(?:y|ies))\s+(?:at|for|when)\s*$/i.test(ctxBefore) &&
+            !/\b(?:counterexample|fails?|false|does\s+not|doesn'?t|disprov)/i.test(ctxAfter)) {
+          continue;
+        }
+        const normPt = normalizeSymbolicSide(rawPt);
+        if (normPt && !seenPts.has(normPt) && !/[a-zA-Z]/.test(normPt.replace(/\b(?:pi|sqrt|sin|cos|tan|exp|log|e)\b/gi, ''))) {
+          seenPts.add(normPt);
+          candidatePoints.push({ rawPt, normPt });
+        }
       }
-      const normPt = normalizeSymbolicSide(rawPt);
-      if (normPt && !seenPts.has(normPt) && !/[a-zA-Z]/.test(normPt.replace(/\b(?:pi|sqrt|sin|cos|tan|exp|log|e)\b/gi, ''))) {
-        seenPts.add(normPt);
-        candidatePoints.push({ rawPt, normPt });
-      }
+      if (candidatePoints.length > 0) break;
     }
-    if (candidatePoints.length > 0) break;
+    return candidatePoints[0] || null;
+  };
+
+  if (varList.length === 1) {
+    const chosen = extractBestPointForVar(varName);
+    if (!chosen) return out;
+    out.push({
+      domain: 'algebra',
+      claim_type: 'counterexample_refutation',
+      raw_match: `Counterexample ${varName} = ${chosen.rawPt} for ${lhsRaw} = ${rhsRaw}`,
+      data: {
+        lhs: normLhs,
+        rhs: normRhs,
+        equation: `${normLhs} = ${normRhs}`,
+        variable: varName,
+        point: chosen.normPt,
+        forceSympy: true,
+        userPrompt: promptStr
+      },
+      userPrompt: promptStr
+    });
+    return out;
   }
 
-  if (candidatePoints.length === 0) return out;
-
-  // Prefer the first point explicitly introduced in a counterexample/failure context
-  const chosen = candidatePoints[0];
+  // Multi-variable counterexample (e.g. a = 9, b = 16 for sqrt(a+b) = sqrt(a) + sqrt(b))
+  const pointsMap = {};
+  const rawBindings = [];
+  for (const v of varList) {
+    const chosen = extractBestPointForVar(v);
+    if (!chosen) return out; // Must have concrete bindings for all free variables
+    pointsMap[v] = chosen.normPt;
+    rawBindings.push(`${v} = ${chosen.rawPt}`);
+  }
   out.push({
     domain: 'algebra',
     claim_type: 'counterexample_refutation',
-    raw_match: `Counterexample ${varName} = ${chosen.rawPt} for ${lhsRaw} = ${rhsRaw}`,
+    raw_match: `Counterexample ${rawBindings.join(', ')} for ${lhsRaw} = ${rhsRaw}`,
     data: {
       lhs: normLhs,
       rhs: normRhs,
       equation: `${normLhs} = ${normRhs}`,
       variable: varName,
-      point: chosen.normPt,
+      point: pointsMap[varName],
+      points: pointsMap,
       forceSympy: true,
       userPrompt: promptStr
     },

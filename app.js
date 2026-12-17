@@ -1048,13 +1048,118 @@ function getCompiledGraphExpr(exprString) {
   }
 }
 
-function renderInlineGraph(canvas, exprString) {
+function extractGraphFreeParams(exprString) {
+  if (!exprString || typeof exprString !== "string") return [];
+  const cleaned = exprString
+    .replace(/^[a-zA-Z]\s*\(\s*x\s*\)\s*=\s*/i, "")
+    .replace(/^y\s*=\s*/i, "")
+    .replace(/\\(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|ln|log|exp|sqrt|cbrt|abs|pi|frac|dfrac|tfrac|cdot|times|left|right)\b/gi, " ")
+    .replace(/\b(?:sin|cos|tan|sec|csc|cot|asin|acos|atan|arcsin|arccos|arctan|sinh|cosh|tanh|ln|log|log10|log2|exp|sqrt|cbrt|abs|pi|mod|floor|ceil|round|sign|max|min)\b/gi, " ");
+  const found = [];
+  for (const m of cleaned.matchAll(/\b([a-zA-Z])\b/g)) {
+    const ch = m[1];
+    if (ch === "x" || ch === "X" || ch === "y" || ch === "Y" || ch === "e" || ch === "E" || ch === "i") continue;
+    if (!found.includes(ch)) found.push(ch);
+  }
+  return found.slice(0, 4);
+}
+
+function renderSynchronizedUnitCircle(ucCanvas, thetaRad, exprString, paramScope = {}) {
+  if (!ucCanvas) return;
+  const ctx = ucCanvas.getContext("2d");
+  const w = ucCanvas.width;
+  const h = ucCanvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  const bgCol = isDark ? "#0b1120" : "#ffffff";
+  const axisCol = isDark ? "#475569" : "#cbd5e1";
+  const circleCol = isDark ? "#38bdf8" : "#2a728f";
+  const labelCol = isDark ? "#cbd5e1" : "#334155";
+
+  ctx.fillStyle = bgCol;
+  ctx.fillRect(0, 0, w, h);
+
+  const cx = w / 2;
+  const cy = h / 2;
+  const r = Math.min(w, h) * 0.36;
+
+  // Axes
+  ctx.strokeStyle = axisCol;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(8, cy);
+  ctx.lineTo(w - 8, cy);
+  ctx.moveTo(cx, 8);
+  ctx.lineTo(cx, h - 8);
+  ctx.stroke();
+
+  // Unit circle
+  ctx.strokeStyle = circleCol;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, 2 * Math.PI);
+  ctx.stroke();
+
+  const cosT = Math.cos(thetaRad);
+  const sinT = Math.sin(thetaRad);
+  const px = cx + r * cosT;
+  const py = cy - r * sinT;
+
+  // Angle arc
+  ctx.strokeStyle = isDark ? "#a78bfa" : "#7c3aed";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.28, 0, -thetaRad, true);
+  ctx.stroke();
+
+  // Cosine projection (horizontal) & Sine projection (vertical)
+  ctx.strokeStyle = isDark ? "#22c55e" : "#16a34a";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(px, cy);
+  ctx.stroke();
+
+  ctx.strokeStyle = isDark ? "#f59e0b" : "#d97706";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(px, cy);
+  ctx.lineTo(px, py);
+  ctx.stroke();
+
+  // Radius vector
+  ctx.strokeStyle = isDark ? "#e2e8f0" : "#0f172a";
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(px, py);
+  ctx.stroke();
+
+  // Point on unit circle
+  ctx.beginPath();
+  ctx.arc(px, py, 4.5, 0, 2 * Math.PI);
+  ctx.fillStyle = isDark ? "#f59e0b" : "#d97706";
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = isDark ? "#ffffff" : "#0f172a";
+  ctx.stroke();
+
+  ctx.fillStyle = labelCol;
+  ctx.font = "bold 9px Inter, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText(`(${cosT.toFixed(2)}, ${sinT.toFixed(2)})`, 6, 13);
+}
+
+function renderInlineGraph(canvas, exprString, options = {}) {
   const ctx = canvas.getContext("2d");
   const width = canvas.width;
   const height = canvas.height;
   ctx.clearRect(0, 0, width, height);
 
   if (!exprString || !exprString.trim()) return false;
+  const paramScope = (options && options.paramScope && typeof options.paramScope === "object") ? options.paramScope : {};
+  const highlightTheta = (options && typeof options.highlightTheta === "number" && isFinite(options.highlightTheta)) ? options.highlightTheta : null;
 
   const circle = parseCircleExpr(exprString);
   if (circle) {
@@ -1165,14 +1270,15 @@ function renderInlineGraph(canvas, exprString) {
     return true;
   }
 
-  const parsed = getCompiledGraphExpr(exprString);
+    const parsed = getCompiledGraphExpr(exprString);
   if (!parsed) return false;
 
   try {
     const { compiled, cleanExpr } = parsed;
+    const evalAt = (xVal) => compiled.evaluate({ ...paramScope, x: xVal });
 
     // Unified adaptive viewport & scaling across renderers
-    const viewport = computeGraphViewport(compiled, cleanExpr);
+    const viewport = computeGraphViewport({ evaluate: (scope) => compiled.evaluate({ ...paramScope, ...scope }) }, cleanExpr);
     const { xMin, xMax, yMin, yMax, bFactor, trigPeriodMatch } = viewport;
 
     const toCanvasX = x => ((x - xMin) / (xMax - xMin)) * width;
@@ -1234,15 +1340,20 @@ function renderInlineGraph(canvas, exprString) {
     let prevY = null;
     const step = (xMax - xMin) / width;
     const ySpan = yMax - yMin;
+    const detectedAsymptotes = [];
+    const detectedHoles = [];
 
     for (let cx = 0; cx <= width; cx++) {
       const xVal = xMin + cx * step;
       try {
-        const yVal = compiled.evaluate({ x: xVal });
+        const yVal = evalAt(xVal);
         if (typeof yVal === "number" && isFinite(yVal) && !isNaN(yVal)) {
           // Check for vertical asymptote jump (e.g. 1/x, tan(x))
           const isJump = prevY !== null && Math.abs(yVal - prevY) > ySpan * 0.7 && (yVal * prevY < 0 || Math.abs(yVal) > ySpan || Math.abs(prevY) > ySpan);
           if (isJump) {
+            if (detectedAsymptotes.length < 8 && (!detectedAsymptotes.length || Math.abs(xVal - detectedAsymptotes[detectedAsymptotes.length - 1]) > step * 8)) {
+              detectedAsymptotes.push(xVal - step * 0.5);
+            }
             ctx.stroke();
             ctx.beginPath();
             started = false;
@@ -1257,6 +1368,15 @@ function renderInlineGraph(canvas, exprString) {
           }
           prevY = yVal;
         } else {
+          // Check for removable discontinuity (hole) when left & right limits agree cleanly
+          const yL = evalAt(xVal - step * 0.5);
+          const yR = evalAt(xVal + step * 0.5);
+          if (typeof yL === "number" && typeof yR === "number" && isFinite(yL) && isFinite(yR) && Math.abs(yL - yR) < Math.max(0.25, ySpan * 0.04)) {
+            const holeY = (yL + yR) / 2;
+            if (detectedHoles.length < 6 && !detectedHoles.some(h => Math.abs(h.x - xVal) < step * 6)) {
+              detectedHoles.push({ x: xVal, y: holeY });
+            }
+          }
           if (started) {
             ctx.stroke();
             ctx.beginPath();
@@ -1274,6 +1394,100 @@ function renderInlineGraph(canvas, exprString) {
       }
     }
     ctx.stroke();
+
+    // Also inspect integer/half-integer rational denominator zeros for exact removable holes (e.g. (x^2-1)/(x-1) at x=1)
+    if (cleanExpr.includes("/")) {
+      for (let probeX = Math.ceil(xMin * 2) / 2; probeX <= Math.floor(xMax * 2) / 2; probeX += 0.5) {
+        try {
+          const yExact = evalAt(probeX);
+          if (typeof yExact !== "number" || !isFinite(yExact) || isNaN(yExact)) {
+            const eps = 1e-4;
+            const yL = evalAt(probeX - eps);
+            const yR = evalAt(probeX + eps);
+            if (typeof yL === "number" && typeof yR === "number" && isFinite(yL) && isFinite(yR) && Math.abs(yL - yR) < 0.05) {
+              const holeY = (yL + yR) / 2;
+              if (holeY >= yMin && holeY <= yMax && !detectedHoles.some(h => Math.abs(h.x - probeX) < 0.15)) {
+                detectedHoles.push({ x: probeX, y: holeY });
+              }
+            } else if (!detectedAsymptotes.some(a => Math.abs(a - probeX) < 0.25) && detectedAsymptotes.length < 8) {
+              detectedAsymptotes.push(probeX);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Draw dashed vertical asymptotes
+    if (detectedAsymptotes.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = isDark ? "rgba(248, 113, 113, 0.55)" : "rgba(220, 38, 38, 0.45)";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 4]);
+      for (const ax of detectedAsymptotes) {
+        const canAx = toCanvasX(ax);
+        if (canAx >= 2 && canAx <= width - 2) {
+          ctx.beginPath();
+          ctx.moveTo(canAx, 0);
+          ctx.lineTo(canAx, height);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Draw hollow open circles for removable domain holes
+    if (detectedHoles.length > 0) {
+      ctx.save();
+      ctx.font = "bold 9px Inter, sans-serif";
+      ctx.textAlign = "center";
+      for (const hole of detectedHoles) {
+        const hx = toCanvasX(hole.x);
+        const hy = toCanvasY(hole.y);
+        if (hx >= 4 && hx <= width - 4 && hy >= 4 && hy <= height - 4) {
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5, 0, 2 * Math.PI);
+          ctx.fillStyle = bgCol;
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = isDark ? "#fbbf24" : "#dc2626";
+          ctx.stroke();
+
+          ctx.fillStyle = isDark ? "#fbbf24" : "#b91c1c";
+          const lbl = `hole (${Number(hole.x.toFixed(2))}, ${Number(hole.y.toFixed(2))})`;
+          ctx.fillText(lbl, hx, Math.max(11, hy - 9));
+        }
+      }
+      ctx.restore();
+    }
+
+    // Draw synchronized Unit Circle highlight point on Cartesian wave
+    if (highlightTheta !== null) {
+      try {
+        const hy = evalAt(highlightTheta);
+        if (typeof hy === "number" && isFinite(hy)) {
+          const hx = toCanvasX(highlightTheta);
+          const cy = toCanvasY(hy);
+          if (hx >= 0 && hx <= width && cy >= 0 && cy <= height) {
+            ctx.save();
+            ctx.strokeStyle = isDark ? "rgba(251, 191, 36, 0.5)" : "rgba(217, 119, 6, 0.45)";
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(hx, clampedY0);
+            ctx.lineTo(hx, cy);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(hx, cy, 5.5, 0, 2 * Math.PI);
+            ctx.fillStyle = isDark ? "#f59e0b" : "#d97706";
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = "#ffffff";
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      } catch (_) {}
+    }
 
     // Render 5 Reference Key Points for Trigonometric Waves
     if (trigPeriodMatch && bFactor > 0) {
@@ -1296,7 +1510,7 @@ function renderInlineGraph(canvas, exprString) {
       for (let k = 0; k <= 4; k++) {
         const px = k * hLen;
         try {
-          const py = compiled.evaluate({ x: px });
+          const py = evalAt(px);
           if (typeof py === "number" && isFinite(py)) {
             const canX = toCanvasX(px);
             const canY = toCanvasY(py);
@@ -2270,7 +2484,19 @@ function appendMessage(role, text, images = null, metadata = {}) {
       canvas.width = 360;
       canvas.height = 200;
       
-      const success = renderInlineGraph(canvas, exprToGraph);
+      const freeParams = extractGraphFreeParams(exprToGraph);
+      const paramScope = {};
+      freeParams.forEach(p => { paramScope[p] = 1; });
+      const hasTrig = /\b(?:sin|cos|tan)\b/i.test(exprToGraph);
+      let currentTheta = hasTrig ? Math.PI / 4 : null;
+      let ucOpen = false;
+
+      const redrawCardGraph = () => renderInlineGraph(canvas, exprToGraph, {
+        paramScope,
+        highlightTheta: ucOpen ? currentTheta : null
+      });
+
+      const success = redrawCardGraph();
       if (success) {
         const infoRow = document.createElement("div");
         infoRow.className = "msg-graph-footer";
@@ -2279,6 +2505,63 @@ function appendMessage(role, text, images = null, metadata = {}) {
         caption.className = "msg-graph-caption";
         const labelPrefix = /=/.test(exprToGraph) ? "" : "f(x) = ";
         caption.innerHTML = `<strong>📈 Rendered Graph:</strong> <code>${labelPrefix}${escapeHtml(exprToGraph)}</code>`;
+
+        const actionsWrap = document.createElement("div");
+        actionsWrap.className = "msg-graph-actions";
+
+        let ucWrap = null;
+        if (hasTrig) {
+          const ucToggleBtn = document.createElement("button");
+          ucToggleBtn.type = "button";
+          ucToggleBtn.className = "msg-graph-toggle-btn";
+          ucToggleBtn.textContent = "Unit Circle";
+          ucToggleBtn.title = "Toggle synchronized unit circle view";
+          ucToggleBtn.setAttribute("aria-expanded", "false");
+
+          ucWrap = document.createElement("div");
+          ucWrap.className = "msg-graph-unit-circle-wrap";
+
+          const ucCanvas = document.createElement("canvas");
+          ucCanvas.width = 132;
+          ucCanvas.height = 132;
+          ucCanvas.style.borderRadius = "6px";
+          ucCanvas.style.border = "1px solid var(--border-color)";
+
+          const ucControls = document.createElement("div");
+          ucControls.className = "msg-graph-uc-controls";
+          const ucReadout = document.createElement("div");
+          const ucSlider = document.createElement("input");
+          ucSlider.type = "range";
+          ucSlider.min = "0";
+          ucSlider.max = String((2 * Math.PI).toFixed(4));
+          ucSlider.step = "0.02";
+          ucSlider.value = String(currentTheta.toFixed(4));
+
+          const syncUc = () => {
+            const deg = Math.round((currentTheta * 180) / Math.PI);
+            ucReadout.innerHTML = `<strong>θ = ${currentTheta.toFixed(2)} rad (${deg}°)</strong><br>cos(θ) = ${Math.cos(currentTheta).toFixed(2)} · sin(θ) = ${Math.sin(currentTheta).toFixed(2)}`;
+            renderSynchronizedUnitCircle(ucCanvas, currentTheta, exprToGraph, paramScope);
+            redrawCardGraph();
+          };
+          ucSlider.addEventListener("input", () => {
+            currentTheta = parseFloat(ucSlider.value);
+            syncUc();
+          });
+
+          ucControls.appendChild(ucReadout);
+          ucControls.appendChild(ucSlider);
+          ucWrap.appendChild(ucCanvas);
+          ucWrap.appendChild(ucControls);
+
+          ucToggleBtn.addEventListener("click", () => {
+            ucOpen = !ucOpen;
+            ucWrap.classList.toggle("open", ucOpen);
+            ucToggleBtn.classList.toggle("active", ucOpen);
+            ucToggleBtn.setAttribute("aria-expanded", ucOpen ? "true" : "false");
+            syncUc();
+          });
+          actionsWrap.appendChild(ucToggleBtn);
+        }
 
         const openBtn = document.createElement("button");
         openBtn.className = "msg-graph-open-btn";
@@ -2295,11 +2578,43 @@ function appendMessage(role, text, images = null, metadata = {}) {
             if (plotBtn) setTimeout(() => plotBtn.click(), 30);
           }
         });
+        actionsWrap.appendChild(openBtn);
 
         infoRow.appendChild(caption);
-        infoRow.appendChild(openBtn);
+        infoRow.appendChild(actionsWrap);
 
         graphCard.appendChild(canvas);
+
+        // Live Parameter Sliders (auto-detected free parameters like k, a, b, c)
+        if (freeParams.length > 0) {
+          const slidersBox = document.createElement("div");
+          slidersBox.className = "msg-graph-sliders";
+          freeParams.forEach((pName) => {
+            const row = document.createElement("div");
+            row.className = "msg-graph-slider-row";
+            const lbl = document.createElement("label");
+            lbl.textContent = `${pName} = 1.0`;
+            const slider = document.createElement("input");
+            slider.type = "range";
+            slider.min = "-5";
+            slider.max = "5";
+            slider.step = "0.1";
+            slider.value = "1";
+            slider.setAttribute("aria-label", `Adjust parameter ${pName}`);
+            slider.addEventListener("input", () => {
+              const v = parseFloat(slider.value);
+              paramScope[pName] = v;
+              lbl.textContent = `${pName} = ${v.toFixed(1)}`;
+              redrawCardGraph();
+            });
+            row.appendChild(lbl);
+            row.appendChild(slider);
+            slidersBox.appendChild(row);
+          });
+          graphCard.appendChild(slidersBox);
+        }
+
+        if (ucWrap) graphCard.appendChild(ucWrap);
         graphCard.appendChild(infoRow);
       } else {
         // If the expression was not a valid 2D scalar function, report failure explicitly
@@ -2852,21 +3167,21 @@ function appendMessage(role, text, images = null, metadata = {}) {
     if (hasTrustReport && isFullVerifiedTrust) {
       const summaryLabel = trustReport.badgeLabel || "Verified";
       auditBtn.classList.add("is-verified");
-      auditBtn.title = "Inspect verification checks and proof details";
+      auditBtn.title = "Click to inspect Proof Audit certificate and verified steps";
       auditBtn.setAttribute("aria-label", `Inspect ${summaryLabel}`);
-      auditBtn.innerHTML = `✓ <span>${escapeHtml(summaryLabel)}</span>`;
+      auditBtn.innerHTML = `✓ <span>${escapeHtml(summaryLabel)}</span><span class="msg-audit-chevron" aria-hidden="true">▾</span>`;
     } else if (isFullyVerified) {
       auditBtn.classList.add("is-verified");
-      auditBtn.title = "Inspect derivation verification audit steps";
+      auditBtn.title = "Click to inspect Proof Audit certificate and verified steps";
       auditBtn.setAttribute("aria-label", "Inspect derivation verification audit steps");
       const stepLabel = totalCount === 1 ? "1 step" : `${totalCount} steps`;
-      auditBtn.innerHTML = `✓ <span>Verified (${stepLabel})</span>`;
+      auditBtn.innerHTML = `✓ <span>Verified (${stepLabel})</span><span class="msg-audit-chevron" aria-hidden="true">▾</span>`;
     } else if (hasTrustReport && isPartiallyVerified) {
       const summaryLabel = trustReport.badgeLabel || `Partially Verified (${badgeSummaryCount}/${badgeSummaryTotal} checks)`;
       auditBtn.classList.add("is-partial");
       auditBtn.title = "Some steps verified; inspect checks and double-check the final result";
       auditBtn.setAttribute("aria-label", `Inspect ${summaryLabel}`);
-      auditBtn.innerHTML = `○ <span>${escapeHtml(summaryLabel)}</span>`;
+      auditBtn.innerHTML = `○ <span>${escapeHtml(summaryLabel)}</span><span class="msg-audit-chevron" aria-hidden="true">▾</span>`;
     } else if (isPartiallyVerified) {
       auditBtn.classList.add("is-partial");
       auditBtn.title = "Some steps verified; inspect derivation and double-check the final result";
@@ -2874,18 +3189,18 @@ function appendMessage(role, text, images = null, metadata = {}) {
       const partialText = badgeSummaryTotal > 0
         ? `Partially Verified (${badgeSummaryCount}/${badgeSummaryTotal} checks)`
         : "Partially Verified";
-      auditBtn.innerHTML = `○ <span>${partialText}</span>`;
+      auditBtn.innerHTML = `○ <span>${partialText}</span><span class="msg-audit-chevron" aria-hidden="true">▾</span>`;
     } else if (isPureUnverified) {
       auditBtn.classList.add("is-unverified");
       auditBtn.title = "No errors detected, though not independently verified — double-check before using";
       auditBtn.setAttribute("aria-label", "Inspect unverified notice and double-check details");
       const unverifiedLabel = (trustBannerSpec && trustBannerSpec.badgeLabel) || "Unverified · Double-check";
-      auditBtn.innerHTML = `○ <span>${escapeHtml(unverifiedLabel)}</span>`;
+      auditBtn.innerHTML = `○ <span>${escapeHtml(unverifiedLabel)}</span><span class="msg-audit-chevron" aria-hidden="true">▾</span>`;
     } else {
       auditBtn.classList.add("is-partial");
       auditBtn.title = "Inspect derivation verification audit steps";
       auditBtn.setAttribute("aria-label", "Inspect derivation verification audit steps");
-      auditBtn.innerHTML = `○ <span>Verification Audit (${verifiedCount} verified, ${unknownCount} unknown, ${rejectedCount} rejected)</span>`;
+      auditBtn.innerHTML = `○ <span>Verification Audit (${verifiedCount} verified, ${unknownCount} unknown, ${rejectedCount} rejected)</span><span class="msg-audit-chevron" aria-hidden="true">▾</span>`;
     }
 
     // Expandable Verification Panel (rendered below actionRow, toggled on click)
@@ -2915,6 +3230,46 @@ function appendMessage(role, text, images = null, metadata = {}) {
     let panelHtml = `<div style="font-size:0.76rem; font-weight:600; color:${headerColor}; margin-bottom:6px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px;"><span>${headerTitle}</span>`
       + (countSummaryText ? `<span style="font-size:0.7rem; color:var(--text-muted); font-weight:normal;">${countSummaryText}</span>` : "")
       + `</div>`;
+
+    // Phase C Proof Audit Engine, CAS Scratchpad, Adversarial Guard & Preserved Domain Chips
+    const pa = metadata.proofAudit || {};
+    const paEngines = Array.isArray(pa.engines) && pa.engines.length > 0
+      ? pa.engines
+      : [...new Set(auditSteps.map(s => s && s.engine).filter(Boolean))];
+    const paTools = Array.isArray(pa.casScratchpadTools) && pa.casScratchpadTools.length > 0
+      ? pa.casScratchpadTools
+      : (Array.isArray(metadata.casScratchpadTools) ? metadata.casScratchpadTools : []);
+    const paGuards = Array.isArray(pa.adversarialGuards) && pa.adversarialGuards.length > 0
+      ? pa.adversarialGuards
+      : (Array.isArray(metadata.adversarialGuards) ? metadata.adversarialGuards : []);
+    const paDomains = Array.isArray(pa.domainRestrictions) && pa.domainRestrictions.length > 0
+      ? pa.domainRestrictions
+      : (Array.isArray(metadata.handoffContract?.domainRestrictions) ? metadata.handoffContract.domainRestrictions : []);
+
+    const enginePretty = {
+      sympy: "SymPy CAS",
+      mathjs: "Math.js Exact",
+      deterministic_ratio: "Ratio/Parametric Verifier",
+      deterministic: "Deterministic Verifier"
+    };
+    const guardPretty = {
+      ANTI_SYCOPHANCY: "Anti-Sycophancy Guard",
+      UNDERDETERMINED_PROBLEM: "Underdetermined Guard",
+      FALSE_PREMISE: "False-Premise Refuted",
+      PROOF_VALIDITY_AUDIT: "Proof-Validity Audit"
+    };
+    const chipItems = [];
+    paEngines.forEach(eng => chipItems.push(`<span class="pythos-audit-chip is-engine">⚙ ${escapeHtml(enginePretty[eng] || eng)}</span>`));
+    if (paTools.length > 0) {
+      chipItems.push(`<span class="pythos-audit-chip is-scratchpad">🧮 CAS Scratchpad: ${escapeHtml(paTools.map(t => t.replace(/_/g, " ")).join(", "))}</span>`);
+    }
+    paGuards.forEach(g => chipItems.push(`<span class="pythos-audit-chip is-guard">🛡 ${escapeHtml(guardPretty[g] || g)}</span>`));
+    if (paDomains.length > 0) {
+      chipItems.push(`<span class="pythos-audit-chip is-domain">⚠ Domain: ${escapeHtml(paDomains.slice(0, 4).join(", "))}</span>`);
+    }
+    if (chipItems.length > 0) {
+      panelHtml += `<div class="pythos-audit-chips">${chipItems.join("")}</div>`;
+    }
 
     if (hasTrustReport) {
       if (trustReport.isNumericalOnly) {
@@ -2982,7 +3337,29 @@ function appendMessage(role, text, images = null, metadata = {}) {
       }
     }
 
+    panelHtml += `<div class="pythos-audit-footer"><button type="button" class="pythos-audit-copy-btn">📋 Copy Proof Certificate</button></div>`;
+
     auditPanel.innerHTML = panelHtml;
+
+    const copyCertBtn = auditPanel.querySelector(".pythos-audit-copy-btn");
+    if (copyCertBtn) {
+      copyCertBtn.addEventListener("click", async () => {
+        const certLines = [
+          `Pythos Proof Audit Certificate (${metadata.verificationState || "VERIFIED"})`,
+          `Checks: ${verifiedCount} verified, ${unknownCount} unknown, ${rejectedCount} rejected (${totalCount} total)`,
+          paEngines.length ? `Engines: ${paEngines.join(", ")}` : null,
+          paTools.length ? `CAS Scratchpad: ${paTools.join(", ")}` : null,
+          paGuards.length ? `Safeguards: ${paGuards.join(", ")}` : null,
+          paDomains.length ? `Domain Restrictions: ${paDomains.join(", ")}` : null,
+          ...auditSteps.map(s => `  [${s.verdict}] Step ${s.stepIndex + 1} (${s.claimType || s.engine || "check"}): ${s.expressionEvaluated || s.rawClaim || ""}`)
+        ].filter(Boolean).join("\n");
+        try {
+          await navigator.clipboard.writeText(certLines);
+          copyCertBtn.textContent = "✓ Certificate Copied";
+          setTimeout(() => { copyCertBtn.textContent = "📋 Copy Proof Certificate"; }, 1800);
+        } catch (_) {}
+      });
+    }
 
     auditBtn.addEventListener("click", () => {
       const isVisible = auditPanel.style.display !== "none";
@@ -4897,6 +5274,10 @@ async function askPythos(userText) {
       let metaVerificationState = null;
       let metaVerificationSummary = null;
       let metaHandoffContract = null;
+      let metaProofAudit = null;
+      let metaCasScratchpadUsed = false;
+      let metaCasScratchpadTools = [];
+      let metaAdversarialGuards = [];
       let metaIsTutorHint = false;
 
       let isStreamDone = false;
@@ -5011,6 +5392,10 @@ async function askPythos(userText) {
             if (ev.withholdingDetails) metaWithholdingDetails = ev.withholdingDetails;
             if (ev.verificationSummary) metaVerificationSummary = ev.verificationSummary;
             if (ev.handoffContract) metaHandoffContract = ev.handoffContract;
+            if (ev.proofAudit) metaProofAudit = ev.proofAudit;
+            if (ev.casScratchpadUsed) metaCasScratchpadUsed = true;
+            if (Array.isArray(ev.casScratchpadTools)) metaCasScratchpadTools = ev.casScratchpadTools;
+            if (Array.isArray(ev.adversarialGuards)) metaAdversarialGuards = ev.adversarialGuards;
             if (ev.isTutorHint) metaIsTutorHint = true;
 
             // CRITICAL-01: Replace streamedText and visible DOM content when withheld, recovered, or finalContent differs
@@ -5117,6 +5502,10 @@ async function askPythos(userText) {
             if (ev.verificationState) metaVerificationState = ev.verificationState;
             if (ev.verificationSummary) metaVerificationSummary = ev.verificationSummary;
             if (ev.handoffContract) metaHandoffContract = ev.handoffContract;
+            if (ev.proofAudit) metaProofAudit = ev.proofAudit;
+            if (ev.casScratchpadUsed) metaCasScratchpadUsed = true;
+            if (Array.isArray(ev.casScratchpadTools)) metaCasScratchpadTools = ev.casScratchpadTools;
+            if (Array.isArray(ev.adversarialGuards)) metaAdversarialGuards = ev.adversarialGuards;
             if (ev.isTutorHint) metaIsTutorHint = true;
             if (typeof ev.finalContent === "string" && ev.finalContent.trim()) {
               streamedText = ev.finalContent;
@@ -5202,6 +5591,10 @@ async function askPythos(userText) {
             verificationState: metaVerificationState,
             verificationSummary: metaVerificationSummary,
             handoffContract: metaHandoffContract,
+            proofAudit: metaProofAudit,
+            casScratchpadUsed: metaCasScratchpadUsed,
+            casScratchpadTools: metaCasScratchpadTools,
+            adversarialGuards: metaAdversarialGuards,
             isTutorHint: metaIsTutorHint
           });
 
@@ -5263,6 +5656,10 @@ async function askPythos(userText) {
           verificationState: data.verificationState || null,
           verificationSummary: data.verificationSummary || null,
           handoffContract: data.handoffContract || null,
+          proofAudit: data.proofAudit || null,
+          casScratchpadUsed: Boolean(data.casScratchpadUsed),
+          casScratchpadTools: Array.isArray(data.casScratchpadTools) ? data.casScratchpadTools : [],
+          adversarialGuards: Array.isArray(data.adversarialGuards) ? data.adversarialGuards : [],
           isTutorHint: Boolean(data.isTutorHint)
         });
 
@@ -7130,6 +7527,124 @@ checkAskPythosBtn.addEventListener("click", () => {
     askPythos(`I was solving ${equation} and guessed that ${variable} = ${proposedVal}, but that yielded ${leftVal} instead of ${rightVal}. Can you guide me on where I went wrong?`);
   }
 });
+
+// =====================================
+// PHASE C (v1.9.18) — STEP-BY-STEP DERIVATION WORKBENCH
+// =====================================
+const checkTabQuickBtn = document.getElementById("checkTabQuickBtn");
+const checkTabStepsBtn = document.getElementById("checkTabStepsBtn");
+const checkQuickPane = document.getElementById("checkQuickPane");
+const checkStepsPane = document.getElementById("checkStepsPane");
+const workbenchProblemInput = document.getElementById("workbenchProblemInput");
+const workbenchStepsInput = document.getElementById("workbenchStepsInput");
+const workbenchLoadSampleBtn = document.getElementById("workbenchLoadSampleBtn");
+const workbenchAuditBtn = document.getElementById("workbenchAuditBtn");
+const workbenchResultArea = document.getElementById("workbenchResultArea");
+
+function switchCheckWorkTab(mode) {
+  const isSteps = mode === "steps";
+  if (checkTabQuickBtn) {
+    checkTabQuickBtn.classList.toggle("active", !isSteps);
+    checkTabQuickBtn.setAttribute("aria-selected", !isSteps ? "true" : "false");
+  }
+  if (checkTabStepsBtn) {
+    checkTabStepsBtn.classList.toggle("active", isSteps);
+    checkTabStepsBtn.setAttribute("aria-selected", isSteps ? "true" : "false");
+  }
+  if (checkQuickPane) checkQuickPane.style.display = isSteps ? "none" : "block";
+  if (checkStepsPane) checkStepsPane.style.display = isSteps ? "block" : "none";
+}
+
+if (checkTabQuickBtn) checkTabQuickBtn.addEventListener("click", () => switchCheckWorkTab("quick"));
+if (checkTabStepsBtn) checkTabStepsBtn.addEventListener("click", () => switchCheckWorkTab("steps"));
+
+if (workbenchLoadSampleBtn && workbenchProblemInput && workbenchStepsInput) {
+  workbenchLoadSampleBtn.addEventListener("click", () => {
+    workbenchProblemInput.value = "(x^2 - 5*x + 6)/(x - 2) = 1";
+    workbenchStepsInput.value = "((x - 2)*(x - 3))/(x - 2) = 1\nx - 3 = 1\nx = 4";
+  });
+}
+
+async function runDerivationWorkbenchAudit() {
+  if (!workbenchProblemInput || !workbenchStepsInput || !workbenchResultArea) return;
+  const problem = workbenchProblemInput.value.trim();
+  const steps = workbenchStepsInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+
+  if (!problem || steps.length === 0) {
+    workbenchResultArea.style.display = "flex";
+    workbenchResultArea.innerHTML = `<div class="workbench-step-card is-invalid"><div class="workbench-step-reason">Enter an original problem and at least one step (one per line).</div></div>`;
+    return;
+  }
+
+  if (workbenchAuditBtn) {
+    workbenchAuditBtn.disabled = true;
+    workbenchAuditBtn.textContent = "Auditing with SymPy CAS...";
+  }
+  workbenchResultArea.style.display = "flex";
+  workbenchResultArea.innerHTML = `<div class="workbench-step-card"><div class="workbench-step-reason">Checking every step symbolically...</div></div>`;
+
+  try {
+    const apiBase = getPythosApiBase();
+    const res = await fetch(`${apiBase}/api/check-steps`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ problem, steps })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      workbenchResultArea.innerHTML = `<div class="workbench-step-card is-invalid"><div class="workbench-step-reason">${escapeHtml(data.error || "Unable to audit derivation steps.")}</div></div>`;
+      return;
+    }
+
+    workbenchResultArea.innerHTML = "";
+    if (Array.isArray(data.originalDomainRestrictions) && data.originalDomainRestrictions.length > 0) {
+      const domBar = document.createElement("div");
+      domBar.className = "workbench-domain-bar";
+      domBar.innerHTML = `<strong>⚠ Preserved Domain Restrictions:</strong> <code>${escapeHtml(data.originalDomainRestrictions.join(", "))}</code>`;
+      workbenchResultArea.appendChild(domBar);
+    }
+
+    (data.steps || []).forEach((st) => {
+      const card = document.createElement("div");
+      const statusCls = st.status === "EQUIVALENT"
+        ? "is-equivalent"
+        : (st.status === "DOMAIN_WARNING"
+            ? "is-domain-warning"
+            : (st.status === "WARNING" ? "is-warning" : (st.status === "INVALID" ? "is-invalid" : "is-unknown")));
+      const icon = st.status === "EQUIVALENT" ? "✓" : (st.status === "INVALID" ? "✗" : (st.status === "UNKNOWN" ? "○" : "⚠"));
+      card.className = `workbench-step-card ${statusCls}`;
+      card.innerHTML = `
+        <div class="workbench-step-top">
+          <span class="workbench-step-math">Step ${st.index}: ${escapeHtml(st.raw)}</span>
+          <span class="workbench-step-badge">${icon} ${escapeHtml(st.badge || st.status)}</span>
+        </div>
+        <div class="workbench-step-reason">${escapeHtml(st.reason || "")}</div>
+      `;
+      if (st.status !== "EQUIVALENT") {
+        const hintBtn = document.createElement("button");
+        hintBtn.type = "button";
+        hintBtn.className = "workbench-hint-btn";
+        hintBtn.textContent = `Ask Pythos for a hint on Step ${st.index} ↵`;
+        hintBtn.addEventListener("click", () => {
+          askPythos(`I'm working on: ${problem}. On step ${st.index} I wrote "${st.raw}" and got flagged (${st.badge}: ${st.reason}). Can you give me a hint without spoiling the whole answer?`);
+        });
+        card.appendChild(hintBtn);
+      }
+      workbenchResultArea.appendChild(card);
+    });
+  } catch (err) {
+    workbenchResultArea.innerHTML = `<div class="workbench-step-card is-invalid"><div class="workbench-step-reason">Could not reach the symbolic checker. Please try again.</div></div>`;
+  } finally {
+    if (workbenchAuditBtn) {
+      workbenchAuditBtn.disabled = false;
+      workbenchAuditBtn.textContent = "Audit Every Step (SymPy CAS)";
+    }
+  }
+}
+
+if (workbenchAuditBtn) {
+  workbenchAuditBtn.addEventListener("click", runDerivationWorkbenchAudit);
+}
 
 // =====================================
 // // THEME SWITCHER (DARK / LIGHT MODE)

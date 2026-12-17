@@ -3220,7 +3220,7 @@ function buildDeterministicResponse(intent) {
       if (intent.isHowTo) {
         response += `\n\n### How to Graph This Function:\n1. **Amplitude:** $|A| = ${amp}$ (oscillates vertically between $y = -${amp}$ and $y = ${amp}$).\n2. **Period:** $P = \\frac{2\\pi}{B} = ${periodStr}$.\n3. **Five Key Points (one full cycle):** Divide the period into 4 equal sub-intervals:\n   ${keyPointsStr}`;
       } else {
-        response += `\n\n- **Amplitude:** $|A| = ${amp}$\n- **Period:** $P = ${periodStr}` + (keyPointsStr ? `\n- **Five Key Points (one full cycle):** ${keyPointsStr}` : '');
+        response += `\n\n- **Amplitude:** $|A| = ${amp}$\n- **Period:** $P = ${periodStr}$` + (keyPointsStr ? `\n- **Five Key Points (one full cycle):** ${keyPointsStr}` : '');
       }
     } else {
       if (intent.isHowTo) {

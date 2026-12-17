@@ -68,7 +68,7 @@
         "url": "https://pythos.lanzar.me/",
         "applicationCategory": "EducationalApplication",
         "operatingSystem": "All modern web browsers",
-        "softwareVersion": "1.9.17",
+        "softwareVersion": "1.9.18",
         "dateModified": "2026-12-14",
         "description": "Free AI mathematics and physics tutor providing Socratic step-by-step guidance, deterministic computer algebra verification, 2D function plotting, and study tools.",
         "inLanguage": "en",
@@ -181,7 +181,7 @@
   <!-- Pythos Classical Visualization Engine (Consolidated Bundle) -->
   <script defer src="vizEngine/vizEngine.bundle.js"></script>
   <!-- Pythos Smart Math Input Engine (Auto-formatting & Live KaTeX preview) -->
-  <script defer src="js/mathInputEngine.js?v=1.9.17"></script>
+  <script defer src="js/mathInputEngine.js?v=1.9.18"></script>
 
   <!-- =====================================
      Styles
@@ -1290,6 +1290,275 @@
       font-weight: 600;
       color: var(--primary-color);
       user-select: none;
+    }
+
+    /* Phase C (v1.9.18) — Proof Audit Drawer Chips, Workbench & Dynamic Graph Controls */
+    .pythos-audit-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin: 4px 0 8px 0;
+    }
+    .pythos-audit-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.69rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      border: 1px solid var(--border-color);
+      background: rgba(148, 163, 184, 0.12);
+      color: var(--text-color);
+    }
+    .pythos-audit-chip.is-engine {
+      border-color: rgba(22, 163, 74, 0.35);
+      background: rgba(22, 163, 74, 0.10);
+      color: #15803d;
+    }
+    .pythos-audit-chip.is-scratchpad {
+      border-color: rgba(14, 165, 233, 0.38);
+      background: rgba(14, 165, 233, 0.10);
+      color: #0369a1;
+    }
+    .pythos-audit-chip.is-guard {
+      border-color: rgba(147, 51, 234, 0.35);
+      background: rgba(147, 51, 234, 0.10);
+      color: #7e22ce;
+    }
+    .pythos-audit-chip.is-domain {
+      border-color: rgba(217, 119, 6, 0.4);
+      background: rgba(245, 158, 11, 0.12);
+      color: #b45309;
+    }
+    [data-theme="dark"] .pythos-audit-chip.is-engine { color: #4ade80; }
+    [data-theme="dark"] .pythos-audit-chip.is-scratchpad { color: #38bdf8; }
+    [data-theme="dark"] .pythos-audit-chip.is-guard { color: #c084fc; }
+    [data-theme="dark"] .pythos-audit-chip.is-domain { color: #fbbf24; }
+    .pythos-audit-footer {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border-color);
+    }
+    .pythos-audit-copy-btn {
+      font-size: 0.71rem;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .pythos-audit-copy-btn:hover {
+      color: var(--text-color);
+      border-color: var(--primary-color);
+    }
+    .msg-audit-chevron {
+      font-size: 0.65rem;
+      opacity: 0.75;
+      margin-left: 2px;
+      transition: transform 0.15s ease;
+    }
+    .msg-audit-btn.active .msg-audit-chevron {
+      transform: rotate(180deg);
+    }
+
+    /* Check My Work 2-Tab Derivation Workbench */
+    .check-tabs {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 10px;
+      padding: 3px;
+      border-radius: 8px;
+      background: rgba(148, 163, 184, 0.12);
+    }
+    .check-tab-btn {
+      flex: 1;
+      padding: 6px 8px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .check-tab-btn.active {
+      background: var(--bg-color);
+      color: var(--text-color);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+    }
+    .workbench-textarea {
+      width: 100%;
+      min-height: 92px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      background: var(--input-bg, var(--bg-color));
+      color: var(--text-color);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      resize: vertical;
+      box-sizing: border-box;
+    }
+    .workbench-sample-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 4px;
+    }
+    .workbench-sample-btn {
+      font-size: 0.7rem;
+      background: none;
+      border: none;
+      color: var(--primary-color);
+      cursor: pointer;
+      padding: 0;
+      text-decoration: underline;
+    }
+    .workbench-results {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 230px;
+      overflow-y: auto;
+    }
+    .workbench-domain-bar {
+      font-size: 0.73rem;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(217, 119, 6, 0.35);
+      background: rgba(245, 158, 11, 0.10);
+      color: #b45309;
+    }
+    [data-theme="dark"] .workbench-domain-bar { color: #fbbf24; }
+    .workbench-step-card {
+      padding: 7px 9px;
+      border-radius: 6px;
+      border-left: 3px solid #64748b;
+      background: rgba(148, 163, 184, 0.08);
+      font-size: 0.77rem;
+    }
+    .workbench-step-card.is-equivalent { border-left-color: #16a34a; background: rgba(22, 163, 74, 0.09); }
+    .workbench-step-card.is-warning,
+    .workbench-step-card.is-domain-warning { border-left-color: #d97706; background: rgba(245, 158, 11, 0.10); }
+    .workbench-step-card.is-invalid { border-left-color: #dc2626; background: rgba(239, 68, 68, 0.10); }
+    .workbench-step-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+    .workbench-step-math {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-weight: 600;
+      word-break: break-word;
+    }
+    .workbench-step-badge {
+      font-size: 0.67rem;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      white-space: nowrap;
+      background: rgba(148, 163, 184, 0.2);
+    }
+    .workbench-step-card.is-equivalent .workbench-step-badge { color: #15803d; background: rgba(22, 163, 74, 0.16); }
+    .workbench-step-card.is-warning .workbench-step-badge,
+    .workbench-step-card.is-domain-warning .workbench-step-badge { color: #b45309; background: rgba(245, 158, 11, 0.18); }
+    .workbench-step-card.is-invalid .workbench-step-badge { color: #b91c1c; background: rgba(239, 68, 68, 0.18); }
+    [data-theme="dark"] .workbench-step-card.is-equivalent .workbench-step-badge { color: #4ade80; }
+    [data-theme="dark"] .workbench-step-card.is-warning .workbench-step-badge,
+    [data-theme="dark"] .workbench-step-card.is-domain-warning .workbench-step-badge { color: #fbbf24; }
+    [data-theme="dark"] .workbench-step-card.is-invalid .workbench-step-badge { color: #f87171; }
+    .workbench-step-reason {
+      color: var(--text-muted);
+      font-size: 0.72rem;
+      line-height: 1.35;
+    }
+    .workbench-hint-btn {
+      margin-top: 4px;
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border-color);
+      background: transparent;
+      color: var(--primary-color);
+      cursor: pointer;
+    }
+
+    /* Dynamic Graph Sliders & Synchronized Unit Circle */
+    .msg-graph-sliders {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px 4px 10px;
+      border-top: 1px dashed var(--border-color);
+      font-size: 0.76rem;
+    }
+    .msg-graph-slider-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .msg-graph-slider-row label {
+      min-width: 58px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 600;
+      color: var(--text-color);
+    }
+    .msg-graph-slider-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--primary-color);
+      cursor: pointer;
+    }
+    .msg-graph-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .msg-graph-toggle-btn {
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      background: transparent;
+      color: var(--text-color);
+      cursor: pointer;
+    }
+    .msg-graph-toggle-btn.active {
+      border-color: var(--primary-color);
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--primary-color);
+    }
+    .msg-graph-unit-circle-wrap {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-top: 1px dashed var(--border-color);
+      flex-wrap: wrap;
+    }
+    .msg-graph-unit-circle-wrap.open {
+      display: flex;
+    }
+    .msg-graph-uc-controls {
+      flex: 1;
+      min-width: 150px;
+      font-size: 0.74rem;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
     }
 
     .pythos-audit-body {
@@ -5247,7 +5516,7 @@
           <a href="accessibility.html">Accessibility</a>
           <a href="license.html">License</a>
           <a href="https://www.facebook.com/PythosAI/" target="_blank" rel="noopener noreferrer" title="Official Facebook Page" aria-label="Facebook — Official Facebook Page">Facebook</a>
-          <a href="changelog.html#pythos-1-9-7" title="View Changelog" aria-label="v1.9.17 — Version 1.9.17 Release Notes">v1.9.17</a>
+          <a href="changelog.html#pythos-1-9-7" title="View Changelog" aria-label="v1.9.18 — Version 1.9.18 Release Notes">v1.9.18</a>
         </nav>
       </div>
     </aside>
@@ -5267,7 +5536,7 @@
           <div class="header-info">
             <div class="header-title-row">
               <h1>PYTHOS</h1>
-              <a href="changelog.html#pythos-1-9-7" style="font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; border: 1px solid var(--border-color); text-decoration: none; color: var(--text-muted); font-family: 'Inter', sans-serif; font-weight: 500;" title="Release Notes (v1.9.17)" aria-label="v1.9.17 — Version 1.9.17 Release Notes">v1.9.17</a>
+              <a href="changelog.html#pythos-1-9-7" style="font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; border: 1px solid var(--border-color); text-decoration: none; color: var(--text-muted); font-family: 'Inter', sans-serif; font-weight: 500;" title="Release Notes (v1.9.18)" aria-label="v1.9.18 — Version 1.9.18 Release Notes">v1.9.18</a>
             </div>
             <p>Mathematics &amp; Physics Oracle</p>
           </div>
@@ -5787,35 +6056,58 @@
     </div>
   </div>
 
-  <!-- FLOATING TOOL WINDOW: CHECK MY WORK -->
-  <div id="floatCheckWindow" class="floating-window" role="region" aria-label="Check My Work Step Verifier" tabindex="-1" style="display: none; top: 140px; right: 60px; width: 380px;" data-clarity-mask="true">
+  <!-- FLOATING TOOL WINDOW: CHECK MY WORK (Answer Check + Step-by-Step Derivation Workbench) -->
+  <div id="floatCheckWindow" class="floating-window" role="region" aria-label="Check My Work Step Verifier" tabindex="-1" style="display: none; top: 140px; right: 60px; width: 410px;" data-clarity-mask="true">
     <div class="window-header">
       <div class="window-title" id="checkWindowTitle">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-        Check My Work (Step Verifier)
+        Check My Work (Workbench)
       </div>
       <div class="window-controls">
         <button class="win-btn win-close" id="checkCloseBtn" title="Close Verifier" aria-label="Close Check My Work window">×</button>
       </div>
     </div>
     <div class="window-body">
-      <div class="check-group">
-        <label for="checkEqInput">Original Equation / Expression:</label>
-        <input type="text" id="checkEqInput" class="check-input" placeholder="e.g. 2*x + 7 = 19" value="2*x + 7 = 19" />
+      <div class="check-tabs" role="tablist" aria-label="Check My Work Modes">
+        <button type="button" id="checkTabQuickBtn" class="check-tab-btn active" role="tab" aria-selected="true">Quick Answer</button>
+        <button type="button" id="checkTabStepsBtn" class="check-tab-btn" role="tab" aria-selected="false">Step-by-Step Workbench</button>
       </div>
-      <div class="check-row">
-        <div style="flex:1;">
-          <label for="checkVarInput">Variable:</label>
-          <input type="text" id="checkVarInput" class="check-input" placeholder="x" value="x" />
+
+      <div id="checkQuickPane">
+        <div class="check-group">
+          <label for="checkEqInput">Original Equation / Expression:</label>
+          <input type="text" id="checkEqInput" class="check-input" placeholder="e.g. 2*x + 7 = 19" value="2*x + 7 = 19" />
         </div>
-        <div style="flex:2;">
-          <label for="checkAnsInput">Your Answer:</label>
-          <input type="text" id="checkAnsInput" class="check-input" placeholder="e.g. 6, 3/2, or pi/6" value="6" />
+        <div class="check-row">
+          <div style="flex:1;">
+            <label for="checkVarInput">Variable:</label>
+            <input type="text" id="checkVarInput" class="check-input" placeholder="x" value="x" />
+          </div>
+          <div style="flex:2;">
+            <label for="checkAnsInput">Your Answer:</label>
+            <input type="text" id="checkAnsInput" class="check-input" placeholder="e.g. 6, 3/2, or pi/6" value="6" />
+          </div>
         </div>
+        <button id="checkRunBtn" class="check-run-btn" aria-label="Check Answer — Verify equation substitution">Check Answer</button>
+        <div id="checkResultArea" class="check-result-area" style="display:none;" role="status" aria-live="polite"></div>
+        <button id="checkAskPythosBtn" class="win-btn win-send" style="display:none; width:100%; margin-top:8px;" title="Have Pythos explain the error" aria-label="Ask Pythos to Explain Step">Ask Pythos to Explain Step ↵</button>
       </div>
-      <button id="checkRunBtn" class="check-run-btn" aria-label="Check Answer — Verify equation substitution">Check Answer</button>
-      <div id="checkResultArea" class="check-result-area" style="display:none;" role="status" aria-live="polite"></div>
-      <button id="checkAskPythosBtn" class="win-btn win-send" style="display:none; width:100%; margin-top:8px;" title="Have Pythos explain the error" aria-label="Ask Pythos to Explain Step">Ask Pythos to Explain Step ↵</button>
+
+      <div id="checkStepsPane" style="display:none;">
+        <div class="check-group">
+          <div class="workbench-sample-row">
+            <label for="workbenchProblemInput">Original Problem:</label>
+            <button type="button" id="workbenchLoadSampleBtn" class="workbench-sample-btn">Load domain-trap example</button>
+          </div>
+          <input type="text" id="workbenchProblemInput" class="check-input" placeholder="e.g. (x^2 - 5x + 6)/(x - 2) = 1" value="(x^2 - 5x + 6)/(x - 2) = 1" />
+        </div>
+        <div class="check-group">
+          <label for="workbenchStepsInput">Your Steps (one per line):</label>
+          <textarea id="workbenchStepsInput" class="workbench-textarea" placeholder="((x-2)(x-3))/(x-2) = 1&#10;x - 3 = 1&#10;x = 4"></textarea>
+        </div>
+        <button type="button" id="workbenchAuditBtn" class="check-run-btn" aria-label="Audit every derivation step with SymPy CAS">Audit Every Step (SymPy CAS)</button>
+        <div id="workbenchResultArea" class="workbench-results" style="display:none;" role="status" aria-live="polite"></div>
+      </div>
     </div>
   </div>
 
@@ -6194,7 +6486,7 @@
   <!-- =====================================
      Scripts
 ===================================== -->
-<script type="module" src="app.js?v=1.9.17"></script>
+<script type="module" src="app.js?v=1.9.18"></script>
 
   <!-- CLASSICAL SIMULATION LAB MODAL (PhET-style Interactive Lab Shelf) -->
   <div id="simLabOverlay" class="sim-lab-overlay" role="dialog" aria-modal="true" aria-labelledby="simLabHeading" tabindex="-1">

@@ -41,8 +41,9 @@ const {
   buildConversationalProfile,
   sanitizeInternalToolLeakage
 } = require('./conversationalEngine');
-const { runCasScratchpad } = require('./casScratchpadEngine');
+const { runCasScratchpad, shutdownCasScratchpadWorker } = require('./casScratchpadEngine');
 const { evaluateAdversarialGuards } = require('./adversarialGuard');
+const { auditDerivationSteps } = require('./derivationWorkbench');
 const PORT = process.env.PORT || 3006;
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 180000; // 180s timeout for vision models
 const REVISION_TIMEOUT_MS = parseInt(process.env.REVISION_TIMEOUT_MS, 10) || 25000; // 25s bounded timeout for revision calls
@@ -2607,6 +2608,33 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
         if (gatePassed && delivery && delivery.delivered) {
           console.log(`[DETERMINISTIC GATE] Verified candidate delivered: '${candidateAnswer}' (${delivery.reason})`);
           const fastPathBuild = getRuntimeBuildMetadata();
+          const fastPathVerifiedCount = (verificationResults || []).filter(v => v && v.verified === true).length;
+          const fastPathTotalCount = (verificationResults || []).length;
+          const fastPathProofAudit = {
+            version: '1.0',
+            requestId,
+            state: 'VERIFIED',
+            verifiedCount: fastPathVerifiedCount,
+            unknownCount: 0,
+            rejectedCount: 0,
+            totalCount: fastPathTotalCount,
+            engines: [...new Set([
+              'deterministic',
+              ...(verificationAudit || []).map(a => a.engine).filter(Boolean)
+            ])],
+            casScratchpadTools: deterministicIntent?.type ? [deterministicIntent.type.toLowerCase()] : [],
+            adversarialGuards: [],
+            domainRestrictions: [],
+            steps: (verificationAudit || []).map((a, idx) => ({
+              step: idx + 1,
+              claimType: a.claimType || 'claim',
+              engine: a.engine || 'deterministic',
+              status: a.verified ? 'VERIFIED' : (a.status || 'UNKNOWN'),
+              expression: (a.rawMatch || '').slice(0, 140),
+              details: (a.details || '').slice(0, 220)
+            })),
+            verifiedAt: new Date().toISOString()
+          };
           if (isStreaming) {
             res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
             res.setHeader('Transfer-Encoding', 'chunked');
@@ -2621,13 +2649,14 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
               verificationState: 'VERIFIED',
               verificationSummary: {
                 state: 'VERIFIED',
-                verifiedCount: (verificationResults || []).filter(v => v && v.verified === true).length,
+                verifiedCount: fastPathVerifiedCount,
                 unknownCount: 0,
                 rejectedCount: 0,
-                totalCount: (verificationResults || []).length,
+                totalCount: fastPathTotalCount,
                 primaryClaimVerified: true,
                 disclosure: null
               },
+              proofAudit: fastPathProofAudit,
               claims,
               verification: verificationResults,
               verificationAudit,
@@ -2640,8 +2669,6 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
             return res.end();
           }
 
-          const fastPathVerifiedCount = (verificationResults || []).filter(v => v && v.verified === true).length;
-          const fastPathTotalCount = (verificationResults || []).length;
           return res.status(200).json({
             requestId,
             latencyMs: Date.now() - startTime,
@@ -2662,6 +2689,7 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
               primaryClaimVerified: true,
               disclosure: null
             },
+            proofAudit: fastPathProofAudit,
             claims,
             verification: verificationResults,
             verificationAudit,
@@ -4477,6 +4505,37 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
         ollamaResponse.adversarialGuards = adversarialGuardEval.triggeredGuards;
       }
 
+      // Structured Proof Audit Certificate (Phase C — v1.9.18)
+      const proofAudit = {
+        state: verificationEvaluation.state,
+        verifiedCount: verificationSummary?.verifiedCount ?? 0,
+        unknownCount: verificationSummary?.unknownCount ?? 0,
+        rejectedCount: verificationSummary?.rejectedCount ?? 0,
+        totalCount: verificationSummary?.totalCount ?? (verificationAudit || []).length,
+        engines: [...new Set((verificationAudit || []).map(s => s && s.engine).filter(Boolean))],
+        casScratchpadUsed: Boolean(casScratchpadEval?.matched),
+        casScratchpadTools: casScratchpadEval?.matched
+          ? (casScratchpadEval.results || []).filter(r => r && r.ok).map(r => r.tool)
+          : [],
+        adversarialGuards: adversarialGuardEval?.triggered ? adversarialGuardEval.triggeredGuards : [],
+        domainRestrictions: (handoffContract?.domainRestrictions || turnOriginalDomainProfile?.restrictions || []).slice(0, 8),
+        excludedCandidates: (specialistEval?.result?.excludedCandidates || []).slice(0, 6),
+        steps: (verificationAudit || []).slice(0, 20).map(s => ({
+          stepIndex: s.stepIndex,
+          claimType: s.claimType,
+          engine: s.engine,
+          verificationMethod: s.verificationMethod,
+          verdict: s.verdict,
+          expressionEvaluated: s.expressionEvaluated || s.rawClaim || '',
+          proposed: s.checkedState?.proposed ?? null,
+          expected: s.checkedState?.expected ?? null,
+          discrepancy: s.checkedState?.discrepancy ?? null,
+          domain: s.assumptions?.domain || 'real',
+          rejectionRationale: s.rejectionRationale || null
+        }))
+      };
+      ollamaResponse.proofAudit = proofAudit;
+
       // Asynchronously trigger background personal memory extraction and concept mastery persistence (non-blocking, only for non-withheld responses)
       if (studentUid && lastUserMsg?.content && finalContent && !ollamaResponse.withheld) {
         setImmediate(() => {
@@ -4531,6 +4590,12 @@ ${preflightContext}${activeProblemContext}${projectKnowledgeContext}`;
           claims: claims || [],
           verification: verificationResults,
           verificationAudit: verificationAudit || [],
+          proofAudit,
+          casScratchpadUsed: Boolean(casScratchpadEval?.matched),
+          casScratchpadTools: casScratchpadEval?.matched
+            ? (casScratchpadEval.results || []).filter(r => r && r.ok).map(r => r.tool)
+            : [],
+          adversarialGuards: adversarialGuardEval?.triggered ? adversarialGuardEval.triggeredGuards : [],
           model: ollamaResponse.model,
           provider: ollamaResponse.provider,
           reasoningPath: ollamaResponse.reasoningPath,
@@ -5145,6 +5210,33 @@ function clearActiveControllers() {
   return { aborted, queuedCleared };
 }
 
+// =====================================
+// Line-by-Line "Check My Work" Derivation Workbench (Phase C — v1.9.18)
+// 100% deterministic SymPy + Math.js step auditing (zero LLM latency)
+// =====================================
+app.post('/api/check-steps', chatRateLimiter.middleware, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const problem = typeof body.problem === 'string' ? body.problem : '';
+    const variable = typeof body.variable === 'string' ? body.variable : '';
+    const steps = Array.isArray(body.steps)
+      ? body.steps
+      : (typeof body.stepsText === 'string' ? body.stepsText.split(/\r?\n/) : []);
+
+    const audit = await auditDerivationSteps({ problem, steps, variable });
+    if (!audit.ok) {
+      return res.status(400).json(audit);
+    }
+    return res.status(200).json(audit);
+  } catch (err) {
+    console.error('[CHECK-STEPS] Unexpected error:', err?.message || err);
+    return res.status(500).json({
+      ok: false,
+      error: 'Unable to audit derivation steps right now. Please try again.'
+    });
+  }
+});
+
 let server = null;
 if (process.env.NODE_ENV !== 'test') {
   server = app.listen(PORT, () => {
@@ -5174,6 +5266,9 @@ function gracefulShutdown(signal) {
   try {
     const { closeVerifierDaemon } = require('./verificationBridge');
     closeVerifierDaemon();
+  } catch (_) {}
+  try {
+    shutdownCasScratchpadWorker();
   } catch (_) {}
   if (server) {
     server.close(() => {
